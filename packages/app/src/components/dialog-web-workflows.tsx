@@ -1155,6 +1155,15 @@ export function WorkflowTranscript(props: {
     },
     overscan: 5,
   })
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, list) => {
+    // A long visible reply can start above the viewport while streaming below
+    // it. Only preceding rows may move the reading anchor as their sizes change.
+    const anchor = list.getVirtualItemForOffset(list.getLogicalScrollOffset())?.index
+    return anchor !== undefined && item.index < anchor
+  }
+  // Virtual item objects change on measurement; a visible message must keep
+  // its DOM and Markdown layout while preceding rows acquire their real height.
+  const rows = createMemo(() => new Map(virtualizer.getVirtualItems().map((item) => [item.key, item] as const)))
   const pending = {
     current: undefined as { sessionID: string; anchor?: { key: string; offset: number } } | undefined,
   }
@@ -1209,58 +1218,62 @@ export function WorkflowTranscript(props: {
         tabindex={0}
       >
         <div ref={content} style={{ height: `${virtualizer.getTotalSize()}px`, position: "relative", width: "100%" }}>
-          <For each={virtualizer.getVirtualItems()}>
-            {(row) => (
-              <Show when={props.messages[row.index]}>
-                {(message) => (
-                  <article
-                    data-message-id={message().id}
-                    data-message-role={message().role}
-                    data-index={row.index}
-                    ref={(element) =>
-                      queueMicrotask(() => {
-                        if (element.isConnected) virtualizer.measureElement(element)
-                      })
-                    }
-                    style={{
-                      position: "absolute",
-                      top: 0,
-                      left: 0,
-                      width: "100%",
-                      transform: `translateY(${row.start}px)`,
-                    }}
-                  >
-                    <Show
-                      when={props.renderMessage}
-                      fallback={
-                        <>
-                          <strong>{message().role === "user" ? "Prompt" : "Agent"}</strong>
-                          <For
-                            each={visibleRevertParts(
-                              props.sync.session.parts(message().id),
-                              message().id,
-                              props.sync.session.data.info[props.sessionID]?.revert,
-                            )}
-                          >
-                            {(part) => (
-                              <Part
-                                part={part}
-                                message={message()}
-                                virtualizeDiff
-                                toolOpen={state.toolOpen[partTextKey(part)]}
-                                onToolOpenChange={(open) => setState("toolOpen", partTextKey(part), open)}
-                              />
-                            )}
-                          </For>
-                        </>
+          <For each={[...rows().keys()]}>
+            {(key) => {
+              const initial = rows().get(key)!
+              const row = () => rows().get(key) ?? initial
+              return (
+                <Show when={props.messages[row().index]}>
+                  {(message) => (
+                    <article
+                      data-message-id={message().id}
+                      data-message-role={message().role}
+                      data-index={row().index}
+                      ref={(element) =>
+                        queueMicrotask(() => {
+                          if (element.isConnected) virtualizer.measureElement(element)
+                        })
                       }
+                      style={{
+                        position: "absolute",
+                        top: 0,
+                        left: 0,
+                        width: "100%",
+                        transform: `translateY(${row().start}px)`,
+                      }}
                     >
-                      {(render) => render()(message(), imageGroups)}
-                    </Show>
-                  </article>
-                )}
-              </Show>
-            )}
+                      <Show
+                        when={props.renderMessage}
+                        fallback={
+                          <>
+                            <strong>{message().role === "user" ? "Prompt" : "Agent"}</strong>
+                            <For
+                              each={visibleRevertParts(
+                                props.sync.session.parts(message().id),
+                                message().id,
+                                props.sync.session.data.info[props.sessionID]?.revert,
+                              )}
+                            >
+                              {(part) => (
+                                <Part
+                                  part={part}
+                                  message={message()}
+                                  virtualizeDiff
+                                  toolOpen={state.toolOpen[partTextKey(part)]}
+                                  onToolOpenChange={(open) => setState("toolOpen", partTextKey(part), open)}
+                                />
+                              )}
+                            </For>
+                          </>
+                        }
+                      >
+                        {(render) => render()(message(), imageGroups)}
+                      </Show>
+                    </article>
+                  )}
+                </Show>
+              )
+            }}
           </For>
         </div>
       </div>
