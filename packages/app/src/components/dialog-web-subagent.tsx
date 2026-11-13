@@ -116,7 +116,7 @@ export function WebSubagentConversation(props: {
           </strong>
           <span>{info()?.model?.id || selected()?.model || selected()?.agent || info()?.agent}</span>
         </header>
-        <Show when={status()}>
+        <Show when={status() !== "running" && status()}>
           {(value) => <div class="web-subagent-status">{language.t(`web.subagents.status.${value()}`)}</div>}
         </Show>
         <Show when={selected()?.outcome?.status !== "completed" && selected()?.outcome?.reason}>

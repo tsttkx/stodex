@@ -1343,6 +1343,10 @@ test("closing a task that settled while open returns focus to its list entry poi
   await panel.locator(`[data-subagent-session-id="${childA}"]`).click()
   const detail = page.locator(detailSelector)
   await expect(detail).toBeVisible()
+  await expect(detail.locator(".web-workflow-transcript")).toBeVisible()
+  await expect(detail.locator(".web-subagent-status")).toHaveCount(0)
+  const bounds = (await detail.boundingBox())!
+  await page.screenshot({ path: test.info().outputPath("running-label-removed.png"), clip: { ...bounds, height: Math.min(bounds.height, 180) } })
   data.state.members[0] = member(childA, {
     state: "settled",
     outcome: { status: "completed", reason: "Review finished while open", durationMs: 1500 },
