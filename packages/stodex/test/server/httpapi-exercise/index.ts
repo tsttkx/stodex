@@ -80,7 +80,10 @@ const scenarios: Scenario[] = [
         }),
       "status",
     ),
-  http.protected.get("/global/config", "global.config.get").global().json(),
+  http.protected.get("/global/config", "global.config.get").global().json(200, (body) => {
+    object(body)
+    object(body.fonts)
+  }),
   http.protected
     .patch("/global/config", "global.config.update")
     .global()

@@ -1455,6 +1455,7 @@ export const dict = {
   "web.settings.saving": "Saving…",
   "web.settings.saved": "Saved",
   "web.settings.saveFailed": "Save failed",
+  "web.settings.fontSyncFailed": "Font settings couldn’t sync to the local server. Your selection is kept on this device.",
   "web.settings.loadFailed": "Could not load settings",
   "web.settings.retry": "Retry",
   "web.agents.title": "Agents",

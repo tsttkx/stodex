@@ -3,6 +3,53 @@ import { base64Encode } from "@stodex-ai/core/util/encode"
 import { fixture } from "../smoke/session-timeline.fixture"
 import { mockStodexServer } from "../utils/mock-server"
 
+import { assistantMessage, session, sessionID, textPart, userMessage } from "../performance/timeline-stability/fixture"
+
+for (const newLayoutDesigns of [true, false]) {
+  test(`message size updates the transcript and survives reload (new layout: ${newLayoutDesigns})`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await mockStodexServer(page, {
+      directory: session().directory, project: fixture.project, provider: fixture.provider, sessions: [session()],
+      pageMessages: () => ({ items: [
+        userMessage(),
+        assistantMessage([textPart("prt_font", "## Heading\n\nSample paragraph.\n\n| A | B |\n| --- | --- |\n| 1 | 2 |")]),
+      ] }),
+    })
+    await page.addInitScript(({ enabled, server }) => {
+      localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [server] }))
+      if (!localStorage.getItem("settings.v3")) localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: enabled } }))
+      localStorage.setItem("stodex.global.dat:language", JSON.stringify({ locale: "zh" }))
+    }, { enabled: newLayoutDesigns, server: fixture.serverKey })
+    await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`)
+    const prompt = page.locator('[data-slot="user-message-text"]').first()
+    const paragraph = page.getByText("Sample paragraph.", { exact: true })
+    await expect(paragraph).toHaveCSS("font-size", "14px")
+    async function choose(label: string) {
+      await page.locator(".web-rail button").last().click()
+      await expect(page.locator('[data-action="settings-new-layout-designs"]')).toHaveCount(0)
+      await page.locator('[data-action="settings-message-font-size"]').click()
+      await page.getByRole("option", { name: label, exact: true }).click()
+      await page.getByRole("dialog").getByText("正文字号", { exact: true }).click()
+      await page.getByRole("button", { name: "关闭", exact: true }).click()
+      await expect(page.getByRole("dialog")).toHaveCount(0)
+    }
+    await choose("20 px")
+    await expect(prompt).toHaveCSS("font-size", "20px")
+    await expect(paragraph).toHaveCSS("font-size", "20px")
+    await expect(page.getByRole("heading", { name: "Heading" })).toHaveCSS("font-size", "22px")
+    await expect(page.getByRole("cell", { name: "2", exact: true })).toHaveCSS("font-size", "19px")
+    await page.reload()
+    await expect(paragraph).toHaveCSS("font-size", "20px")
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(prompt).toHaveCSS("font-size", "20px")
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await choose("默认")
+    await expect(paragraph).toHaveCSS("font-size", "14px")
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(paragraph).toHaveCSS("font-size", "16px")
+  })
+}
+
 for (const colorScheme of ["light", "dark"] as const) {
   for (const width of [1440, 768, 640, 639, 390, 320]) {
     test(`Web settings remain readable and keyboard accessible in ${colorScheme} mode at ${width}px`, async ({

@@ -235,6 +235,7 @@ export const dict = {
   "web.settings.saving": "Saving…",
   "web.settings.saved": "Saved",
   "web.settings.saveFailed": "Save failed",
+  "web.settings.fontSyncFailed": "字體設定未能同步至本機服務，目前的選擇已保留在本機。",
   "web.settings.loadFailed": "Could not load settings",
   "web.settings.retry": "Retry",
   "web.agents.title": "Agents",

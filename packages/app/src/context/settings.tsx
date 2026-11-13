@@ -44,6 +44,7 @@ export interface Settings {
     terminal: string
   }
   keybinds: Record<string, string>
+  pendingFonts?: Config["fonts"]
   permissions: {
     autoApprove: boolean
   }
@@ -161,53 +162,68 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
     }))
     type Fonts = NonNullable<Config["fonts"]>
     let saveFont: ((patch: Fonts) => void) | undefined
-    createEffect(on(() => props.fontClient?.(), (client) => {
+    createEffect(on(() => ready() ? props.fontClient?.() : undefined, (client) => {
       if (!client) return
       let active = true
-      let pending: Fonts = {}
       let writing = false
-      const edited = new Set<string>()
+      let support: "loading" | "unavailable" | "legacy" | "supported" = "loading"
       // Serialize writes from text inputs and coalesce edits while a write is in flight.
       const flush = async () => {
-        if (writing) return
+        if (writing || support !== "supported") return
         writing = true
         try {
-          while (Object.keys(pending).length) {
-            const fonts = pending
-            pending = {}
+          while (active && store.pendingFonts && Object.keys(store.pendingFonts).length) {
+            const fonts = { ...store.pendingFonts }
             const result = await client.global.config.update({ config: { fonts } }, { throwOnError: true, keepalive: true })
+            if (!active) return
             if (!Object.entries(fonts).every(([key, value]) => result.data?.fonts?.[key as keyof Fonts] === value))
               throw new Error("Font preferences were not saved")
+            for (const key of Object.keys(fonts) as (keyof Fonts)[])
+              if (store.pendingFonts?.[key] === fonts[key]) setStore("pendingFonts", key, undefined)
           }
         } catch {
           if (active) props.onFontSaveError?.()
         } finally {
           writing = false
-          if (Object.keys(pending).length) void flush()
         }
       }
       saveFont = (patch) => {
-        Object.keys(patch).forEach((key) => edited.add(key))
-        Object.assign(pending, patch)
-        void flush()
+        setStore("pendingFonts", previous => ({ ...previous, ...patch }))
+        if (support === "unavailable") void load()
+        else void flush()
       }
-      void client.global.config.get({ headers: { "Cache-Control": "no-cache" }, throwOnError: true }).then(({ data }) => {
-        if (!active || !data) return
+      const load = async () => {
+        support = "loading"
+        const result = await client.global.config.get({ headers: { "Cache-Control": "no-cache" }, throwOnError: true }).catch(() => undefined)
+        if (!active) return
+        if (!result?.data) {
+          support = "unavailable"
+          if (Object.keys(store.pendingFonts ?? {}).length) props.onFontSaveError?.()
+          return
+        }
+        const fonts = result.data.fonts
+        if (!fonts) {
+          support = "legacy"
+          return
+        }
+        support = "supported"
         const migrate: Fonts = {}
         for (const key of ["messageFontSize", "mono", "sans", "terminal"] as const) {
-          if (edited.has(key)) continue
+          if (store.pendingFonts?.[key] !== undefined) continue
           if (key === "messageFontSize") {
-            const size = data.fonts?.messageFontSize
+            const size = fonts.messageFontSize
             if (size !== undefined) setStore("appearance", key, size === "default" ? undefined : size)
             else if (store.appearance?.messageFontSize) migrate.messageFontSize = store.appearance.messageFontSize
             continue
           }
-          const family = data.fonts?.[key]
+          const family = fonts[key]
           if (family !== undefined) setStore("appearance", key, family)
           else if (store.appearance?.[key]) migrate[key] = store.appearance[key]
         }
         if (Object.keys(migrate).length) saveFont?.(migrate)
-      }, () => {})
+        else void flush()
+      }
+      void load()
       onCleanup(() => { active = false; saveFont = undefined })
     }))
     const showFileTree = withFallback(() => store.general?.showFileTree, defaultSettings.general.showFileTree)

@@ -1123,6 +1123,19 @@ it.instance("config persistence updates the effective local JSONC and preserves 
   }),
 )
 
+it.live("font patches merge on disk and survive a fresh global config read", () =>
+  withGlobalConfig({ config: { model: "example/model" }, name: "stodex.jsonc" }, ({ dir }) =>
+    Effect.gen(function* () {
+      yield* Config.use.updateGlobal({ fonts: { messageFontSize: 18, sans: "Example Sans" } })
+      yield* Config.use.updateGlobal({ fonts: { messageFontSize: "default" } })
+      const expected = { messageFontSize: "default", sans: "Example Sans" } as const
+      const saved = yield* FSUtil.use.readFileString(path.join(dir, "stodex.jsonc"))
+      expect(JSON.parse(saved)).toMatchObject({ model: "example/model", fonts: expected })
+      expect((yield* Config.use.getGlobal(true)).fonts).toEqual(expected)
+    }),
+  ),
+)
+
 it.live("copyFullResponse persists both values in global JSONC without discarding shared fields", () =>
   withGlobalConfig({ name: "stodex.jsonc" }, ({ dir }) =>
     Effect.gen(function* () {

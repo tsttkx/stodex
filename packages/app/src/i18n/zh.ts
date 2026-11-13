@@ -1428,6 +1428,7 @@ export const dict = {
   "web.settings.saving": "保存中…",
   "web.settings.saved": "已保存",
   "web.settings.saveFailed": "保存失败",
+  "web.settings.fontSyncFailed": "字体设置未能同步到本机服务，当前选择已在本地保留。",
   "web.settings.loadFailed": "无法加载设置",
   "web.settings.retry": "重试",
   "web.agents.title": "智能体",

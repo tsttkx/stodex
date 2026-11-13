@@ -216,7 +216,7 @@ function AppSettings(props: ParentProps) {
   return (
     <SettingsProvider
       fontClient={() => server.current && server.isLocal() ? global.ensureServerCtx(server.current).sdk.client : undefined}
-      onFontSaveError={() => showToast({ variant: "error", title: language.t("web.settings.saveFailed") })}
+      onFontSaveError={() => showToast({ variant: "error", title: language.t("web.settings.fontSyncFailed") })}
     >
       {props.children}
     </SettingsProvider>
