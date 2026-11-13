@@ -2191,3 +2191,97 @@
   font-weight: 500;
   box-shadow: 0 4px 14px #0002;
 }
+
+/* Provider forms open in a portal, outside the settings tab panel. */
+body[data-web-layout] [data-component="dialog"] .settings-provider-dialog {
+  border-radius: 18px;
+  [data-slot="dialog-header"] {
+    min-height: 52px;
+    padding: 10px 16px;
+    gap: 8px;
+  }
+  [data-slot="dialog-close-button"] {
+    margin-inline-start: auto;
+  }
+  [data-slot="dialog-header"] button {
+    border-radius: 50%;
+  }
+  [data-slot="dialog-body"] > .overflow-y-auto {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-weaker-base) transparent;
+  }
+  [data-slot="dialog-body"] > .overflow-y-auto:hover {
+    scrollbar-color: var(--border-base) transparent;
+  }
+}
+
+/* Keep interaction feedback on the controls and modal layers, away from history rows. */
+body[data-web-layout] {
+  .web-header-button,
+  .web-open-tab,
+  .web-subagents-row,
+  .settings-v2-web button,
+  .settings-v2-web [data-slot="tabs-v2-trigger-wrapper"] {
+    transition: background-color 120ms ease-out, color 120ms ease-out;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  body[data-web-layout] {
+    [data-component="dialog-overlay"][data-expanded] {
+      animation: web-modal-backdrop-in 150ms ease-out;
+    }
+    [data-component="dialog-overlay"][data-closed] {
+      animation: web-modal-fade-out 80ms ease-in forwards;
+    }
+    [data-component="dialog-v2"] [data-slot="dialog-content"][data-expanded],
+    [data-component="dialog"][data-transition] [data-slot="dialog-content"][data-expanded] {
+      animation: web-modal-in 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+    [data-component="dialog-v2"] [data-slot="dialog-content"][data-closed],
+    [data-component="dialog"][data-transition] [data-slot="dialog-content"][data-closed] {
+      animation: web-modal-fade-out 80ms ease-in forwards;
+      pointer-events: none;
+    }
+    .settings-v2-web .settings-v2-panel[data-selected] {
+      animation: web-settings-panel-in 100ms ease-out;
+    }
+  }
+}
+
+@keyframes web-modal-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes web-modal-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes web-modal-fade-out {
+  to { opacity: 0; }
+}
+@keyframes web-settings-panel-in {
+  from { opacity: 0.6; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body[data-web-layout] {
+    [data-component="dialog-overlay"],
+    [data-component="dialog"] [data-slot="dialog-content"],
+    [data-component="dialog-v2"] [data-slot="dialog-content"],
+    .settings-v2-web .settings-v2-panel,
+    [data-component="menu-v2-content"] {
+      animation: none;
+    }
+    .web-header-button,
+    .web-open-tab,
+    .web-subagents-row,
+    .settings-v2-web button,
+    .settings-v2-web [data-slot="tabs-v2-trigger-wrapper"],
+    .settings-v2-web [data-slot="switch-control"],
+    .settings-v2-web [data-slot="switch-thumb"] {
+      transition: none;
+    }
+  }
+}

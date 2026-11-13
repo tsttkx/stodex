@@ -1,4 +1,4 @@
-import { createEffect, createMemo, onCleanup, Show, Suspense, type ParentProps } from "solid-js"
+import { createEffect, createMemo, onCleanup, onMount, Show, Suspense, type ParentProps } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createMediaQuery } from "@solid-primitives/media"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
@@ -26,6 +26,11 @@ import "./web-layout.css"
 import "./web-messages.css"
 
 export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
+  onMount(() => {
+    // Message virtualization must not invalidate body-wide relational selectors.
+    document.body.setAttribute("data-web-layout", "")
+    onCleanup(() => document.body.removeAttribute("data-web-layout"))
+  })
   const language = useLanguage()
   const notification = useNotification()
   const command = useCommand()
