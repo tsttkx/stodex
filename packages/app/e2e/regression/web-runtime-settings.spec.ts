@@ -289,19 +289,54 @@ test.describe("Chinese message queue", () => {
     await page.screenshot({ path: info.outputPath("消息队列.png"), clip: {
       x: form.x - 3, y: tray.y - 5, width: form.width + 6, height: form.y + form.height - tray.y + 10,
     } })
+    const attached = dock.getByRole("listitem").filter({ hasText: messages[3]! })
+    const more = attached.getByRole("button", { name: "更多选项" })
+    await more.click()
+    const menu = page.getByRole("menu")
+    await expect(menu.getByRole("menuitem")).toHaveText(["编辑消息", "折叠队列"])
+    const triggerBox = (await more.boundingBox())!
+    const menuBox = (await menu.boundingBox())!
+    expect(menuBox.y).toBeGreaterThanOrEqual(triggerBox.y + triggerBox.height)
+    expect(menuBox.x + menuBox.width).toBeCloseTo(triggerBox.x + triggerBox.width, 0)
+    await page.screenshot({ path: info.outputPath("消息队列菜单.png"), animations: "disabled", clip: {
+      x: form.x - 3, y: tray.y - 5, width: form.width + 6, height: form.y + form.height - tray.y + 10,
+    } })
+    await page.keyboard.press("Escape")
+    await expect(more).toBeFocused()
     await page.setViewportSize({ width: 420, height: 740 })
-    const row = dock.getByRole("listitem").last()
-    await row.getByRole("button", { name: "引导", exact: true }).focus()
     const right = (await dock.boundingBox())!
     expect(right.x + right.width).toBeLessThanOrEqual(420)
-    await row.getByRole("button", { name: "更多选项" }).click()
-    await page.getByRole("menuitem", { name: "折叠排队消息" }).click()
-    await dock.getByRole("button", { name: "4 条排队消息" }).click()
-    await row.getByRole("button", { name: "更多选项" }).click()
-    await page.getByRole("menuitem", { name: "编辑", exact: true }).click()
+    await more.press("Enter")
+    await menu.getByRole("menuitem", { name: "折叠队列" }).click()
+    await expect(dock.getByRole("button", { name: "4 条排队消息" })).toBeFocused()
+    await editor.fill("折叠时追加的消息")
+    await editor.press("Enter")
+    const summary = dock.getByRole("button", { name: "5 条排队消息" })
+    await expect(summary).toBeVisible()
+    await state.transport.send({
+      directory: fixture.directory,
+      payload: { type: "session.status", properties: { sessionID: fixture.sourceID, status: { type: "idle" } } },
+    })
+    await expect.poll(() => state.prompts).toHaveLength(1)
+    expect(state.prompts[0]).toMatchObject({ delivery: "queue", prompt: { text: messages[0] } })
+    await dock.getByRole("button", { name: "4 条排队消息" }).press("Enter")
+    await expect(more).toBeFocused()
+    await more.press("Enter")
+    await menu.getByRole("menuitem", { name: "编辑消息", exact: true }).click()
     await expect(editor).toHaveText(messages[3]!)
+    await expect(editor).toBeFocused()
+    await expect(composer.locator('[data-component="prompt-attachment"]')).toBeVisible()
     await expect(dock.getByRole("listitem")).toHaveCount(3)
-    expect(state.prompts).toEqual([])
+    await editor.press("End")
+    await page.keyboard.insertText("，带上附件")
+    await editor.press("Enter")
+    await expect(attached.locator("img")).toBeVisible()
+    await attached.getByRole("button", { name: "引导", exact: true }).click()
+    await expect.poll(() => state.prompts).toHaveLength(2)
+    expect(state.prompts[1]).toMatchObject({
+      delivery: "steer", prompt: { text: messages[3] + "，带上附件", files: [{ name: "界面截图.png" }] },
+    })
+    await expect(dock.locator(".queue-text")).toHaveText([messages[1]!, messages[2]!, "折叠时追加的消息"])
   })
 })
 

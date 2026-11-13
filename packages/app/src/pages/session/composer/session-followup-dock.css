@@ -78,3 +78,24 @@
     .queue-action { min-width: 32px; height: 34px; }
   }
 }
+
+.queue-row-menu[data-component="dropdown-menu-content"] {
+  z-index: 80;
+  min-width: 148px;
+  padding: 4px;
+  border-radius: 13px;
+  border-color: var(--border-weaker-base);
+  background-color: var(--v2-background-bg-base);
+  box-shadow: 0 6px 20px #00000012, 0 2px 6px #00000008;
+
+  [data-slot="dropdown-menu-item"] {
+    min-height: 28px;
+    gap: 7px;
+    padding: 4px 9px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 20px;
+  }
+  svg { width: 15px; height: 15px; flex: none; }
+}
