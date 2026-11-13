@@ -9,7 +9,7 @@ import { previewPdf } from "../utils/preview-pdf"
 const html = "<!doctype html><h1>Interactive file</h1><button onclick=\"this.textContent='Clicked'\">Click me</button>"
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
 
-async function setup(page: Page) {
+async function setup(page: Page, name = "guide.md") {
   await mockStodexServer(page, {
     sessions: [session()],
     directory: session().directory,
@@ -21,13 +21,16 @@ async function setup(page: Page) {
         assistantMessage([
           textPart(
             "prt_workbench",
-            "[HTML](docs/demo.html)\n\n[Guide](docs/guide.md)\n\n[Picture](docs/picture.png)\n\n[Report](docs/report.pdf)\n\n[Code](docs/code.ts)",
+            `[HTML](docs/demo.html)\n\n[Guide](docs/${name})\n\n[Picture](docs/picture.png)\n\n[Report](docs/report.pdf)\n\n[Code](docs/code.ts)`,
           ),
         ]),
       ],
     }),
     fileList: (parent) =>
-      (parent === "." ? ["docs"] : ["docs/demo.html", "docs/guide.md", "docs/picture.png", "docs/report.pdf", "docs/code.ts"]).map((path) => ({
+      (parent === "."
+        ? ["docs"]
+        : ["docs/demo.html", `docs/${name}`, "docs/picture.png", "docs/report.pdf", "docs/code.ts"]
+      ).map((path) => ({
         name: path.split("/").at(-1),
         path,
         absolute: `${session().directory}/${path}`,
@@ -56,6 +59,72 @@ async function setup(page: Page) {
   }, fixture.serverKey)
   await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`)
 }
+
+for (const source of [false, true])
+  test(`a long filename can shrink and expand without closing the ${source ? "source" : "preview"}`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await setup(page, "2026-11-12-energy-setops-design.md")
+    await page.getByRole("button", { name: "Guide Markdown", exact: true }).click()
+    if (source) {
+      await page.getByRole("button", { name: "More file actions", exact: true }).click()
+      await page.getByRole("menuitem", { name: "Source", exact: true }).click()
+      await expect(page.locator('[data-component="web-file-editor"] .view-lines')).toContainText("File guide")
+    }
+    const panel = page.getByRole("complementary", { name: "Review and files", exact: true })
+    const handle = page.getByRole("separator", { name: "Review and files", exact: true })
+    const toolbar = panel.locator(".web-file-workbench-toolbar")
+    await expect(toolbar).toBeVisible()
+    await handle.press("Home")
+    const bounds = (await panel.boundingBox())!
+    const drag = (await handle.boundingBox())!
+    const start = drag.x + drag.width / 2
+    const y = drag.y + drag.height / 2
+    // The name already supports ellipsis; a usable 420px pane must stay open.
+    await page.mouse.move(start, y)
+    await page.mouse.down()
+    await page.mouse.move(start + bounds.width - 420, y, { steps: 8 })
+    await page.mouse.up()
+    await expect(panel).toBeVisible()
+    expect((await panel.boundingBox())!.width).toBeCloseTo(420, -1)
+    const name = toolbar.locator(".web-file-crumb[data-current]")
+    expect(await name.evaluate((el) => el.clientWidth)).toBeGreaterThan(80)
+    expect(await name.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true)
+    const row = (await toolbar.boundingBox())!
+    for (const button of await toolbar.getByRole("button").all()) {
+      const box = (await button.boundingBox())!
+      expect(box.y).toBeGreaterThanOrEqual(row.y)
+      expect(box.y + box.height).toBeLessThanOrEqual(row.y + row.height)
+      expect(box.x + box.width).toBeLessThanOrEqual(row.x + row.width)
+    }
+    await handle.press("ArrowRight")
+    await expect(panel).toBeVisible()
+    expect((await panel.boundingBox())!.width).toBeCloseTo(404, -1)
+    await handle.press("ArrowLeft")
+    await page.screenshot({ path: info.outputPath(`long-filename-${source ? "source" : "preview"}.png`) })
+    const narrow = (await handle.boundingBox())!
+    await page.mouse.move(narrow.x + narrow.width / 2, y)
+    await page.mouse.down()
+    await page.mouse.move(narrow.x + narrow.width / 2 - 120, y, { steps: 8 })
+    await page.mouse.up()
+    await expect(panel).toBeVisible()
+    expect((await panel.boundingBox())!.width).toBeGreaterThan(530)
+    await expect(page.locator('[data-component="resize-shield"]')).toHaveCount(0)
+    expect(await page.evaluate(() => document.body.style.userSelect)).not.toBe("none")
+    const wide = (await handle.boundingBox())!
+    await page.mouse.move(wide.x + wide.width / 2, y)
+    await page.mouse.down()
+    await page.mouse.move(wide.x + wide.width / 2 + 220, y, { steps: 8 })
+    // Deliberately collapsing a genuinely unusable pane still waits for release.
+    await expect(panel).toBeVisible()
+    await page.mouse.up()
+    await expect(panel).toHaveCount(0)
+    await expect(page.locator('[data-component="resize-shield"]')).toHaveCount(0)
+    await page.getByRole("button", { name: "Open tabs", exact: true }).click()
+    await expect(toolbar).toBeVisible()
+    expect((await panel.boundingBox())!.width).toBeGreaterThan(530)
+  })
 
 test("HTML, Markdown, images, PDF and source share the same breadcrumb and file actions", async ({
   page,
