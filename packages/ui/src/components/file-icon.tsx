@@ -3,6 +3,37 @@ import { createMemo, createUniqueId, splitProps, Show } from "solid-js"
 import sprite from "./file-icons/sprite.svg"
 import type { IconName } from "./file-icons/types"
 
+let prepared: Promise<void> | undefined
+
+export function preloadFileIcons() {
+  return (prepared ??= new Promise<void>((resolve) => {
+    // <use> loads an SVG document separately from an Image, so an image preload
+    // can finish while freshly mounted symbols still paint empty for a frame.
+    const probe = document.createElementNS("http://www.w3.org/2000/svg", "svg")
+    const use = document.createElementNS("http://www.w3.org/2000/svg", "use")
+    probe.setAttribute("aria-hidden", "true")
+    probe.setAttribute("width", "16")
+    probe.setAttribute("height", "16")
+    Object.assign(probe.style, { position: "fixed", left: "-32px", top: "-32px", pointerEvents: "none" })
+    use.setAttribute("href", `${sprite}#Folder`)
+    probe.append(use)
+    let frame = 0
+    const finish = (loaded: boolean) => {
+      cancelAnimationFrame(frame)
+      probe.remove()
+      if (!loaded) prepared = undefined
+      resolve()
+    }
+    use.addEventListener("error", () => finish(false), { once: true })
+    document.body.append(probe)
+    const measure = () => {
+      if (use.getBBox().width > 0) return finish(true)
+      frame = requestAnimationFrame(measure)
+    }
+    frame = requestAnimationFrame(measure)
+  }))
+}
+
 export type FileIconProps = JSX.GSVGAttributes<SVGSVGElement> & {
   node: { path: string; type: "file" | "directory" }
   expanded?: boolean

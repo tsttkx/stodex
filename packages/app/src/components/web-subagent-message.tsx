@@ -433,7 +433,6 @@ export function WebSubagentMessage(props: {
               useV2Actions={settings.general.newLayoutDesigns()}
               turnDurationMs={(elapsed() ?? 0) * 1000}
             />
-            <time dateTime={new Date(final().completed).toISOString()}>{formatDate(final().completed)}</time>
           </div>
         )}
       </Show>

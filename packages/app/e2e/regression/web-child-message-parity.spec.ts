@@ -50,6 +50,7 @@ test("child memory notices and saved recaps use the main presentation and footer
   await expect(panel).not.toContainText("Internal memory write notification")
   await expect(panel.locator(".web-subagent-recap")).toContainText("Verified the final evidence")
   await expect(panel.locator(".web-subagent-turn-footer")).toHaveCount(1)
+  await expect(panel.locator(".web-subagent-turn-footer time")).toHaveCount(0)
   await expect(panel.locator('[data-slot="text-part-meta"]')).toContainText("General")
   await expect(editor).toHaveText("Parent draft stays intact")
 })

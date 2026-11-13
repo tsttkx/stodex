@@ -137,19 +137,7 @@ async function separated(transcript: Locator) {
       }),
     )
     .toBe(true)
-  await expect
-    .poll(() =>
-      transcript.evaluate((element) => {
-        return [...element.querySelectorAll(".web-subagent-prose > time")].every((time) => {
-          const prose = time.parentElement!
-          const body = prose.querySelector('[data-slot="text-part-body"]')!.getBoundingClientRect()
-          const copy = prose.querySelector('[data-slot="text-part-copy-wrapper"] button')!.getBoundingClientRect()
-          const box = time.getBoundingClientRect()
-          return box.top >= body.bottom && box.left >= copy.right
-        })
-      }),
-    )
-    .toBe(true)
+  await expect(transcript.locator(".web-subagent-turn-footer time")).toHaveCount(0)
 }
 
 async function open(page: Page) {

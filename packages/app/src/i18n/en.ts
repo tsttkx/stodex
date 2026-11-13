@@ -1718,5 +1718,5 @@ export const dict = {
   "web.browser.reload": "Reload",
   "web.browser.addressHint": "Enter a web address",
   "web.browser.keyboard": "Page keyboard",
-  "web.browser.disconnected": "Could not connect to the sidebar browser. Open the updated local Web service and try again.",
+  "web.browser.disconnected": "The sidebar browser connection was closed. Please try again.",
 }

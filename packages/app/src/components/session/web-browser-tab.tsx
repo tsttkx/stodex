@@ -3,6 +3,7 @@ import { createStore } from "solid-js/store"
 import type { BrowserAction, BrowserNotice } from "@stodex-ai/schema/sidebar-browser"
 import { Icon } from "@stodex-ai/ui/icon"
 import { useLanguage } from "@/context/language"
+import { authTokenFromCredentials, webAuth } from "@/utils/server"
 import { WebLoading } from "../web-loading"
 import "./web-browser-tab.css"
 
@@ -94,6 +95,10 @@ export function WebBrowserTab(props: { tab: string }) {
   })
   const connect = () => {
     const endpoint = new URL("/native/browser", window.location.href)
+    // Native actions belong to this Web origin, even when the selected SDK
+    // targets another server. Reuse only this origin's existing Web login.
+    const auth = webAuth(endpoint.origin, window.location.search)
+    if (auth) endpoint.searchParams.set("auth_token", authTokenFromCredentials(auth))
     endpoint.protocol = endpoint.protocol === "https:" ? "wss:" : "ws:"
     const ws = new WebSocket(endpoint)
     socket = ws
@@ -318,6 +323,9 @@ export function WebBrowserTab(props: { tab: string }) {
       <Show when={state.error}>
         <p class="sidebar-browser-error" role="alert">
           {state.error}
+          <button type="button" onClick={navigate}>
+            {lang.t("web.connection.retry")}
+          </button>
         </p>
       </Show>
       <div

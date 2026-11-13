@@ -1,5 +1,6 @@
-import { Component, createEffect, For, Match, onCleanup, Show, Switch } from "solid-js"
-import { FileIcon } from "@stodex-ai/ui/file-icon"
+import { Component, createEffect, For, Match, onCleanup, onMount, Show, Switch } from "solid-js"
+import { createStore } from "solid-js/store"
+import { FileIcon, preloadFileIcons } from "@stodex-ai/ui/file-icon"
 import { KeybindV2 } from "@stodex-ai/ui/v2/keybind-v2"
 import { getDirectory, getFilename } from "@stodex-ai/core/util/path"
 import "./mention-popover.css"
@@ -45,9 +46,14 @@ type PromptPopoverProps = {
 
 export const PromptPopover: Component<PromptPopoverProps> = (props) => {
   let results: HTMLDivElement | undefined
+  const [state, setState] = createStore({ iconsReady: false })
+  // Warm the shared sprite with the composer, before the first @ result mounts.
+  // Cold requests stay in the existing loading state until icons and names are ready together.
+  onMount(() => void preloadFileIcons().then(() => setState("iconsReady", true)))
+  const atLoading = () => props.atLoading || !state.iconsReady
   createEffect(() => {
     props.atActive
-    if (props.popover !== "at" || props.atLoading) return
+    if (props.popover !== "at" || atLoading()) return
     const frame = requestAnimationFrame(() => {
       const option = results?.querySelector<HTMLElement>("[data-active]")
       if (!option || !results) return
@@ -80,9 +86,9 @@ export const PromptPopover: Component<PromptPopoverProps> = (props) => {
             <div class="prompt-mention-heading">
               <span>{props.t("prompt.mention.title")}</span>
             </div>
-            <div ref={results} class="prompt-mention-results" aria-busy={props.atLoading}>
+            <div ref={results} class="prompt-mention-results" aria-busy={atLoading()}>
               <Show
-                when={!props.atLoading}
+                when={!atLoading()}
                 fallback={
                   <div class="prompt-mention-state" role="status">
                     <span class="web-loading-ring" aria-hidden="true" />

@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { useCommand } from "@/context/command"
 import { createEffect, createMemo, createUniqueId, For, on, onCleanup, Show, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
@@ -650,9 +651,9 @@ function DirectoryHistory(props: {
                   </Show>
                 )}
               </For>
-              <Show when={loading()}>
+              <Show when={loading() && !sessions().length}>
                 <p class="web-history-message">
-                  {language.t("common.loading")}
+                  <WebLoading />
                 </p>
               </Show>
               <Show when={failed()}>

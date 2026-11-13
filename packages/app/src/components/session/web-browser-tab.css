@@ -9,6 +9,12 @@
   border-bottom: 1px solid var(--border-weaker-base);
   background: var(--v2-background-bg-base);
 }
+.sidebar-browser-error > button {
+  margin-inline-start: 10px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
 .sidebar-browser-group,
 .sidebar-browser-location,
 .sidebar-browser-more {

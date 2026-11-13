@@ -1685,5 +1685,5 @@ export const dict = {
   "web.browser.reload": "重新加载",
   "web.browser.addressHint": "输入网址",
   "web.browser.keyboard": "网页键盘输入",
-  "web.browser.disconnected": "侧栏浏览器连接失败。请在新版本机 Web 服务中重新打开。",
+  "web.browser.disconnected": "侧栏浏览器连接已断开，请重试。",
 } satisfies Partial<Record<Keys, string>>

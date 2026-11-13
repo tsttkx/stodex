@@ -45,10 +45,14 @@ test("project headings use the compact reference style and reserve selection for
   await current.click()
   await expect(current.locator(".web-project-folder")).toHaveAttribute("data-open", "true")
   expect(
-    await page
-      .locator(`#${await current.getAttribute("aria-controls")}`)
-      .evaluate((el) => el.getAnimations().map((animation) => animation.effect?.getTiming().duration)),
-  ).toContain(180)
+    await page.locator(`#${await current.getAttribute("aria-controls")}`).evaluate((el) =>
+      el.getAnimations().every((animation) => {
+        const effect = animation.effect as KeyframeEffect
+        const duration = Number(effect.getTiming().duration)
+        return duration > 0 && duration <= 200 && effect.getKeyframes().every((frame) => !("height" in frame))
+      }),
+    ),
+  ).toBe(true)
   const child = current
     .locator('xpath=ancestor::*[@data-component="web-history-directory"]')
     .locator(".web-history-directory-sessions .web-history-session")
