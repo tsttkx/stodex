@@ -237,10 +237,11 @@ export function SessionSidePanel(props: {
     previewTab(SESSION_OPEN_FILE_TAB)
     queueMicrotask(() => fileFilter?.focus())
   }
+  const hasDynamicTabs = () => tabs().all().includes("sources") || (platform.platform === "web" && reviewTab())
   const activateTab = (value: string, fromTab = false) => {
     // While Sources or Changes registers, the tab collection can report the old
     // selection. The session owns programmatic changes, the tab strip owns user input.
-    if (tabs().all().includes("sources") && tabs().active() && !fromTab) return
+    if (hasDynamicTabs() && tabs().active() && !fromTab) return
     if (value === tabs().active()) return
     const next = normalizeTab(value)
     if (next.startsWith("terminal:")) {
@@ -307,7 +308,7 @@ export function SessionSidePanel(props: {
           const interaction = new AbortController()
           const options = { capture: true, signal: interaction.signal }
           const select = (target: EventTarget | null) => {
-            if (!tabs().all().includes("sources") || !(target instanceof Element)) return
+            if (!hasDynamicTabs() || !(target instanceof Element)) return
             const tab = target.closest<HTMLElement>('[role="tab"][data-value]')
             if (tab?.dataset.value && el.contains(tab)) activateTab(tab.dataset.value, true)
           }

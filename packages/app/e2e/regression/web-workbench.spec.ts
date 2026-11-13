@@ -6,7 +6,7 @@ import { createInterface } from "node:readline"
 import { resolve } from "node:path"
 import { base64Encode } from "@stodex-ai/core/util/encode"
 import { fixture } from "../smoke/session-timeline.fixture"
-import { session, project } from "../performance/timeline-stability/fixture"
+import { assistantMessage, session, project, userMessage } from "../performance/timeline-stability/fixture"
 import { mockStodexServer } from "../utils/mock-server"
 
 for (const width of [1600, 1036, 640])
@@ -68,6 +68,11 @@ for (const width of [1600, 1036, 640])
     await expect(page.locator('[data-component="prompt-input"]')).toBeVisible()
   })
 
+function editedTurn() {
+  const diff = { file: "notes.txt", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+notes\n" }
+  return { items: [userMessage(undefined, { summary: { diffs: [diff] } }), assistantMessage()] }
+}
+
 test("workbench menu opens a browser tab and rejects non-web addresses", async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 1000 })
   const host = session()
@@ -76,7 +81,7 @@ test("workbench menu opens a browser tab and rejects non-web addresses", async (
     directory: host.directory,
     project: project(),
     sessions: [host],
-    pageMessages: () => ({ items: [] }),
+    pageMessages: editedTurn,
   })
   await page.addInitScript((server) => {
     localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } }))
@@ -144,7 +149,8 @@ test("workbench menu opens a browser tab and rejects non-web addresses", async (
       await expect(field).toHaveValue(url + "/result")
       await browser.getByRole("button", { name: "Back", exact: true }).click()
       await expect(header.getByRole("tab", { name: /Search results/ })).toBeVisible()
-      await header.getByRole("tab", { name: /Changes/ }).click()
+      await page.locator(".web-edit-summary-main").click()
+      await expect(header.getByRole("tab", { name: /Changes/ })).toHaveAttribute("aria-selected", "true")
       await header.getByRole("tab", { name: /Search results/ }).click()
       await expect(browser.locator("canvas")).toBeVisible()
     } finally {
@@ -168,7 +174,7 @@ test("terminals share one horizontal workbench row and survive content switches"
     directory: host.directory,
     project: project(),
     sessions: [host],
-    pageMessages: () => ({ items: [] }),
+    pageMessages: editedTurn,
   })
   await page.addInitScript((server) => {
     localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } }))
@@ -209,7 +215,8 @@ test("terminals share one horizontal workbench row and survive content switches"
   await expect(page.locator('#terminal-panel [role="tablist"]')).toHaveCount(0)
   expect((await terminal.boundingBox())!.height).toBeGreaterThan(500)
   await terminal.evaluate((element) => element.setAttribute("data-test-retained", "original"))
-  await header.getByRole("tab", { name: /Changes/ }).click()
+  await page.locator(".web-edit-summary-main").click()
+  await expect(header.getByRole("tab", { name: /Changes/ })).toHaveAttribute("aria-selected", "true")
   await expect(terminal).toBeHidden()
   await shell.click()
   await expect(terminal).toHaveAttribute("data-test-retained", "original")
