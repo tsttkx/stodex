@@ -65,7 +65,8 @@ import { SessionContextUsage } from "@/components/session-context-usage"
 import { WebTaskNotification } from "@/components/web-task-notification"
 import { WebMemoryNotice } from "@/components/web-memory-notice"
 import { WebSessionCardIcon } from "@/components/web-session-card-icon"
-import { WebCompactionNotice } from "@/components/web-compaction"
+import { WebCompactionFailureNotice, WebCompactionNotice, WebCompactionProgressView } from "@/components/web-compaction"
+import { webCompaction, webCompactionFailure } from "@/utils/web-compaction"
 import { webAgentNotification, webTaskNotification } from "@/utils/web-task-notification"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { useLanguage } from "@/context/language"
@@ -415,6 +416,19 @@ export function MessageTimeline(props: {
     return language.t("command.session.new")
   })
   const webLayout = () => platform.platform === "web" && settings.general.newLayoutDesigns()
+  const compaction = createMemo(() => {
+    const id = sessionID()
+    const value = webLayout() && id ? sync().data.session_compaction?.[id] : undefined
+    return value?.status !== "interrupted" ? value : undefined
+  })
+  const compacting = createMemo(() => !!compaction())
+  createEffect(() => {
+    const value = compaction()
+    if (value?.status !== "completed") return
+    if (!sessionMessages().some(message => message.id === value.messageID && webCompaction(message))) return
+    const id = sessionID()
+    if (id) sync().set("session_compaction", id, undefined)
+  })
   const tailSpace = () => webLayout() ? (props.floatingComposerChanges ? 50 : 8) : 64
   const showHeader = createMemo(() => !!parentID() || (!webLayout() && !!titleValue()))
   const projection = createTimelineProjection({
@@ -424,6 +438,7 @@ export function MessageTimeline(props: {
     status: sessionStatus,
     showReasoningSummaries: settings.general.showReasoningSummaries,
     groupProcess: webLayout,
+    compacting,
   })
   const activeMessageID = projection.activeMessageID
   const assistantMessagesByParent = projection.assistantMessagesByParent
@@ -1298,7 +1313,7 @@ export function MessageTimeline(props: {
                   </Show>
                   <Show when={!webLayout() || !isWebMemoryNotification(part())}>
                     <Show
-                      when={webLayout() && part().type === "compaction"}
+                      when={webLayout() && (part().type === "compaction" || webCompactionFailure(part()))}
                       fallback={
                         <MessagePart
                           part={part()}
@@ -1317,12 +1332,16 @@ export function MessageTimeline(props: {
                         />
                       }
                     >
-                      <WebCompactionNotice
-                        message={message()}
-                        auto={
-                          part().type === "compaction" && (part() as Extract<PartType, { type: "compaction" }>).auto
-                        }
-                      />
+                      <Show when={webCompactionFailure(part())} fallback={
+                        <WebCompactionNotice
+                          message={message()}
+                          auto={
+                            part().type === "compaction" && (part() as Extract<PartType, { type: "compaction" }>).auto
+                          }
+                        />
+                      }>
+                        {failure => <WebCompactionFailureNotice interrupted={failure().interrupted} />}
+                      </Show>
                     </Show>
                   </Show>
                 </>
@@ -1340,7 +1359,7 @@ export function MessageTimeline(props: {
               })
               return (
                 <Show
-                  when={process && (part().type === "reasoning" || part().type === "text")}
+                  when={process && !webCompactionFailure(part()) && (part().type === "reasoning" || part().type === "text")}
                   fallback={
                     <Show when={tool()} fallback={content()}>
                       {(tool) => (
@@ -1636,10 +1655,20 @@ export function MessageTimeline(props: {
         return (
           <TimelineRowFrame row={thinkingRow}>
             <div data-slot="session-turn-message-container" class="w-full px-4 md:px-5">
-              <TimelineThinkingRow
-                reasoningHeading={thinkingRow().reasoningHeading}
-                showReasoningSummaries={settings.general.showReasoningSummaries()}
-              />
+              <Show when={thinkingRow().userMessageID === props.userMessages.at(-1)?.id && compaction()} fallback={
+                <TimelineThinkingRow
+                  reasoningHeading={thinkingRow().reasoningHeading}
+                  showReasoningSummaries={settings.general.showReasoningSummaries()}
+                />
+              }>
+                {value => <div data-slot="session-turn-thinking">
+                  <WebCompactionProgressView value={value()} dismiss={() => {
+                    const id = sessionID()
+                    if (id && sync().data.session_compaction?.[id]?.messageID === value().messageID)
+                      sync().set("session_compaction", id, undefined)
+                  }} />
+                </div>}
+              </Show>
             </div>
           </TimelineRowFrame>
         )

@@ -7,6 +7,7 @@ import { message } from "./diffs"
 import {
   updateWebCompaction,
   webCompaction,
+  webCompactionFailure,
   type WebCompactionEvent,
   type WebCompactionProgress,
 } from "./web-compaction"
@@ -65,6 +66,21 @@ const ended = {
 } satisfies WebCompactionEvent
 
 describe("Web compaction", () => {
+  test("only durable structured failure metadata changes presentation, never ordinary quoted text", () => {
+    const bundle = adaptSessionMessages([{
+      type: "synthetic", id: "msg_compact_failure", sessionID: session.id, text: "Compaction interrupted before the summary was saved.",
+      time: { created: 4 }, metadata: { modelVisible: false, compactionFailure: { reason: "auto", interrupted: true } },
+    }], session)[0]
+    const failure = bundle.parts[0]
+    if (failure.type !== "text") throw new Error("Compaction failure was not projected as text")
+    expect(bundle.info.time).toMatchObject({ completed: 4 })
+    expect(webCompactionFailure(failure)).toEqual({ interrupted: true })
+    const stored = JSON.parse(JSON.stringify(failure)) as Part
+    expect(webCompactionFailure(stored)).toEqual({ interrupted: true })
+    expect(webCompactionFailure({ ...failure, metadata: undefined })).toBeUndefined()
+    expect(webCompactionFailure({ ...failure, metadata: { compactionFailure: { reason: "unknown" } } })).toBeUndefined()
+    expect(webCompactionFailure({ ...failure, metadata: { compactionFailure: { reason: "manual" } } })).toEqual({ interrupted: false })
+  })
   test("real ISO event timestamps remain finite across progress and history projection", () => {
     const timestamp = "2026-10-23T07:11:28.840Z"
     const real = JSON.parse(JSON.stringify({ ...ended, properties: { ...ended.properties, timestamp } })) as WebCompactionEvent

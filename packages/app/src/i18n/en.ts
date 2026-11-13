@@ -1711,6 +1711,8 @@ export const dict = {
   "web.compaction.viewSummary": "View summary",
   "web.compaction.running": "Compacting conversation…",
   "web.compaction.failed": "Compaction failed",
+  "web.compaction.interrupted": "Compaction interrupted",
+  "web.compaction.historyKept": "The summary was not saved. Original conversation history is still available.",
   "web.browser.back": "Back",
   "web.browser.forward": "Forward",
   "web.browser.reload": "Reload",

@@ -232,12 +232,15 @@ export function adaptSessionMessages(messages: SessionMessage[], session: Sessio
     if (message.type === "synthetic") {
       if (!message.text && message.metadata?.checklistPlacement !== undefined) return []
       const text = message.text
+      const failure = message.metadata?.compactionFailure
+      const compactionFailed = typeof failure === "object" && failure !== null && "reason" in failure &&
+        (failure.reason === "auto" || failure.reason === "manual")
       const info: Message = {
         id: message.id,
         sessionID: session?.id ?? (message.type === "synthetic" ? message.sessionID : ""),
         role: "assistant",
         time:
-          message.metadata?.memoryCommandOutput === true
+          message.metadata?.memoryCommandOutput === true || compactionFailed
             ? { ...message.time, completed: message.time.created }
             : message.time,
         parentID: typeof message.metadata?.parentID === "string" ? message.metadata.parentID : "",

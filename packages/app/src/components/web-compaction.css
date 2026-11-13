@@ -1,7 +1,9 @@
 .web-compact-summary-button {
-  text-decoration: underline;
-  text-underline-offset: 3px;
+  color: inherit;
   cursor: pointer;
+}
+.web-compact-summary-button:hover {
+  color: var(--text-base);
 }
 .web-compact-summary-button:focus-visible {
   outline: 2px solid var(--border-focus);
@@ -14,43 +16,49 @@
   overflow-wrap: anywhere;
 }
 .web-compact-progress {
-  padding: 8px 12px;
-  font-size: 13px;
-  color: var(--text-weak);
+  padding: 0;
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
 }
-.web-compact-count {
-  margin-left: 8px;
-  font-variant-numeric: tabular-nums;
+.web-compact-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
 }
-.web-compact-track {
-  margin-top: 6px;
-  height: 3px;
-  overflow: hidden;
-  background: var(--border-weaker-base);
-  border-radius: 3px;
+.web-compact-status > svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
 }
-.web-compact-fill {
-  height: 100%;
-  background: var(--icon-info-active);
-  transform-origin: left;
-}
-.web-compact-indeterminate {
-  animation: web-compact-pulse 1.2s ease-in-out infinite alternate;
+.web-compact-status [data-component="text-shimmer"] {
+  --text-shimmer-duration: 850ms;
+  --text-shimmer-spread: 3.2ch;
+  --text-shimmer-base-color: var(--web-chat-muted, var(--text-weak));
+  --text-shimmer-peak-color: light-dark(#d4d4d4, #f2f2f2);
 }
 .web-compact-error {
-  margin-top: 6px;
+  margin-top: 4px;
   overflow-wrap: anywhere;
+  font-size: 0.9em;
 }
-@keyframes web-compact-pulse {
-  from {
-    opacity: 0.35;
-  }
-  to {
-    opacity: 1;
-  }
+.web-compaction-failure {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 6px 0;
+  font-size: var(--web-message-font-size, 13px);
+  line-height: 26px;
+  color: var(--web-chat-muted, var(--text-weak));
 }
-@media (prefers-reduced-motion: reduce) {
-  .web-compact-indeterminate {
-    animation: none;
-  }
+.web-compaction-failure svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  margin-top: 6px;
+}
+.web-compaction-failure p {
+  margin: 0;
+  color: var(--text-weaker);
+  font-size: 0.9em;
 }

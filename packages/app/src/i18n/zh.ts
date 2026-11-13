@@ -1678,6 +1678,8 @@ export const dict = {
   "web.compaction.viewSummary": "查看摘要",
   "web.compaction.running": "正在压缩会话…",
   "web.compaction.failed": "压缩失败",
+  "web.compaction.interrupted": "压缩已中断",
+  "web.compaction.historyKept": "摘要未保存，原始对话记录仍然保留。",
   "web.browser.back": "后退",
   "web.browser.forward": "前进",
   "web.browser.reload": "重新加载",

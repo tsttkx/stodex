@@ -130,6 +130,33 @@ const reasoning = (messageID: string, id: string, text: string, start: number, e
   time: { start, end },
 })
 
+test.each(["idle", "busy"] as const)("compaction occupies one measured thinking row while the provider is %s", status => {
+  createRoot(dispose => {
+    const older = { ...user, id: "older-user", time: { created: 0 } }
+    const reply = assistant("compact-reply", 2, 3)
+    const [state, setState] = createStore({ compacting: false })
+    const projection = createTimelineProjection({
+      messages: () => [older, user, reply], userMessages: () => [older, user],
+      parts: id => id === reply.id ? [{ id: "compact-text", sessionID: user.sessionID, messageID: id, type: "text", text: "Keep the original reply" }] : [],
+      status: () => ({ type: status }), showReasoningSummaries: () => false, groupProcess: () => true,
+      compacting: () => state.compacting,
+    })
+    const previous = projection.rows()
+    setState("compacting", true)
+    const rows = projection.rows()
+    const activity = rows.filter(row => row._tag === "Thinking")
+    expect(activity).toHaveLength(1)
+    expect(activity[0].userMessageID).toBe(user.id)
+    expect(projection.rowByKey().get(`thinking:${user.id}`)).toBe(activity[0])
+    const message = rows.find(row => row._tag === "AssistantPart")
+    expect(message).toBe(previous.find(row => row._tag === "AssistantPart"))
+    if (status === "busy") expect(activity[0]).toBe(previous.find(row => row._tag === "Thinking"))
+    setState("compacting", false)
+    expect(projection.rows().filter(row => row._tag === "Thinking")).toHaveLength(status === "busy" ? 1 : 0)
+    dispose()
+  })
+})
+
 function rows(
   messages: AssistantMessage[],
   parts: Part[],

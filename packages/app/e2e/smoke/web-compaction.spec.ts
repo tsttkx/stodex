@@ -45,11 +45,12 @@ async function setup(page: Page, compacted = false) {
     route.fulfill({ json: { data: messages.toReversed(), cursor: {} } }),
   )
   await page.route(`**/api/session/${sessionID}/model`, (route) => route.fulfill({ status: 204 }))
-  await page.addInitScript(() => {
+  await page.addInitScript((server) => {
+    localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [server] }))
     localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } }))
     localStorage.setItem("stodex.global.dat:language", JSON.stringify({ locale: "en" }))
-  })
-  await page.goto(`/${base64Encode(session().directory)}/session/${sessionID}`)
+  }, fixture.serverKey)
+  await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`)
   await expect(page.locator('[data-component="session-timeline"]')).toContainText("Source findings remembered.")
   await transport.waitForConnection()
   return {
@@ -69,16 +70,21 @@ async function setup(page: Page, compacted = false) {
 
 test("completed compact shows the new estimate and a durable expandable summary after reload", async ({ page }) => {
   await setup(page, true)
+  await page.route("**/web/session/context?*", route => route.fulfill({ json: {
+    categories: [{ name: "Messages", tokens: 10000, color: "inactive" }],
+    totalTokens: 10000, maxTokens: 200000, rawMaxTokens: 200000, percentage: 5, gridRows: [],
+    model: "claude-opus-4-6", memoryFiles: [], mcpTools: [], agents: [], isAutoCompactEnabled: true, apiUsage: null,
+  } }))
   for (let index = 0; index < 2; index++) {
     const boundary = page.locator(".web-compaction-notice")
     await boundary.getByRole("button", { name: "View summary" }).click()
     await expect(page.locator('[data-component="compact-summary"]')).toContainText(summary)
     if (index === 0) await page.screenshot({ path: test.info().outputPath("compact-summary.png") })
     await page.keyboard.press("Escape")
-    await page.getByRole("button", { name: "View context usage", exact: true }).hover()
-    const tooltip = page.locator('[data-component="tooltip-v2"]').filter({ hasText: "Total Tokens" })
-    await expect(tooltip.getByText("Usage", { exact: true }).locator("..")).toHaveText(/Usage≈ 5%/)
-    await page.mouse.move(0, 0)
+    await page.getByRole("button", { name: "View context usage", exact: true }).click()
+    await expect(page.locator(".web-context-total strong")).toHaveText("≈ 5.0%")
+    await expect(page.locator(".web-context-popover [role=meter]")).toHaveAttribute("aria-valuenow", "5")
+    await page.keyboard.press("Escape")
     if (index === 0) await page.reload()
   }
 })
@@ -121,8 +127,8 @@ test("focus reaches compact and duplicate commands do not dispatch prompts or a 
   await editor.press("Enter")
   await expect(page.locator('[data-component="compact-progress"]')).toBeVisible()
   await state.transport.send(state.event("delta", { text: "Summary token stream" }))
-  await expect(page.locator(".web-compact-count")).toContainText("5 tokens")
-  await expect(page.locator(".web-compact-count")).not.toContainText("NaN")
+  await expect(page.locator('[data-component="compact-progress"]')).toContainText("Compacting conversation")
+  await expect(page.locator('[data-component="compact-progress"] [role="progressbar"]')).toHaveCount(0)
   await editor.fill("/compact")
   await editor.press("Enter")
   await expect(editor).toBeEmpty()
@@ -137,44 +143,21 @@ test("focus reaches compact and duplicate commands do not dispatch prompts or a 
   await expect(page.locator(".web-compaction-notice")).toBeVisible()
 })
 
-test("instant completion survives a blocked main thread and paints full progress before dismissing", async ({
-  page,
-}) => {
+test("instant completion survives a renderer stall without duplicating the history notice", async ({ page }) => {
   const state = await setup(page)
   await page.emulateMedia({ reducedMotion: "reduce" })
-  // Observe real DOM frames, rather than inferring visibility from network timing.
-  await page.evaluate(() => {
-    const samples: Array<{ at: number; percent: string | null }> = []
-    Object.assign(window, { compactFrames: samples })
-    const frame = () => {
-      const bar = document.querySelector('[data-component="compact-progress"] [role="progressbar"]')
-      if (bar) samples.push({ at: performance.now(), percent: bar.getAttribute("aria-valuenow") })
-      requestAnimationFrame(frame)
-    }
-    requestAnimationFrame(frame)
-  })
   state.messages.push(compact)
   await state.transport.burst([
     state.event("started"),
     state.event("ended", { text: summary, recent: "", tokenEstimate: compact.tokenEstimate }),
   ])
-  await expect(page.locator('[data-component="compact-progress"]')).toBeVisible()
-  await page.evaluate(() => {
-    const end = performance.now() + 1200
-    while (performance.now() < end) {
-      /* simulate terminal/browser stall */
-    }
-  })
-  await expect(page.locator('[data-component="compact-progress"]')).toBeVisible()
+  const notice = page.locator(".web-compaction-notice")
+  await expect(notice).toHaveCount(1)
   await expect(page.locator('[data-component="compact-progress"]')).toHaveCount(0)
-  const samples = await page.evaluate(
-    () => (window as unknown as { compactFrames: Array<{ at: number; percent: string | null }> }).compactFrames,
-  )
-  expect(samples.some((sample) => sample.percent === "0")).toBe(true)
-  const full = samples.filter((sample) => sample.percent === "100")
-  expect(full.length).toBeGreaterThan(2)
-  expect(full.at(-1)!.at - full[0].at).toBeGreaterThanOrEqual(210)
-  expect(samples.at(-1)!.at - samples[0].at).toBeGreaterThanOrEqual(1900)
+  await page.evaluate(() => { const end = performance.now() + 1200; while (performance.now() < end) { /* blocked renderer */ } })
+  await expect(notice).toBeVisible()
+  await notice.getByRole("button", { name: "View summary" }).click()
+  await expect(page.locator('[data-component="compact-summary"]')).toContainText(summary)
 })
 
 test("HTTP completion recovers a lost end event from durable history", async ({ page }) => {

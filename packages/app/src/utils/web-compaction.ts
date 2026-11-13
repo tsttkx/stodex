@@ -1,4 +1,4 @@
-import type { AssistantMessage, Event, Message, SessionMessage } from "@stodex-ai/sdk/v2/client"
+import type { AssistantMessage, Event, Message, Part, SessionMessage } from "@stodex-ai/sdk/v2/client"
 
 export type WebCompactionSummary = Pick<
   Extract<SessionMessage, { type: "compaction" }>,
@@ -18,6 +18,19 @@ export type WebCompactionEvent = Extract<Event, { type: `session.next.compaction
 
 export function webCompaction(message: Message | undefined) {
   return message?.role === "assistant" ? (message as Partial<WebCompactionMessage>).webCompaction : undefined
+}
+
+export function webCompactionFailure(part: Part) {
+  if (part.type !== "text") return
+  const failure = part.metadata?.compactionFailure
+  if (
+    !failure ||
+    typeof failure !== "object" ||
+    !("reason" in failure) ||
+    (failure.reason !== "auto" && failure.reason !== "manual")
+  )
+    return
+  return { interrupted: "interrupted" in failure && failure.interrupted === true }
 }
 
 // EventV2's live JSON can encode DateTime as ISO text even when the legacy
@@ -48,9 +61,10 @@ export function updateWebCompaction(
   if (event.type === "session.next.compaction.started") return base
   if (event.type === "session.next.compaction.delta") {
     if (base.status !== "running") return base
-    const chars = event.properties.responseLength === undefined
-      ? base.chars + event.properties.text.length
-      : Math.max(base.chars, event.properties.responseLength)
+    const chars =
+      event.properties.responseLength === undefined
+        ? base.chars + event.properties.text.length
+        : Math.max(base.chars, event.properties.responseLength)
     return { ...base, chars }
   }
   if (event.type === "session.next.compaction.ended")

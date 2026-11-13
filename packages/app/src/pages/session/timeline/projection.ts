@@ -17,6 +17,7 @@ export function createTimelineProjection(input: {
   status: Accessor<SessionStatus>
   showReasoningSummaries: Accessor<boolean>
   groupProcess?: Accessor<boolean>
+  compacting?: Accessor<boolean>
 }) {
   const messageByID = createMemo(() => new Map(input.messages().map((message) => [message.id, message] as const)))
   const assistantMessagesByParent = createMemo(() => {
@@ -66,21 +67,26 @@ export function createTimelineProjection(input: {
         { equals: same },
       )
       const active = createMemo(() => activeMessageID() === userMessage.id)
-      return createMemo((previous: TimelineRow.TimelineRow[] | undefined) =>
-        reuseTimelineRows(
-          previous,
-          Timeline.constructMessageRows(
-            userMessage,
-            input.parts,
-            replies(),
-            indexAccessor(),
-            input.showReasoningSummaries(),
-            active() ? input.status().type : "idle",
-            active(),
-            input.groupProcess?.(),
-          ),
-        ),
-      )
+      return createMemo((previous: TimelineRow.TimelineRow[] | undefined) => {
+        const rows = Timeline.constructMessageRows(
+          userMessage,
+          input.parts,
+          replies(),
+          indexAccessor(),
+          input.showReasoningSummaries(),
+          active() ? input.status().type : "idle",
+          active(),
+          input.groupProcess?.(),
+        )
+        // Manual compaction can start while the provider is idle. Give it the
+        // same measured, virtualized row as thinking, without changing run status.
+        if (input.compacting?.() && userMessage.id === input.userMessages().at(-1)?.id &&
+          !rows.some(row => row._tag === "Thinking")) {
+          const footer = rows.findIndex(row => row._tag === "DiffSummary" || row._tag === "Error" || row._tag === "Footer")
+          rows.splice(footer < 0 ? rows.length : footer, 0, new TimelineRow.Thinking({ userMessageID: userMessage.id }))
+        }
+        return reuseTimelineRows(previous, rows)
+      })
     }),
   )
   const continuedWebTurns = createMemo(

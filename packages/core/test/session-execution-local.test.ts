@@ -600,6 +600,38 @@ function localLayer(
   ])
 }
 
+it("keeps manual compaction alive when its HTTP waiter disconnects", () => Effect.gen(function* () {
+  const started = yield* Deferred.make<void>()
+  const gate = yield* Deferred.make<void>()
+  const resumed = yield* Deferred.make<void>()
+  const interrupted: string[] = []
+  const runner = Layer.succeed(SessionRunner.Service, SessionRunner.Service.of({
+    summarize: () => Effect.die("unused"), cacheSafeParams: () => Effect.die("unused"),
+    contextRequest: () => Effect.succeed(undefined), drainMemoryExtraction: () => Effect.void,
+    compact: () => Deferred.succeed(started, undefined).pipe(
+      Effect.andThen(Deferred.await(gate)),
+      Effect.onInterrupt(() => Effect.sync(() => { interrupted.push("compact") })),
+    ),
+    releaseCacheSafeParams: () => Effect.void, query: () => Effect.die("unused"),
+    run: () => Deferred.succeed(resumed, undefined).pipe(Effect.asVoid),
+  }))
+  const shell = Layer.succeed(SessionShell.Service, SessionShell.Service.of({ run: () => Effect.die("unused") }))
+  yield* Effect.gen(function* () {
+    const execution = yield* SessionExecution.Service
+    const request = yield* execution.compact({ sessionID, requestID: "compact-disconnected-request", reason: "manual" })
+      .pipe(Effect.forkChild)
+    yield* Deferred.await(started)
+    yield* Fiber.interrupt(request)
+    expect(interrupted).toEqual([])
+    expect((yield* execution.active).has(sessionID)).toBeTrue()
+    yield* Deferred.succeed(gate, undefined)
+    yield* Deferred.await(resumed)
+    yield* execution.wait(sessionID)
+    expect(interrupted).toEqual([])
+    expect((yield* execution.active).has(sessionID)).toBeFalse()
+  }).pipe(Effect.provide(localLayer(runner, shell)), Effect.scoped)
+}), 5_000)
+
 describe("SessionExecutionLocal failure visibility", () => {
   for (const mode of ["error", "defect", "interrupt"] as const) {
     it(`reports ${mode} drains without losing the next prompt`, () => Effect.gen(function* () {
