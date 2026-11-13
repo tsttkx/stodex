@@ -40,6 +40,6 @@
   }
 }
 
-[data-component="web-file-workbench"] [data-component="web-file-editor"] [data-slot="editor-path"] {
-  display: none;
+[data-component="web-file-workbench"] [data-component="web-file-editor"] > .web-loading {
+  inset-block-start: 0;
 }

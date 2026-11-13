@@ -1,4 +1,5 @@
-import { createEffect, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, onCleanup, onMount, Show, useContext } from "solid-js"
+import { Portal } from "solid-js/web"
 import { createStore } from "solid-js/store"
 import type { editor } from "monaco-editor"
 import EditorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker"
@@ -8,8 +9,10 @@ import HtmlWorker from "monaco-editor/esm/vs/language/html/html.worker?worker"
 import TypeScriptWorker from "monaco-editor/esm/vs/language/typescript/ts.worker?worker"
 import { useTheme } from "@stodex-ai/ui/theme/context"
 import { Button } from "@stodex-ai/ui/button"
+import { Icon } from "@stodex-ai/ui/icon"
 import { useFile, type FileState, type SelectedLineRange } from "@/context/file"
 import { useLanguage } from "@/context/language"
+import { WebFileEditorToolbar } from "./web-file-editor-toolbar"
 import "./web-file-editor.css"
 
 // CodeBuddy EditorView 2.155: Monaco options, Ctrl+S and persistent per-file drafts.
@@ -31,6 +34,7 @@ export default function WebFileEditor(props: {
   const file = props.file ?? workspace
   const theme = useTheme()
   const language = useLanguage()
+  const toolbar = useContext(WebFileEditorToolbar)
   const [state, setState] = createStore({ ready: false, error: "", line: 1, column: 1 })
   const current = () => file.get(props.path)
   const text = () => current()?.draft ?? current()?.content?.content ?? ""
@@ -139,19 +143,16 @@ export default function WebFileEditor(props: {
     model?.dispose()
   })
 
-  return (
-    <div data-component="web-file-editor">
-      <div data-slot="editor-toolbar">
-        <span data-slot="editor-path" class="min-w-0 truncate" title={props.path}>
-          {props.path}
-        </span>
-        <span data-slot="editor-save-state" role="status">
-          {current()?.saving
-            ? language.t("web.editor.saving")
-            : current()?.draft !== undefined
-              ? language.t("web.editor.unsaved")
-              : ""}
-        </span>
+  const controls = () => (
+    <>
+      <span data-slot="editor-save-state" role="status">
+        {current()?.saving
+          ? language.t("web.editor.saving")
+          : current()?.draft !== undefined
+            ? language.t("web.editor.unsaved")
+            : ""}
+      </span>
+      <Show when={!toolbar}>
         <Button
           size="small"
           variant="secondary"
@@ -160,19 +161,49 @@ export default function WebFileEditor(props: {
         >
           {language.t("common.save")}
         </Button>
-        <Show when={current()?.draft !== undefined || current()?.saveError}>
-          <Button
-            size="small"
-            variant="ghost"
-            disabled={props.readOnly || current()?.saving}
-            onClick={() => {
-              if (window.confirm(language.t("web.editor.discardConfirm"))) void file.discard(props.path)
-            }}
-          >
-            {language.t("web.editor.discard")}
-          </Button>
-        </Show>
-      </div>
+      </Show>
+      <Show when={current()?.draft !== undefined || current()?.saveError}>
+        <Button
+          size="small"
+          variant="ghost"
+          aria-label={language.t("web.editor.discard")}
+          disabled={props.readOnly || current()?.saving}
+          onClick={() => {
+            if (window.confirm(language.t("web.editor.discardConfirm"))) void file.discard(props.path)
+          }}
+        >
+          <Show when={toolbar}>
+            <Icon name="reset" size="small" />
+          </Show>
+          <span data-slot="editor-discard-label">{language.t("web.editor.discard")}</span>
+        </Button>
+      </Show>
+    </>
+  )
+
+  return (
+    <div data-component="web-file-editor">
+      <Show
+        when={toolbar?.()}
+        fallback={
+          !toolbar && (
+            <div data-slot="editor-toolbar">
+              <span data-slot="editor-path" class="min-w-0 truncate" title={props.path}>
+                {props.path}
+              </span>
+              {controls()}
+            </div>
+          )
+        }
+      >
+        {(mount) => (
+          <Show when={current()?.saving || current()?.draft !== undefined || current()?.saveError}>
+            <Portal mount={mount()}>
+              <div class="web-file-toolbar-group">{controls()}</div>
+            </Portal>
+          </Show>
+        )}
+      </Show>
       <Show when={current()?.saveError}>
         <div data-slot="editor-error" role="alert">
           {current()?.saveError}

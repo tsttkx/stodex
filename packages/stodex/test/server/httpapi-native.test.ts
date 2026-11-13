@@ -4,6 +4,10 @@ import { Effect, Layer, Option } from "effect"
 import { HttpClient, HttpClientRequest, HttpRouter } from "effect/unstable/http"
 import { HttpApi, HttpApiBuilder } from "effect/unstable/httpapi"
 import { NativeDirectoryPicker } from "../../src/server/native-directory-picker"
+import { NativeFileActions } from "../../src/server/native-file-actions"
+import { tmpdir } from "../fixture/fixture"
+import path from "node:path"
+import { realpath } from "node:fs/promises"
 import { ServerAuth } from "../../src/server/auth"
 import { NativeApi } from "../../src/server/routes/instance/httpapi/groups/native"
 import { nativeHandlers } from "../../src/server/routes/instance/httpapi/handlers/native"
@@ -18,6 +22,8 @@ const testApi = HttpApi.make("stodex-root")
   .addHttpApi(NativeApi)
   .middleware(SchemaErrorMiddleware)
   .middleware(Authorization)
+const opened: string[] = []
+const openedActions: ("open" | "reveal")[] = []
 const it = testEffect(
   HttpRouter.serve(
     HttpApiBuilder.layer(testApi).pipe(
@@ -27,6 +33,15 @@ const it = testEffect(
     { disableListenLog: true, disableLogger: true },
   ).pipe(
     Layer.provideMerge(NodeHttpServer.layerTest),
+    Layer.provide(
+      Layer.succeed(
+        NativeFileActions.Service,
+        NativeFileActions.make(async (target, action) => {
+          opened.push(target)
+          openedActions.push(action)
+        }),
+      ),
+    ),
     Layer.provide(
       Layer.succeed(
         NativeDirectoryPicker.Service,
@@ -44,6 +59,49 @@ const it = testEffect(
 )
 
 const headers = { origin: "http://localhost:43568", authorization: `Basic ${btoa("stodex:picker-test")}` }
+
+it.live("file actions use existing native paths and preserve local browser authorization", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.promise(() => tmpdir({ git: false }))
+    yield* Effect.ensuring(
+      Effect.gen(function* () {
+        const file = path.join(tmp.path, "中文 空格 $(literal) 文件.html")
+        yield* Effect.promise(() => Bun.write(file, "<!doctype html><h1>Native actions</h1>"))
+        for (const action of ["open", "reveal"] as const) {
+          const response = yield* HttpClientRequest.post("/native/file/open").pipe(
+            HttpClientRequest.setHeaders(headers),
+            HttpClientRequest.bodyJson({ path: file, action }),
+            Effect.flatMap(HttpClient.execute),
+          )
+          expect(response.status).toBe(200)
+          const target = yield* Effect.promise(() => realpath(file))
+          expect(opened.at(-1)).toBe(action === "open" ? target : path.dirname(target))
+          expect(openedActions.at(-1)).toBe(action)
+        }
+        const count = opened.length
+        for (const [extra, payload, status] of [
+          [{ authorization: undefined }, { path: file, action: "open" }, 401],
+          [{ origin: "https://example.com" }, { path: file, action: "open" }, 403],
+          [{ origin: undefined }, { path: file, action: "open" }, 403],
+          [{ "x-forwarded-for": "203.0.113.4" }, { path: file, action: "open" }, 403],
+          [{}, { path: "relative.html", action: "open" }, 400],
+          [{}, { path: `${file}\0`, action: "open" }, 400],
+          [{}, { path: `${file}.missing`, action: "open" }, 404],
+          [{}, { path: file, action: "unknown" }, 400],
+        ] as const) {
+          const response = yield* HttpClientRequest.post("/native/file/open").pipe(
+            HttpClientRequest.setHeaders({ ...headers, ...extra }),
+            HttpClientRequest.bodyJson(payload),
+            Effect.flatMap(HttpClient.execute),
+          )
+          expect(response.status).toBe(status)
+        }
+        expect(opened.length).toBe(count)
+      }),
+      Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    )
+  }),
+)
 
 it.live("native endpoint preserves auth and rejects requests without local browser origin", () =>
   Effect.gen(function* () {

@@ -33,7 +33,8 @@ test.describe("Real workspace text editor", () => {
       await expect(page.locator('[data-component="web-file-editor"]')).toBeVisible()
       await expect(page.locator('[data-component="web-file-editor"] .monaco-editor')).toBeVisible()
     }
-    const editor = page.locator('[data-component="web-file-editor"]')
+    const workbench = page.locator('[data-component="web-file-workbench"]:visible')
+    const editor = workbench.locator('[data-component="web-file-editor"]')
     const focusEditor = async () => {
       // Monaco's native EditContext uses a hidden readonly IME textarea.
       // Click its visible editing surface, as a user would, instead of focusing that helper.
@@ -55,7 +56,7 @@ test.describe("Real workspace text editor", () => {
     await page.keyboard.press("Control+a")
     await page.keyboard.insertText("saved text\r\n")
     await expect(editor.locator(".view-lines")).toContainText("saved text")
-    await expect(editor.locator('[data-slot="editor-save-state"]')).toContainText(/Unsaved|未保存/)
+    await expect(workbench.locator('[data-slot="editor-save-state"]')).toContainText(/Unsaved|未保存/)
     await open(other)
     await open(name)
     await expect(editor.locator(".view-lines")).toContainText("saved text")
@@ -80,7 +81,7 @@ test.describe("Real workspace text editor", () => {
     await page.keyboard.insertText("edited during save\r\n")
     release.resolve()
     await expect.poll(() => fs.readFile(path.join(directory, name), "utf8")).toBe("edited during save\r\n")
-    await expect(editor.locator('[data-slot="editor-save-state"]')).toHaveText("")
+    await expect(workbench.locator('[data-slot="editor-save-state"]')).toHaveCount(0)
     expect(writes).toEqual(["saved text\r\n", "edited during save\r\n"])
     await page.unroute("**/file/content**")
 
@@ -100,10 +101,10 @@ test.describe("Real workspace text editor", () => {
     await open(name)
     await expect(editor.locator(".view-lines")).toContainText("retained draft")
     page.once("dialog", (dialog) => void dialog.dismiss())
-    await editor.getByRole("button", { name: /Discard changes|放弃修改/ }).click()
+    await workbench.getByRole("button", { name: /Discard changes|放弃修改/ }).click()
     await expect(editor.locator(".view-lines")).toContainText("retained draft")
     page.once("dialog", (dialog) => void dialog.accept())
-    await editor.getByRole("button", { name: /Discard changes|放弃修改/ }).click()
+    await workbench.getByRole("button", { name: /Discard changes|放弃修改/ }).click()
     await expect(editor.locator(".view-lines")).toContainText("external edit")
     await expect(editor.getByRole("alert")).toHaveCount(0)
     expect(await fs.readFile(path.join(directory, name), "utf8")).toBe("external edit\r\n")

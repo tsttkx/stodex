@@ -1,4 +1,5 @@
 import { For, Show, type JSX } from "solid-js"
+import { createStore } from "solid-js/store"
 import { MenuV2 } from "@stodex-ai/ui/v2/menu-v2"
 import { AppIcon } from "@stodex-ai/ui/app-icon"
 import { Icon } from "@stodex-ai/ui/icon"
@@ -13,6 +14,7 @@ import { writeWebClipboard } from "@/utils/web-copy"
 import { relativeFilePath } from "@/context/file/path"
 import { filePreviewBlob } from "./web-file-card"
 import { WebReviewToolbarButton, WebReviewToolbarIcon } from "./web-review-toolbar-icon"
+import { WebFileEditorToolbar } from "./web-file-editor-toolbar"
 import "./web-file-workbench.css"
 
 type SaveFileWindow = Window & {
@@ -36,6 +38,7 @@ export function WebFileWorkbench(props: {
   const language = useLanguage()
   const command = useCommand()
   const session = useSessionLayout()
+  const [editorToolbar, setEditorToolbar] = createStore({ mount: undefined as HTMLDivElement | undefined })
   const label = (zh: string, en: string) => (language.locale().startsWith("zh") ? zh : en)
   const absolute = () =>
     /^[a-z]:[\\/]|^\//i.test(props.path)
@@ -233,9 +236,14 @@ export function WebFileWorkbench(props: {
               <WebReviewToolbarIcon kind="folder" />
             </WebReviewToolbarButton>
           </div>
+          <div class="web-file-editor-actions" ref={(element) => setEditorToolbar("mount", element)} />
         </div>
       </div>
-      <div class="web-file-workbench-content">{props.children}</div>
+      <div class="web-file-workbench-content">
+        <WebFileEditorToolbar.Provider value={() => editorToolbar.mount}>
+          {props.children}
+        </WebFileEditorToolbar.Provider>
+      </div>
     </section>
   )
 }

@@ -116,6 +116,7 @@ import { globalHandlers } from "./handlers/global"
 import { nativeHandlers } from "./handlers/native"
 import { webConnectionHandlers } from "./handlers/web-connection"
 import { NativeDirectoryPicker } from "@/server/native-directory-picker"
+import { NativeFileActions } from "@/server/native-file-actions"
 import { instanceHandlers } from "./handlers/instance"
 import { mcpHandlers } from "./handlers/mcp"
 import { pluginHandlers } from "./handlers/plugins"
@@ -177,6 +178,7 @@ const workspaceRoutingLive = workspaceRoutingLayer.pipe(Layer.provide(Socket.lay
 const rootApiRoutes = HttpApiBuilder.layer(RootHttpApi).pipe(
   Layer.provide([controlHandlers, controlPlaneHandlers, globalHandlers, nativeHandlers, webConnectionHandlers]),
   Layer.provide(NativeDirectoryPicker.layer),
+  Layer.provide(NativeFileActions.layer),
   Layer.provide(schemaErrorLayer),
   Layer.provide(httpApiAuthLayer),
 )

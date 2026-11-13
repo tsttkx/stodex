@@ -20,6 +20,15 @@ export class NativePickerUnavailable extends Schema.ErrorClass<NativePickerUnava
   { httpApiStatus: 503 },
 ) {}
 
+export class NativeFileInvalid extends Schema.ErrorClass<NativeFileInvalid>("NativeFileInvalid")(
+  { message: Schema.String },
+  { httpApiStatus: 400 },
+) {}
+export class NativeFileNotFound extends Schema.ErrorClass<NativeFileNotFound>("NativeFileNotFound")(
+  { message: Schema.String },
+  { httpApiStatus: 404 },
+) {}
+
 export const NativeApi = HttpApi.make("native").add(
   HttpApiGroup.make("native").add(
     HttpApiEndpoint.get("browser", "/native/browser", {
@@ -29,6 +38,19 @@ export const NativeApi = HttpApi.make("native").add(
       OpenApi.annotations({
         identifier: "native.browser",
         summary: "Connect an interactive sidebar browser over WebSocket",
+      }),
+    ),
+    HttpApiEndpoint.post("fileOpen", "/native/file/open", {
+      payload: Schema.Struct({
+        path: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(32767)),
+        action: Schema.Literals(["open", "reveal"]),
+      }),
+      success: Schema.Boolean,
+      error: [NativeFileInvalid, NativeFileNotFound, NativePickerForbidden, NativePickerUnavailable],
+    }).annotateMerge(
+      OpenApi.annotations({
+        identifier: "native.file.open",
+        summary: "Open a local file in its default application or open its containing folder",
       }),
     ),
     HttpApiEndpoint.get("directoryPickerAvailable", "/native/directory-picker", {

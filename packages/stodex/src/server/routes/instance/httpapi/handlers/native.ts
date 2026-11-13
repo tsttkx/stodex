@@ -4,12 +4,20 @@ import { BrowserAction } from "@stodex-ai/schema/sidebar-browser"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import { CorsConfig } from "@stodex-ai/server/cors"
 import { NativeDirectoryPicker } from "@/server/native-directory-picker"
+import { NativeFileActions } from "@/server/native-file-actions"
 import { RootHttpApi } from "../runtime-api"
-import { NativePickerBusy, NativePickerForbidden, NativePickerUnavailable } from "../groups/native"
+import {
+  NativeFileInvalid,
+  NativeFileNotFound,
+  NativePickerBusy,
+  NativePickerForbidden,
+  NativePickerUnavailable,
+} from "../groups/native"
 
 export const nativeHandlers = HttpApiBuilder.group(RootHttpApi, "native", (handlers) =>
   Effect.gen(function* () {
     const picker = yield* NativeDirectoryPicker.Service
+    const files = yield* NativeFileActions.Service
     const cors = yield* CorsConfig
     const local = Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest
@@ -27,7 +35,7 @@ export const nativeHandlers = HttpApiBuilder.group(RootHttpApi, "native", (handl
       )
         return
       return yield* new NativePickerForbidden({
-        message: "System folder selection requires a browser on this computer.",
+        message: "System file actions require a browser on this computer.",
       })
     })
     return handlers
@@ -104,6 +112,21 @@ export const nativeHandlers = HttpApiBuilder.group(RootHttpApi, "native", (handl
           ).pipe(Effect.ignore)
           return HttpServerResponse.empty()
         }).pipe(Effect.scoped),
+      )
+      .handle("fileOpen", (ctx) =>
+        local.pipe(
+          Effect.andThen(files.open(ctx.payload)),
+          Effect.as(true),
+          Effect.catchTag("NativeFileActionError", (error) =>
+            Effect.fail(
+              error.reason === "invalid"
+                ? new NativeFileInvalid({ message: error.message })
+                : error.reason === "missing"
+                  ? new NativeFileNotFound({ message: error.message })
+                  : new NativePickerUnavailable({ message: error.message }),
+            ),
+          ),
+        ),
       )
       .handle("directoryPickerAvailable", () => local.pipe(Effect.as({ available: picker.available })))
       .handle("directoryPickerOpen", (ctx) =>
