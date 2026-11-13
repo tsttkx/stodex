@@ -43,11 +43,22 @@ export function scrollKeyOwner(
   target: EventTarget | null,
   key: NonNullable<ReturnType<typeof scrollKey>>,
 ) {
+  return scrollWheelOwner(root, target, key === "up" || key === "page-up" || key === "home" ? -1 : 1)
+}
+
+export function scrollWheelOwner(root: HTMLElement, target: EventTarget | null, delta: number) {
   const element = target instanceof Element ? target : undefined
-  const owner = element?.closest<HTMLElement>("[data-scrollable]")
-  if (!owner || owner === root) return root
-  if (!root.contains(owner)) return owner
-  return canScrollKey(owner, key) ? owner : root
+  let owner = element?.closest<HTMLElement>("[data-scrollable]")
+  if (owner && !root.contains(owner)) return owner
+  // A code block may sit inside a scrollable process list. At its boundary,
+  // keep walking until the region that can actually consume this direction.
+  while (owner && owner !== root) {
+    if (canScrollKey(owner, delta < 0 ? "up" : "down")) return owner
+    const parent = owner.parentElement?.closest<HTMLElement>("[data-scrollable]")
+    if (!parent || !root.contains(parent)) return root
+    owner = parent
+  }
+  return root
 }
 
 export function isScrollKeyTarget(target: EventTarget | null, key: NonNullable<ReturnType<typeof scrollKey>>) {

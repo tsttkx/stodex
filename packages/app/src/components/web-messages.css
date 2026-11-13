@@ -666,7 +666,7 @@
       > [data-slot="notification-markdown"] {
         max-height: 240px;
         overflow: auto;
-        overscroll-behavior: contain;
+        overscroll-behavior: contain auto;
         white-space: pre-wrap;
         overflow-wrap: anywhere;
         font-family: inherit;
@@ -860,7 +860,7 @@
     max-height: min(360px, 45dvh);
     overflow-y: auto;
     scrollbar-gutter: stable;
-    overscroll-behavior: contain;
+    overscroll-behavior: contain auto;
   }
   :is(.assistant-process-steps, .web-shell-detail [data-slot="bash-scroll"]) {
     --thumb: light-dark(#e4e4e5, #515355);
@@ -1002,7 +1002,7 @@
       overflow-wrap: anywhere;
       max-height: 240px;
       overflow: auto;
-      overscroll-behavior: contain;
+      overscroll-behavior: contain auto;
       scrollbar-width: thin;
 
       &::-webkit-scrollbar {
@@ -1051,7 +1051,7 @@
     max-height: 240px;
     overflow: auto;
     scrollbar-width: thin;
-    overscroll-behavior: contain;
+    overscroll-behavior: contain auto;
   }
   .web-shell-detail {
     margin: 4px 0 8px;
@@ -1184,7 +1184,7 @@
     .web-search-result {
       max-height: 320px;
       overflow: auto;
-      overscroll-behavior: contain;
+      overscroll-behavior: contain auto;
       padding: 12px;
       border: 1px solid var(--border-weaker-base);
       border-radius: 8px;
@@ -1273,7 +1273,7 @@
       background: transparent;
       max-height: 240px;
       overflow: auto;
-      overscroll-behavior: contain;
+      overscroll-behavior: contain auto;
       scrollbar-width: thin;
     }
   }

@@ -43,7 +43,7 @@ import { DialogFooter, DialogHeader, DialogTitleGroup, DialogV2 } from "@stodex-
 import { InlineInput } from "@stodex-ai/ui/inline-input"
 import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
 import { SessionRetry } from "@stodex-ai/session-ui/session-retry"
-import { isScrollKeyTarget, scrollKey, scrollKeyOwner, ScrollView } from "@stodex-ai/ui/scroll-view"
+import { isScrollKeyTarget, scrollKey, scrollKeyOwner, scrollWheelOwner, ScrollView } from "@stodex-ai/ui/scroll-view"
 import { StickyAccordionHeader } from "@stodex-ai/ui/sticky-accordion-header"
 import { TextField } from "@stodex-ai/ui/text-field"
 import { TextReveal } from "@stodex-ai/ui/text-reveal"
@@ -60,7 +60,7 @@ import { getDirectory, getFilename } from "@stodex-ai/core/util/path"
 import { Popover as KobaltePopover } from "@kobalte/core/popover"
 import { normalize } from "@stodex-ai/session-ui/session-diff"
 import { useFileComponent } from "@stodex-ai/ui/context/file"
-import { shouldMarkBoundaryGesture, normalizeWheelDelta } from "@/pages/session/message-gesture"
+import { normalizeWheelDelta } from "@/pages/session/message-gesture"
 import { SessionContextUsage } from "@/components/session-context-usage"
 import { WebTaskNotification } from "@/components/web-task-notification"
 import { WebMemoryNotice } from "@/components/web-memory-notice"
@@ -116,35 +116,14 @@ const taskDescription = (part: PartType, sessionID: string) => {
   if (typeof value === "string" && value) return value
 }
 
-const boundaryTarget = (root: HTMLElement, target: EventTarget | null) => {
-  const current = target instanceof Element ? target : undefined
-  const nested = current?.closest("[data-scrollable]")
-  if (!nested || nested === root) return root
-  if (!(nested instanceof HTMLElement)) return root
-  return nested
-}
-
 const markBoundaryGesture = (input: {
   root: HTMLDivElement
   target: EventTarget | null
   delta: number
   onMarkScrollGesture: (target?: EventTarget | null) => void
 }) => {
-  const target = boundaryTarget(input.root, input.target)
-  if (target === input.root) {
+  if (scrollWheelOwner(input.root, input.target, input.delta) === input.root)
     input.onMarkScrollGesture(input.root)
-    return
-  }
-  if (
-    shouldMarkBoundaryGesture({
-      delta: input.delta,
-      scrollTop: target.scrollTop,
-      scrollHeight: target.scrollHeight,
-      clientHeight: target.clientHeight,
-    })
-  ) {
-    input.onMarkScrollGesture(input.root)
-  }
 }
 
 function TimelineThinkingRow(props: { reasoningHeading?: string; showReasoningSummaries: boolean }) {

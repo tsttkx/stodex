@@ -2,6 +2,7 @@ import { createEffect, on, onCleanup } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createEventListener } from "@solid-primitives/event-listener"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
+import { scrollWheelOwner } from "../components/scroll-view"
 
 export interface AutoScrollOptions {
   working: () => boolean
@@ -114,13 +115,9 @@ export function createAutoScroll(options: AutoScrollOptions) {
   }
 
   const handleWheel = (e: WheelEvent) => {
-    // If the user is scrolling within a nested scrollable region (tool output,
-    // code block, etc), don't treat it as leaving the "follow bottom" mode.
-    // Those regions opt in via `data-scrollable`.
+    if (e.ctrlKey || !e.deltaY) return
     const el = store.scrollRef
-    const target = e.target instanceof Element ? e.target : undefined
-    const nested = target?.closest("[data-scrollable]")
-    if (el && nested && nested !== el) return
+    if (el && scrollWheelOwner(el, e.target, e.deltaY) !== el) return
     if (e.deltaY >= 0) {
       if (e.deltaY > 0 && el && pausedOffset !== undefined && distanceFromBottom(el) < threshold()) {
         pausedOffset = undefined
