@@ -123,7 +123,8 @@ export async function setupTimeline(
       items: messages,
     }),
   })
-  await page.addInitScript((settings) => {
+  await page.addInitScript(({ settings, server }) => {
+    localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [server] }))
     localStorage.setItem(
       "settings.v3",
       JSON.stringify({
@@ -136,7 +137,7 @@ export async function setupTimeline(
         },
       }),
     )
-  }, input.settings ?? {})
+  }, { settings: input.settings ?? {}, server: transport.server })
   if (input.locale) {
     await page.addInitScript((locale) => {
       localStorage.setItem("stodex.global.dat:language", JSON.stringify({ locale }))
@@ -154,7 +155,7 @@ export async function setupTimeline(
       mobile: false,
     })
   }
-  await page.goto(`/${base64Encode(directory)}/session/${sessionID}`)
+  await page.goto(`/server/${base64Encode(transport.server)}/session/${sessionID}`)
   await transport.waitForConnection()
   await expectSessionTitle(page, title)
   if (input.cpuRate && input.cpuRate > 1) {

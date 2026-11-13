@@ -43,6 +43,10 @@
   .web-assistant-row[data-timeline-row="Process"] {
     padding-top: 12px;
   }
+  [data-slot="session-turn-thinking"] {
+    margin-top: 8px;
+    padding-bottom: 12px;
+  }
 
   [data-component="user-message"] {
     font-size: var(--web-message-font-size, 14px);

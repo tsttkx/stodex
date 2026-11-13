@@ -16,7 +16,7 @@ import { Binary } from "@stodex-ai/core/util/binary"
 import { Dynamic, Portal } from "solid-js/web"
 import { useNavigate } from "@solidjs/router"
 import { useMutation } from "@tanstack/solid-query"
-import { createVirtualizer, defaultRangeExtractor, elementScroll, type VirtualItem } from "@tanstack/solid-virtual"
+import { createVirtualizer, defaultRangeExtractor, elementScroll, measureElement, type VirtualItem } from "@tanstack/solid-virtual"
 import { Accordion } from "@stodex-ai/ui/accordion"
 import { Button } from "@stodex-ai/ui/button"
 import { Card } from "@stodex-ai/ui/card"
@@ -558,6 +558,9 @@ export function MessageTimeline(props: {
     initialOffset: () => (props.shouldAnchorBottom() ? Number.MAX_SAFE_INTEGER : 0),
     initialMeasurementsCache: initialMeasurements,
     estimateSize: () => timelineFallbackItemSize,
+    // Document-flow rows retain fractional heights, including at browser zoom levels.
+    measureElement: (element, entry, instance) =>
+      entry?.borderBoxSize?.[0]?.blockSize ?? measureElement(element, entry, instance),
     scrollToFn: (offset, options, instance) => {
       // Expose the computed range before core writes an anchor correction so the browser does not clamp it to the old height.
       if (virtualContent) virtualContent.style.height = `${instance.getTotalSize()}px`
@@ -657,7 +660,9 @@ export function MessageTimeline(props: {
   )
   const virtualRowKeys = createMemo(() => virtualizer.getVirtualItems().map((item) => item.key as string))
   const naturalTail = createMemo(() => {
-    if (!webLayout() || !props.shouldAnchorBottom()) return false
+    // Selection pauses following without changing the layout of visible rows.
+    // Leave document flow only when the rendered range no longer reaches the end.
+    if (!webLayout()) return false
     const items = virtualizer.getVirtualItems()
     const last = items.at(-1)
     return !!last && last.index === timelineRows().length - 1 && last.index - items[0].index + 1 === items.length
