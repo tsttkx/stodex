@@ -228,7 +228,8 @@ for (const state of ["completed", "stopped", "running"] as const) {
     const timing = page.locator(".web-turn-timing")
     if (state === "running") {
       await expect(page.getByRole("button", { name: "正在运行 Get-Date", exact: true })).toBeVisible()
-      await expect(timing).toHaveCount(0)
+      await expect(timing).toBeHidden()
+      await expect(timing).toHaveAttribute("aria-hidden", "true")
       return
     }
     await expect(timing).toHaveText(state === "stopped" ? "你在 1秒 后停止了" : "已处理 3分钟 32秒")

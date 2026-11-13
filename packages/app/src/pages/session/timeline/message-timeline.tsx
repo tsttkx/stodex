@@ -16,7 +16,7 @@ import { Binary } from "@stodex-ai/core/util/binary"
 import { Dynamic, Portal } from "solid-js/web"
 import { useNavigate } from "@solidjs/router"
 import { useMutation } from "@tanstack/solid-query"
-import { createVirtualizer, defaultRangeExtractor, elementScroll, measureElement, type VirtualItem } from "@tanstack/solid-virtual"
+import { createVirtualizer, defaultRangeExtractor, elementScroll, measureElement, type VirtualItem, type Virtualizer } from "@tanstack/solid-virtual"
 import { Accordion } from "@stodex-ai/ui/accordion"
 import { Button } from "@stodex-ai/ui/button"
 import { Card } from "@stodex-ai/ui/card"
@@ -105,7 +105,11 @@ const isAssistantRow = (row: TimelineRow.TimelineRow) =>
   row._tag !== "TurnGap" && row._tag !== "CommentStrip" && row._tag !== "UserMessage" && row._tag !== "TurnDivider"
 
 const timelineFallbackItemSize = 60
-const timelineCache = new Map<string, { measurements: VirtualItem[]; toolOpen: Record<string, boolean | undefined> }>()
+const timelineCache = new Map<string, {
+  measurements: VirtualItem[]
+  toolOpen: Record<string, boolean | undefined>
+  replySpace?: { messageID: string; size: number }
+}>()
 
 const taskDescription = (part: PartType, sessionID: string) => {
   if (part.type !== "tool" || part.tool !== "task") return
@@ -394,7 +398,13 @@ export function MessageTimeline(props: {
     const id = sessionID()
     if (id) sync().set("session_compaction", id, undefined)
   })
-  const tailSpace = () => webLayout() ? (props.floatingComposerChanges ? 50 : 8) : 64
+  const [replySpace, setReplySpace] = createStore({
+    messageID: cached?.replySpace?.messageID,
+    size: cached?.replySpace?.size ?? 0,
+  })
+  const tailSpace = () => webLayout()
+    ? Math.max(props.floatingComposerChanges ? 50 : 8, replySpace.messageID ? replySpace.size : 0)
+    : 64
   const showHeader = createMemo(() => !!parentID() || (!webLayout() && !!titleValue()))
   const projection = createTimelineProjection({
     messages: sessionMessages,
@@ -526,7 +536,9 @@ export function MessageTimeline(props: {
     observeElementOffset: observeTimelineOffset,
     onChange: instance => {
       const range = instance.range
-      if (!webLayout() || !range) return
+      if (!webLayout()) return
+      updateReplySpace(instance)
+      if (!range) return
       const ids: string[] = []
       const rows = timelineRows()
       for (let index = range.startIndex; index <= range.endIndex; index++) {
@@ -556,11 +568,15 @@ export function MessageTimeline(props: {
       }
     },
     get anchorTo() {
-      // Prepending shifts every index. Keep the visible key mounted before the DOM anchor correction runs.
-      return webLayout() && !props.shouldAnchorBottom() && !prepend.loading ? "start" : "end"
+      // Web following is reconciled after row measurement. Core end anchoring
+      // also adjusts estimated inserted rows and can pull the viewport backwards.
+      // Retain key anchoring while an older history page is being prepended.
+      if (!webLayout() || prepend.loading) return "end"
+      return props.shouldAnchorBottom() && !replySpace.messageID && sessionStatus().type === "idle" ? "end" : "start"
     },
     get followOnAppend() {
-      return !webLayout() || props.shouldAnchorBottom()
+      return !webLayout() || (props.shouldAnchorBottom() &&
+        (prepend.loading || (!replySpace.messageID && sessionStatus().type === "idle")))
     },
     scrollEndThreshold: 80,
     get scrollMargin() {
@@ -583,6 +599,40 @@ export function MessageTimeline(props: {
       )
     },
   })
+  function updateReplySpace(instance: Virtualizer<HTMLDivElement, HTMLDivElement>) {
+    const id = replySpace.messageID
+    if (!id) return
+    const rows = timelineRows()
+    const start = messageRowIndex().get(id)
+    if (start === undefined) return
+    const index = start + Number(rows[start]?._tag === "TurnGap")
+    const first = instance.measurementsCache[index]
+    const last = instance.measurementsCache[rows.length - 1]
+    if (!first || !last || first.key !== TimelineRow.key(rows[index]) || last.key !== TimelineRow.key(rows.at(-1)!)) return
+    // Keep a new question near the top while its reply fills the viewport.
+    // Only cached row geometry is needed; streaming does not scan or measure DOM.
+    setReplySpace("size", Math.max(0, (instance.scrollRect?.height ?? 0) - 24 - (last.end - first.start)))
+  }
+  let newestPrompt: { id: string; created: number } | undefined
+  let pendingReply: string | undefined
+  createEffect(on(() => {
+    const message = props.userMessages.at(-1)
+    return message && { id: message.id, created: message.time.created, indexed: isIndexedPrompt(message, getMsgParts(message.id)) }
+  }, message => {
+    if (!message) return
+    if (message.id !== newestPrompt?.id) {
+      const previous = newestPrompt
+      // Backfill can temporarily remove a prompt's parts. Only newer user metadata
+      // admits a reply space; restored historical content must not start a new turn.
+      if (previous && (message.created < previous.created || (message.created === previous.created && message.id < previous.id))) return
+      newestPrompt = { id: message.id, created: message.created }
+      pendingReply = previous && webLayout() && !prepend.loading && props.shouldAnchorBottom() ? message.id : undefined
+      if (message.id !== replySpace.messageID) setReplySpace({ messageID: undefined, size: 0 })
+    }
+    if (!message.indexed || message.id !== pendingReply || message.id === replySpace.messageID) return
+    setReplySpace("messageID", message.id)
+    updateReplySpace(virtualizer)
+  }))
   const resizeItem = virtualizer.resizeItem
   let resizeAnchorFrame: number | undefined
   const anchorResizedBottom = () => {
@@ -694,7 +744,10 @@ export function MessageTimeline(props: {
     if (resizeAnchorFrame !== undefined) cancelAnimationFrame(resizeAnchorFrame)
     clearPrependAnchor()
     timelineCache.delete(ownerSessionKey)
-    timelineCache.set(ownerSessionKey, { measurements: virtualizer.takeSnapshot(), toolOpen: { ...toolOpen } })
+    timelineCache.set(ownerSessionKey, {
+      measurements: virtualizer.takeSnapshot(), toolOpen: { ...toolOpen },
+      replySpace: replySpace.messageID ? { messageID: replySpace.messageID, size: replySpace.size } : undefined,
+    })
     while (timelineCache.size > 16) timelineCache.delete(timelineCache.keys().next().value!)
     if (resizePinFrame !== undefined) cancelAnimationFrame(resizePinFrame)
     if (overscanFrame !== undefined) cancelAnimationFrame(overscanFrame)
@@ -1508,7 +1561,12 @@ export function MessageTimeline(props: {
                       }
                     />
                   </Show>
-                  <Show when={timing()}>{(label) => <div class="web-turn-timing">{label()}</div>}</Show>
+                  <Show when={timing() || (webLayout() && !notification() && isIndexedPrompt(message(), parts()))}>
+                    {/* Reserve the existing duration line so completion does not push the reply down. */}
+                    <div class="web-turn-timing" aria-hidden={!timing() || undefined} style={{ visibility: timing() ? undefined : "hidden" }}>
+                      {timing() || "\u00a0"}
+                    </div>
+                  </Show>
                 </div>
               )}
             </Show>
@@ -2289,7 +2347,11 @@ export function MessageTimeline(props: {
           {/* Keep consecutive mounted replies in document flow at the live end.
               An old height estimate must never clip the preceding paragraph
               while ResizeObserver measures memory notices or Markdown. */}
-          <div style={naturalTail() ? { position: "absolute", bottom: `${tailSpace()}px`, left: "0", right: "0" } : { display: "contents" }}>
+          <div style={naturalTail()
+            ? { position: "absolute", ...((replySpace.messageID || sessionStatus().type !== "idle")
+              ? { top: `${(virtualizer.getVirtualItems()[0]?.start ?? 0) - (showHeader() ? 64 : 0)}px` }
+              : { bottom: `${tailSpace()}px` }), left: "0", right: "0" }
+            : { display: "contents" }}>
             <For each={virtualRowKeys()}>{(rowKey) => <VirtualTimelineRow rowKey={rowKey} />}</For>
           </div>
           <Show when={timelineRows().length > 0}>
