@@ -70,6 +70,12 @@
 .web-session-menu [data-slot="menu-v2-separator"] {
   margin: 5px 8px;
 }
+/* Kobalte initially mounts the positioner at (0, 0). Keep it measurable and
+   keyboard-focusable, and reveal it only after Floating UI sets its position. */
+[data-popper-positioner]:has(> .web-session-card-popup):not([style*="--kb-popper-content-transform-origin"]) {
+  opacity: 0;
+  pointer-events: none;
+}
 .web-session-card-popup {
   padding: 10px 12px 12px;
   z-index: 80;

@@ -88,4 +88,5 @@ jobs:
             packages/desktop/test-results/desktop/**/desktop-startup.json
             packages/desktop/test-results/desktop/**/desktop-long-conversation.json
             packages/desktop/test-results/desktop/**/empty-profile-state.json
+            packages/desktop/test-results/desktop/**/desktop-session-details.json
           if-no-files-found: ignore

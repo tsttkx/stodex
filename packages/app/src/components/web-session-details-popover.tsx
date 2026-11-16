@@ -16,7 +16,17 @@ export function WebSessionDetailsPopover(
   let trigger: HTMLButtonElement | undefined
   let keyboard = false
   let restoreFocus = false
-  const change = createSessionHeaderOverlay(() => trigger, (open) => props.onOpenChange(open))
+  const conversation = () => {
+    const owner = trigger?.closest<HTMLElement>('[data-component="session-conversation"]')
+    if (owner) return owner.getClientRects().length ? owner : undefined
+    return Array.from(document.querySelectorAll<HTMLElement>('[data-component="session-conversation"]')).find(
+      (element) => element.getClientRects().length > 0,
+    )
+  }
+  const change = createSessionHeaderOverlay(
+    () => trigger,
+    (open) => props.onOpenChange(open),
+  )
   return (
     <Popover
       open={props.open}
@@ -25,11 +35,7 @@ export function WebSessionDetailsPopover(
       gutter={8}
       flip={false}
       anchorRef={() =>
-        props.open
-          ? (document.querySelector<HTMLElement>('[data-component="session-conversation"]') ??
-            trigger?.closest<HTMLElement>(".web-session-header") ??
-            undefined)
-          : undefined
+        props.open ? (conversation() ?? trigger?.closest<HTMLElement>(".web-session-header") ?? undefined) : undefined
       }
       getAnchorRect={(element) => {
         if (!element) return
@@ -61,9 +67,7 @@ export function WebSessionDetailsPopover(
       <Popover.Portal>
         <Popover.Content
           ref={(popup: HTMLElement) => {
-            const column =
-              trigger?.closest('[data-component="session-conversation"]') ??
-              document.querySelector('[data-component="session-conversation"]')
+            const column = conversation()
             const timeline = column?.querySelector('[data-component="session-timeline"]')
             if (!column || !timeline) return
             const viewport = timeline.querySelector(".scroll-view__viewport") ?? timeline
@@ -71,9 +75,15 @@ export function WebSessionDetailsPopover(
             let width = column.clientWidth
             let scrollIntent = 0
             let userScrolled = false
-            const intent = () => { scrollIntent = performance.now() + 700 }
+            const intent = () => {
+              scrollIntent = performance.now() + 700
+            }
             const keyIntent = (event: Event) => {
-              if (event instanceof KeyboardEvent && ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) intent()
+              if (
+                event instanceof KeyboardEvent &&
+                ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)
+              )
+                intent()
             }
             const measure = () => {
               frame = 0
@@ -95,7 +105,8 @@ export function WebSessionDetailsPopover(
                 top: Math.max(visible.top, top),
                 bottom: Math.min(visible.bottom, top + popup.offsetHeight),
               }
-              if (box.left < box.right && box.top < box.bottom && coversTimelineText(timeline, box)) props.onOpenChange(false)
+              if (box.left < box.right && box.top < box.bottom && coversTimelineText(timeline, box))
+                props.onOpenChange(false)
             }
             const schedule = () => {
               if (!frame) frame = requestAnimationFrame(measure)

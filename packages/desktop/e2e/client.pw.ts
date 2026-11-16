@@ -40,6 +40,8 @@ async function launch(profile: string, port?: number) {
     timeout: 60000,
   })
   const page = await application.firstWindow()
+  // Keep the native client viewport consistent on runners with smaller work areas.
+  await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1440, 1000))
   const errors: string[] = []
   page.on("pageerror", (error) => errors.push(error.message))
   return { application, page, errors, started }
@@ -212,16 +214,39 @@ test("scrolls and selects text through 400 formatted turns while a new reply str
     })
     await viewport.hover()
     for (let i = 0; i < 40; i++) await desktop.page.mouse.wheel(0, -160)
+    // Native macOS scrolling may still animate after the wheel command returns.
+    await viewport.evaluate(async (root) => {
+      let previous = root.scrollTop
+      let stable = 0
+      for (let frame = 0; frame < 120 && stable < 4; frame++) {
+        await new Promise(requestAnimationFrame)
+        const next = root.scrollTop
+        stable = next === previous ? stable + 1 : 0
+        previous = next
+      }
+      if (stable < 4) throw new Error("History scrolling did not settle")
+    })
+    const selectable = '[data-slot="user-message-text"], p, li, td, th'
     const anchor = await viewport.evaluate((root) => {
-      const top = root.getBoundingClientRect().top
+      const visible = root.getBoundingClientRect()
+      const top = visible.top
       const row = [...root.querySelectorAll<HTMLElement>("[data-timeline-key]")].find((el) => {
         const bounds = el.getBoundingClientRect()
         return bounds.top < top + 120 && bounds.bottom > top + 120
       })!
-      return { key: row.dataset.timelineKey!, y: row.getBoundingClientRect().top }
+      const text = [...row.querySelectorAll<HTMLElement>('[data-slot="user-message-text"], p, li, td, th')].findIndex(
+        (element) => {
+          const bounds = element.getBoundingClientRect()
+          return !!element.textContent?.trim() && bounds.top >= visible.top + 8 && bounds.bottom <= visible.bottom - 8
+        },
+      )
+      return { key: row.dataset.timelineKey!, y: row.getBoundingClientRect().top, text }
     })
     const target = viewport.locator(`[data-timeline-key="${anchor.key}"]`)
-    await target.locator('[data-slot="user-message-text"], p').first().dblclick()
+    expect(anchor.text).toBeGreaterThanOrEqual(0)
+    // Select visible text without Playwright scrolling a clipped paragraph into view.
+    await target.locator(selectable).nth(anchor.text).dblclick()
+    await expect.poll(async () => Math.abs((await target.boundingBox())!.y - anchor.y)).toBeLessThan(2)
     for (let i = 0; i < 40; i++) await transport.send(partDelta("prt_desktop_stream", ` update-${i}`, reply.info.id))
     await expect.poll(async () => Math.abs((await target.boundingBox())!.y - anchor.y)).toBeLessThan(2)
     await desktop.page.getByRole("button", { name: "Jump to latest", exact: true }).click()
@@ -237,6 +262,112 @@ test("scrolls and selects text through 400 formatted turns while a new reply str
       await desktop.application.evaluate(({ contentTracing }, path) => contentTracing.stopRecording(path), trace)
       await info.attach("electron-trace", { path: trace, contentType: "application/json" })
     }
+    await desktop.application.close()
+  }
+})
+
+test("keeps session details anchored when switching conversations and loading card data", async ({}, info) => {
+  const port = 45824
+  const server = `http://127.0.0.1:${port}`
+  const desktop = await launch(await profile(info, server), port)
+  const shells = Promise.withResolvers<void>()
+  try {
+    process.env.PLAYWRIGHT_SERVER_PORT = String(port)
+    process.env.PLAYWRIGHT_BASE_URL = "http://127.0.0.1:45825"
+    const first = session()
+    const second = { ...session(), id: "ses_desktop_popover_other", title: "Another desktop conversation" }
+    const transport = await installSseTransport(desktop.page, { server, retry: 20 })
+    await mockStodexServer(desktop.page, {
+      sessions: [first, second],
+      directory: first.directory,
+      project: fixture.project,
+      provider: fixture.provider,
+      pageMessages: (id) => ({ items: id === first.id ? historyMessages(120) : [] }),
+    })
+    await desktop.page.route("**/team", async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      await route.fulfill({ contentType: "application/json", body: "[]" })
+    })
+    await desktop.page.route("**/api/session/*/shell", async (route) => {
+      await shells.promise
+      await route.fulfill({ contentType: "application/json", body: JSON.stringify({ data: [] }) })
+    })
+    await desktop.page.addInitScript(
+      (value) => {
+        localStorage.setItem("stodex.desktop.window.desktop-test-window.last-active-url", value)
+      },
+      `/server/${Buffer.from(server).toString("base64url")}/session/${first.id}`,
+    )
+    await desktop.page.reload()
+    await transport.waitForConnection()
+    await expect(desktop.page.locator('[data-action="subagents-menu"]:visible')).toHaveCount(1)
+    const probe = await desktop.page.evaluateHandle(() => {
+      const root = document.querySelector('[data-component="web-layout"]')!
+      const rail = document.querySelector(".web-rail")!
+      const brand = rail.querySelector("button")!
+      const original = brand.getBoundingClientRect()
+      const frames: { x: number; y: number; headerBottom: number; logoShift: number }[] = []
+      let replaced = 0
+      let frame = 0
+      const sample = () => {
+        if (!root.isConnected || !rail.isConnected || !brand.isConnected) replaced++
+        const popup = document.querySelector<HTMLElement>(".web-session-card-popup")
+        if (
+          popup &&
+          [popup, popup.parentElement!].every((element) => {
+            const style = getComputedStyle(element)
+            return style.visibility !== "hidden" && style.display !== "none" && Number(style.opacity) > 0.05
+          })
+        ) {
+          const bounds = popup.getBoundingClientRect()
+          const header = document.querySelector('[data-component="web-session-header"]')!.closest("header")!
+          const logo = brand.getBoundingClientRect()
+          frames.push({
+            x: bounds.x,
+            y: bounds.y,
+            headerBottom: header.getBoundingClientRect().bottom,
+            logoShift: Math.max(Math.abs(logo.x - original.x), Math.abs(logo.y - original.y)),
+          })
+        }
+        frame = requestAnimationFrame(sample)
+      }
+      frame = requestAnimationFrame(sample)
+      return () => {
+        cancelAnimationFrame(frame)
+        return { replaced, frames }
+      }
+    })
+    for (const target of [first, second, first, second, first]) {
+      await desktop.page.getByRole("link", { name: target.title, exact: true }).click()
+      const trigger = desktop.page.locator('[data-action="subagents-menu"]:visible')
+      await expect(trigger).toHaveCount(1)
+      await trigger.click()
+      await expect(desktop.page.locator(".web-session-card-popup")).toBeVisible()
+      shells.resolve()
+      await desktop.page.evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            let frames = 0
+            const next = () => (++frames === 12 ? resolve() : requestAnimationFrame(next))
+            requestAnimationFrame(next)
+          }),
+      )
+      await trigger.press("Escape")
+      await expect(desktop.page.locator(".web-session-card-popup")).toHaveCount(0)
+      await expect(trigger).toBeFocused()
+      await trigger.press("Enter")
+      await expect(desktop.page.locator(".web-session-card-project")).toBeFocused()
+      await desktop.page.keyboard.press("Escape")
+    }
+    const samples = await probe.evaluate((stop) => stop())
+    await evidence(info, "desktop-session-details", samples)
+    expect(samples.frames.length).toBeGreaterThan(0)
+    expect(samples.replaced).toBe(0)
+    expect(samples.frames.filter((frame) => frame.y < frame.headerBottom || frame.x < 100)).toEqual([])
+    expect(Math.max(...samples.frames.map((frame) => frame.logoShift))).toBeLessThan(0.5)
+    expect(desktop.errors).toEqual([])
+  } finally {
+    shells.resolve()
     await desktop.application.close()
   }
 })
