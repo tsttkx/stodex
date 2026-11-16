@@ -20,6 +20,7 @@ const baselineFlag = process.argv.includes("--baseline")
 const skipInstall = process.argv.includes("--skip-install")
 const sourcemapsFlag = process.argv.includes("--sourcemaps")
 const skipEmbedWebUi = process.argv.includes("--skip-embed-web-ui")
+const desktopFlag = process.argv.includes("--desktop")
 
 const createEmbeddedWebUIBundle = async () => {
   console.log(`Building Web UI to embed in the binary`)
@@ -189,8 +190,8 @@ for (const item of targets) {
     },
     files: embeddedFileMap ? { "stodex-web-ui.gen.ts": embeddedFileMap } : {},
     entrypoints: [
-      "./src/index.ts",
-      workerPath,
+      desktopFlag ? "./src/desktop/entry.ts" : "./src/index.ts",
+      ...(desktopFlag ? [] : [workerPath]),
       "../workflow-engine/src/engine/script-worker.ts",
       "../codemode/src/interpreter/program-worker.ts",
       ...(embeddedFileMap ? ["stodex-web-ui.gen.ts"] : []),
@@ -219,8 +220,14 @@ for (const item of targets) {
       const versionOutput = await $`${binaryPath} --version`.text()
       console.log(`Smoke test passed: ${versionOutput.trim()}`)
       // --version bypasses the CLI import graph and cannot detect broken bundles.
-      await $`${binaryPath} serve --help`.quiet()
-      console.log(`Smoke test passed: ${binaryPath} serve --help`)
+      if (!desktopFlag) {
+        await $`${binaryPath} serve --help`.quiet()
+        console.log(`Smoke test passed: ${binaryPath} serve --help`)
+      }
+      if (desktopFlag) {
+        await $`${binaryPath} session-host --help`.quiet()
+        console.log(`Smoke test passed: ${binaryPath} session-host --help`)
+      }
     } catch (e) {
       console.error(`Smoke test failed for ${name}:`, e)
       process.exit(1)

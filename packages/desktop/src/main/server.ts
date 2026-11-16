@@ -58,7 +58,6 @@ export async function spawnLocalServer(
       ...process.env,
       DEBUG: undefined,
       ...(process.platform === "linux" ? { LD_PRELOAD: undefined } : {}),
-      ...(!app.isPackaged ? { STODEX_DISABLE_CHANNEL_DB: "1" } : {}),
       STODEX_PORT: String(port),
       STODEX_SERVER_USERNAME: "stodex",
       STODEX_SERVER_PASSWORD: password,

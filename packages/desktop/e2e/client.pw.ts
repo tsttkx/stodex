@@ -20,6 +20,12 @@ import {
 
 const require = createRequire(import.meta.url)
 
+async function evidence(info: TestInfo, name: string, value: unknown) {
+  const path = info.outputPath(`${name}.json`)
+  await writeFile(path, JSON.stringify(value, null, 2))
+  await info.attach(name, { path, contentType: "application/json" })
+}
+
 async function launch(profile: string, port?: number) {
   const started = performance.now()
   const application = await _electron.launch({
@@ -59,6 +65,30 @@ async function profile(info: TestInfo, server?: string) {
   return root
 }
 
+test("starts with an empty native profile", async ({}, info) => {
+  const desktop = await launch(info.outputPath("empty-profile"))
+  try {
+    await expect(desktop.page.locator('[data-component="web-layout"]')).toBeVisible()
+    await expect(desktop.page.locator('[contenteditable="true"]')).toBeVisible()
+    expect(desktop.errors).toEqual([])
+  } finally {
+    await evidence(
+      info,
+      "empty-profile-state",
+      await desktop.page.evaluate(async () => {
+        const server = await window.api.awaitInitialization()
+        const health = await fetch(`${server.url}/global/health`, {
+          headers: { authorization: `Basic ${btoa(`${server.username}:${server.password}`)}` },
+        })
+          .then(async (response) => ({ status: response.status, body: await response.text() }))
+          .catch((error: Error) => ({ error: error.message }))
+        return { url: location.href, text: document.body.innerText, health }
+      }),
+    )
+    await desktop.application.close()
+  }
+})
+
 test("uses the Web interface with an authenticated native backend and keeps font preferences after relaunch", async ({
   request,
 }, info) => {
@@ -96,10 +126,7 @@ test("uses the Web interface with an authenticated native backend and keeps font
       .toBe("20px")
     expect(desktop.errors).toEqual([])
     const processes = await desktop.application.evaluate(({ app }) => app.getAppMetrics())
-    await info.attach("desktop-startup", {
-      body: JSON.stringify({ startupMs, processes }),
-      contentType: "application/json",
-    })
+    await evidence(info, "desktop-startup", { startupMs, processes })
     console.log(`DESKTOP_STARTUP ${JSON.stringify({ startupMs, processes })}`)
   } finally {
     await desktop.application.close()
@@ -202,7 +229,7 @@ test("scrolls and selects text through 400 formatted turns while a new reply str
     const metrics = await probe.evaluate((stop) => stop())
     expect(metrics.intervals.length).toBeGreaterThan(0)
     expect(desktop.errors).toEqual([])
-    await info.attach("desktop-long-conversation", { body: JSON.stringify(metrics), contentType: "application/json" })
+    await evidence(info, "desktop-long-conversation", metrics)
     console.log(`DESKTOP_TIMELINE ${JSON.stringify({ ...metrics, intervals: undefined, turns: 400, deltas: 40 })}`)
     if (process.env.STODEX_DESKTOP_MANUAL === "1") await desktop.page.pause()
   } finally {

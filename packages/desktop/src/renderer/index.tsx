@@ -337,7 +337,7 @@ function DesktopRoot(props: { windowState: DesktopWindowState }) {
 
   const [windowCount] = createResource(() => window.api.getWindowCount())
 
-  // Fetch sidecar credentials (available immediately, before health check)
+  // Fetch sidecar credentials after the local backend passes its health check.
   const [sidecar] = createResource(() => window.api.awaitInitialization())
 
   const [defaultServer] = createResource(() => platform.getDefaultServer?.())

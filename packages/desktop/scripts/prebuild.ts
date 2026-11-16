@@ -9,7 +9,7 @@ const channel = resolveChannel()
 await $`bun ./scripts/copy-icons.ts ${channel}`
 await $`bun ./scripts/copy-metainfo.ts ${channel}`
 
-await $`bun script/build.ts --single --skip-install --skip-embed-web-ui`
+await $`bun script/build.ts --single --skip-install --skip-embed-web-ui --desktop`
   .cwd("../stodex")
   .env({ ...process.env, STODEX_VERSION: pkg.version, STODEX_CHANNEL: channel, STODEX_RELEASE: "" })
 await copyFile(

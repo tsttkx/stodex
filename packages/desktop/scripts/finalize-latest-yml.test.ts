@@ -20,14 +20,15 @@ test.each([...manifests.map((_, index) => index), -1])(
         "--eval",
         `
         import { expect } from "bun:test"
-        import { mkdtemp, rm } from "node:fs/promises"
+        import { mkdtemp, realpath, rm } from "node:fs/promises"
         import { tmpdir } from "node:os"
         import { join } from "node:path"
-        const root = await mkdtemp(join(tmpdir(), "stodex-release-yml-"))
+        import { pathToFileURL } from "node:url"
+        const root = await realpath(await mkdtemp(join(tmpdir(), "stodex-release-yml-")))
         Object.assign(process.env, { GH_REPO: "example/stodex", STODEX_VERSION: "1.2.3", LATEST_YML_DIR: root, RUNNER_TEMP: root })
         try {
           await Bun.write(join(root, "upload.ts"), "export const uploads = []; export const $ = (strings, ...values) => { uploads.push(values); return Promise.resolve() }")
-          const { uploads } = await import(join(root, "upload.ts"))
+          const { uploads } = await import(pathToFileURL(join(root, "upload.ts")).href)
           const source = await Bun.file(${JSON.stringify(fileURLToPath(new URL("./finalize-latest-yml.ts", import.meta.url)))}).text()
           await Bun.write(join(root, "script.ts"), source.replace('from "bun"', 'from "./upload.ts"'))
           const manifests = ${JSON.stringify(manifests)}
@@ -35,7 +36,7 @@ test.each([...manifests.map((_, index) => index), -1])(
             const version = index === ${mismatch} ? "0.0.1" : "1.2.3"
             await Bun.write(join(root, directory, filename), "version: " + version + "\\nfiles:\\n  - url: artifact-" + index + ".zip\\n    sha512: abc\\n    size: 100\\nreleaseDate: '2026-10-03T00:00:00Z'\\n")
           }
-          const loading = import(join(root, "script.ts"))
+          const loading = import(pathToFileURL(join(root, "script.ts")).href)
           if (${mismatch} >= 0) {
             await expect(loading).rejects.toThrow("latest.yml version mismatch: expected 1.2.3, got 0.0.1")
             expect(uploads).toEqual([])

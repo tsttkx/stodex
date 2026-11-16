@@ -351,6 +351,9 @@ const main = Effect.gen(function* () {
       }),
     )
     server = listener
+    // Expose the connection only after the owned backend is accepting requests.
+    // The shared Web connection gate should not retry a server still starting.
+    yield* Effect.promise(() => health.wait)
     yield* Deferred.succeed(serverReady, {
       url,
       username: "stodex",
@@ -360,15 +363,6 @@ const main = Effect.gen(function* () {
     if (process.platform === "win32") {
       void wslServers.initialize().catch((error) => logger.error("wsl server initialization failed", error))
     }
-
-    yield* Effect.promise(() => health.wait).pipe(
-      Effect.timeout("30 seconds"),
-      Effect.catch((e) =>
-        Effect.sync(() => {
-          logger.error("sidecar health check failed", e.toString())
-        }),
-      ),
-    )
 
     logger.log("loading task finished")
   }).pipe(forwardInitializationFailure(serverReady), Effect.forkChild)

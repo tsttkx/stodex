@@ -11,6 +11,7 @@ on:
       - "packages/stodex/src/desktop/**"
       - "packages/stodex/src/index.ts"
       - "packages/stodex/script/build.ts"
+      - "packages/core/src/database/**"
       - "bun.lock"
       - ".github/workflows/desktop-build.yml"
 
@@ -54,6 +55,9 @@ jobs:
       - uses: ./.github/actions/setup-bun
       - run: bun typecheck
       - run: bun test
+      - name: Test shared data selection
+        working-directory: packages/core
+        run: bun test --timeout 30000 test/database-path.test.ts
       - run: bun run build
       - run: bun run test:e2e
       - name: Package
@@ -79,4 +83,7 @@ jobs:
           path: |
             packages/desktop/test-results/desktop/**/attachments/**
             packages/desktop/test-results/desktop/**/error-context.md
+            packages/desktop/test-results/desktop/**/desktop-startup.json
+            packages/desktop/test-results/desktop/**/desktop-long-conversation.json
+            packages/desktop/test-results/desktop/**/empty-profile-state.json
           if-no-files-found: ignore

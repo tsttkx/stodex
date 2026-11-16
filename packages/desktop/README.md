@@ -5,10 +5,19 @@ Windows and macOS clients built with Electron. The renderer imports the same
 `Platform.interface = "web"` selects that interface while `Platform.platform =
 "desktop"` retains native dialogs, per-window storage, menus and OS integration.
 
-The existing Stodex engine runs as a separately compiled Bun executable. It binds
+The existing Stodex engine runs as a separately compiled Bun executable. Its
+desktop entry retains the same server, Session host, MCP computer-control and
+workflow/code workers without bundling the interactive terminal renderer. It binds
 only to loopback with a fresh password, and closes gracefully when its parent
 stdin pipe closes. Electron's Node main process does not load Bun-only modules.
 The shared S in `packages/app/public/favicon-v3.svg` supplies every desktop icon.
+
+Desktop uses the same local Stodex data and configuration directories as Web.
+CLI, Web and desktop default to the same `stodex.db`, including source builds.
+An explicit `STODEX_DB` remains authoritative for intentionally separate stores.
+Existing `stodex-local.db` data must be migrated with its SQLite WAL before the
+first launch with the shared filename. Isolated automated test profiles use their own
+directories and an in-memory database, so they never display personal history.
 
 ## Development
 
