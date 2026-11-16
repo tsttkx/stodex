@@ -36,11 +36,11 @@ import { isFullscreenEnvEnabled, isMouseTrackingEnabled } from "./fullscreen"
 import { Picker } from "./picker"
 import type { PickerItem } from "./picker"
 import { Select } from "./claude/CustomSelect"
-import { permissionModeDisplay, permissionModes, sessionPermissionMode } from "./permission-mode"
+import { permissionModeDisplay, permissionModes } from "./permission-mode"
 import { PromptInput } from "./prompt"
 import { Identifier } from "./id"
 import { SelectList } from "./select-list"
-import { selectAgent, selectModel, selectSession, selectSessionModel, selectVariant, selectVisibleCompaction, useAppActions, useAppState, useAppStateStore } from "./state"
+import { selectAgent, selectModel, selectSession, selectSessionPermissionMode, selectSessionModel, selectVariant, selectVisibleCompaction, useAppActions, useAppState, useAppStateStore } from "./state"
 import { captureTransientError, clearTransientError, footerError, setTransientErrorView } from "./transient-error"
 import type { AppState, MessageBundle } from "./state"
 import { Transcript, messagesForAgentTranscript } from "./transcript"
@@ -623,15 +623,40 @@ function TuiAppView({
   const hasSuppressedDialogs = isPromptInputActive && Boolean(permission || question)
   const modalOverlayActive = useIsModalOverlayActive()
   const dialogOpen = Boolean(focusedInputDialog || overlay || pendingSnapshot)
+  const taskDialogViewport = useRef<{ handle: ScrollBoxHandle; sessionID?: string; sticky: boolean; top: number } | undefined>(undefined)
+  useLayoutEffect(() => {
+    const handle = transcriptRef.current
+    if (overlay === "backgroundTasks" && handle) {
+      taskDialogViewport.current ??= { handle, sessionID: transcriptTargetID, sticky: handle.isSticky(), top: handle.getScrollTop() }
+      return
+    }
+    const saved = taskDialogViewport.current
+    taskDialogViewport.current = undefined
+    if (!saved || !handle || saved.handle !== handle || saved.sessionID !== transcriptTargetID || overlay) return
+    if (saved.sticky) handle.scrollToBottom()
+    else handle.scrollTo(saved.top)
+  }, [overlay, transcriptRef, transcriptTargetID])
   useLayoutEffect(() => {
     onScreenModeChange?.(isFullscreenEnvEnabled() && !(expanded && !dialogOpen && (!virtualScrollActive || dumpMode)))
   }, [dialogOpen, dumpMode, expanded, onScreenModeChange, virtualScrollActive])
   const permissionDialogOpen = focusedInputDialog === "permission"
   const previousPermissionDialogOpen = useRef(permissionDialogOpen)
+  const beforeApproval = useRef<{ handle: ScrollBoxHandle; sessionID?: string; top: number } | undefined>(undefined)
   useLayoutEffect(() => {
-    if (previousPermissionDialogOpen.current !== permissionDialogOpen) repinTranscript()
+    if (previousPermissionDialogOpen.current === permissionDialogOpen) return
     previousPermissionDialogOpen.current = permissionDialogOpen
-  }, [permissionDialogOpen, repinTranscript])
+    const handle = transcriptRef.current
+    if (permissionDialogOpen) {
+      // The approval is at the transcript tail. Return the reader to history after dismissal.
+      beforeApproval.current = handle && !handle.isSticky() ? { handle, sessionID: transcriptTargetID, top: handle.getScrollTop() } : undefined
+      repinTranscript()
+      return
+    }
+    const saved = beforeApproval.current
+    beforeApproval.current = undefined
+    if (saved && saved.sessionID === transcriptTargetID && saved.handle === handle) handle?.scrollTo(saved.top)
+    else if (handle?.isSticky()) repinTranscript()
+  }, [permissionDialogOpen, repinTranscript, transcriptRef, transcriptTargetID])
   // Claude's REPL highlights the rendered transcript at the Ink screen layer,
   // so searches also match truncated tools, errors, and other UI-generated text.
   const inTranscript = screen === "transcript" && virtualScrollActive
@@ -725,7 +750,7 @@ function TuiAppView({
       interruptingSessions.current.delete(targetSessionID)
     }
   }, [actions.abortSession, store, viewedAgentTask?.prompt, viewingAgentID])
-  const transcriptLocalOutputs = useMemo(
+  const savedTranscriptOutputs = useMemo(
     () => localCommandOutputs.filter(output => {
       if (output.sessionID !== contextSessionID) return false
       const interruption = localInterruptions.current.get(output.id)
@@ -759,7 +784,7 @@ function TuiAppView({
       ]
     })
   }, [commandPosition])
-  const markManualRecap = useTurnRecap(
+  const { markManualRecap, completion, restored } = useTurnRecap(
     contextSessionID,
     busy,
     loadingStartTimeRef.current,
@@ -770,6 +795,18 @@ function TuiAppView({
     () => getTaskView(Date.now()).agents.some((task) => task.status === "running"),
     recapAttempts,
   )
+  const transcriptLocalOutputs = useMemo(() => {
+    const live = completion ? [...savedTranscriptOutputs, completion] : savedTranscriptOutputs
+    if (!restored.length) return live
+    const displayed = new Set(live.flatMap(output => [
+      ...(output.recap ? [`${output.afterMessageID}:turn_recap`] : []),
+      ...(output.messages ?? []).flatMap(message => message.type === "system" ? [`${output.afterMessageID}:${message.subtype}`] : []),
+    ]))
+    return [...restored.filter(output => {
+      const message = output.messages?.[0]
+      return message?.type === "system" && !displayed.has(`${output.afterMessageID}:${message.subtype}`)
+    }), ...live]
+  }, [completion, restored, savedTranscriptOutputs])
   const messageActionCaps: MessageActionCaps = {
     copy: (text) => {
       void setClipboard(text).then((raw) => {
@@ -796,16 +833,6 @@ function TuiAppView({
     cursorNavRef,
     messageActionCaps,
   )
-  const lastHumanMessageID = useAppState((state) => {
-    const target = viewingAgentID ?? state.sessionID
-    const last = target ? state.messages[target]?.at(-1) : undefined
-    return last?.info.role === "user" && last.parts.some((part) => part.type === "text" && !part.synthetic)
-      ? last.info.id
-      : undefined
-  })
-  useEffect(() => {
-    if (lastHumanMessageID && !expanded) repinTranscript()
-  }, [lastHumanMessageID, expanded, repinTranscript])
   useEffect(() => {
     setCursor(null)
   }, [viewedSession?.id])
@@ -842,6 +869,7 @@ function TuiAppView({
         timestamp: new Date(timestamp).toISOString(),
       })
       write((current) => [...current, { id, afterMessageID, messages: [command] }])
+      const reportModel = selectSessionModel(store.getState(), sessionID)
       const data = await actions.getContextData({ sessionID, terminalWidth: Math.max(0, columns - 5) })
       const { renderToAnsiString } = await import("../src-claude/utils/staticRender")
       const output = await renderToAnsiString(
@@ -851,6 +879,9 @@ function TuiAppView({
       // Replace only the reserved row. A session switch/clear may have removed it.
       setAllLocalCommandOutputs((current) => current.map((entry) => entry.id !== id ? entry : {
         ...entry,
+        contextEstimate: !data.apiUsage && data.rawMaxTokens > 0 && reportModel && data.modelID === reportModel.modelID
+          ? { providerID: reportModel.providerID, modelID: reportModel.modelID, limit: data.rawMaxTokens, tokens: data.totalTokens }
+          : undefined,
         messages: [
           command,
           createUserMessage({
@@ -1334,7 +1365,10 @@ function TuiAppView({
         description: "Generate a one-line session recap",
         run: (_args, write) => {
           markManualRecap()
-          const excerpt = currentSessionMessages()
+          const history = currentSessionMessages()
+          const owner = contextSessionID
+          const anchor = history.at(-1)?.info.id
+          const excerpt = history
             .slice(-12)
             .flatMap((message) => message.parts
               .filter((part) => part.type === "text")
@@ -1351,8 +1385,10 @@ function TuiAppView({
             undefined,
             256,
           ).then((result) => {
+            const content = Array.from(result?.trim() ?? "").slice(0, 400).join("")
+            if (owner && anchor && content) void actions.saveTurnRecap(owner, anchor, content)
             write((current) => current.map((output) => output.id === outputID
-              ? { id: outputID, content: <SystemTextMessage text={Array.from(result?.trim() ?? "").slice(0, 400).join("") || "Nothing to recap yet — send a message first."} /> }
+              ? { id: outputID, recap: true, afterMessageID: anchor, content: <SystemTextMessage text={content || "Nothing to recap yet — send a message first."} /> }
               : output))
           }).catch((error) => {
             write((current) => current.map((output) => output.id === outputID
@@ -2652,6 +2688,7 @@ function TuiAppView({
               <StatusLine
                     key={viewingAgentID ?? "main"}
                     sessionID={viewingAgentID}
+                    contextReport={savedTranscriptOutputs.findLast(output => output.contextEstimate)?.contextEstimate}
                     suppressHint={prompt.length > 0}
                     backgroundTasks={statusTasks}
                     tasksSelected={taskSelection === -1}
@@ -2747,7 +2784,7 @@ function TuiAppView({
         <ScrollKeybindingHandler
           onCopied={notifySelectionCopied}
           scrollRef={transcriptRef}
-          isActive={overlay !== "mcp" && (Boolean(questionDialog || modal) || !focusedInputDialog || focusedInputDialog === "permission")}
+          isActive={overlay !== "mcp" && overlay !== "backgroundTasks" && (Boolean(questionDialog || modal) || !focusedInputDialog || focusedInputDialog === "permission")}
           wheelOnly={Boolean(questionDialog)}
           onScroll={trackTranscriptScroll}
         />
@@ -2770,6 +2807,7 @@ function TuiAppView({
               {mainTranscript}
             </>
           }
+          preserveFooterHeight={Boolean(questionDialog || modal)}
           bottom={questionDialog ? null : permissionApproval ? permissionStickyFooter : modal ? null : mainBottom}
           overlay={permissionApproval}
           modal={questionDialog || modal ? (
@@ -2964,6 +3002,7 @@ export const PromptModelStatus = React.memo(function PromptModelStatus({ session
 
 function StatusLineInner({
   sessionID,
+  contextReport,
   suppressHint = false,
   backgroundTasks = [],
   tasksSelected = false,
@@ -2974,6 +3013,7 @@ function StatusLineInner({
 }: {
   sessionID?: string
   suppressHint?: boolean
+  contextReport?: TranscriptLocalOutput["contextEstimate"]
   backgroundTasks?: BackgroundTask[]
   tasksSelected?: boolean
   showTodos?: boolean
@@ -2984,14 +3024,7 @@ function StatusLineInner({
   const { columns } = useTerminalSize()
   const session = useAppState((state) => sessionID ? state.sessions.find((candidate) => candidate.id === sessionID) : selectSession(state))
   const model = useAppState((state) => selectSessionModel(state, sessionID))
-  const permissionMode = useAppState((state) =>
-    sessionID
-      ? sessionPermissionMode(
-          state.sessions.find((session) => session.id === sessionID)?.metadata,
-          state.permissionMode,
-        )
-      : state.permissionMode,
-  )
+  const permissionMode = useAppState((state) => selectSessionPermissionMode(state, sessionID))
   const pendingPermissionMode = useAppState((state) => state.permissionModePending?.[sessionID ?? state.sessionID ?? ""])
   const contextMessage = useAppState((state) => {
     const target = sessionID ?? state.sessionID
@@ -3008,9 +3041,11 @@ function StatusLineInner({
     const cached = target ? state.contextEstimates?.[target] : undefined
     return cached?.messageID === boundary.info.id ? cached.tokens : estimateContextMessages(messages)
   })
+  const report = !contextMessage && contextReport && model && contextReport.providerID === model.providerID &&
+    contextReport.modelID === model.modelID && contextReport.limit === model.model.limit.context ? contextReport : undefined
   const used = estimated ? (contextMessage?.contextTokenEstimate?.after ?? contextEstimate)
     : contextMessage?.info.role === "assistant"
-      ? contextMessage.info.tokens.input + contextMessage.info.tokens.cache.read + contextMessage.info.tokens.cache.write : undefined
+      ? contextMessage.info.tokens.input + contextMessage.info.tokens.cache.read + contextMessage.info.tokens.cache.write : report?.tokens
   const previousModel = contextMessage?.info.role === "assistant" && model &&
     (contextMessage.info.modelID !== model.modelID || contextMessage.info.providerID !== model.providerID)
   const busy = useAppState((state) => {
@@ -3102,7 +3137,7 @@ function StatusLineInner({
         ) : null}
         {parts.length > 0 ? <Text wrap="truncate"><Byline>{parts}</Byline></Text> : <Text> </Text>}
       </Box>
-      {!child && <ContextProgress used={used} limit={model?.model.limit.context ?? 0} estimated={estimated || Boolean(previousModel)} localBudget={model?.model.contextInfo?.source === "fallback"} />}
+      {!child && <ContextProgress used={used} limit={model?.model.limit.context ?? 0} estimated={estimated || Boolean(previousModel) || Boolean(report)} localBudget={model?.model.contextInfo?.source === "fallback"} />}
     </Box>
   )
 }
@@ -3123,14 +3158,7 @@ const CustomStatusLine = React.memo(function CustomStatusLine({
   const { rows } = useTerminalSize()
   const actions = useAppActions()
   const store = useAppStateStore()
-  const permissionMode = useAppState((state) =>
-    sessionID
-      ? sessionPermissionMode(
-          state.sessions.find((session) => session.id === sessionID)?.metadata,
-          state.permissionMode,
-        )
-      : state.permissionMode,
-  )
+  const permissionMode = useAppState((state) => selectSessionPermissionMode(state, sessionID))
   const contextUsageKey = useAppState((state) => {
     const target = sessionID ?? state.sessionID
     const message = contextUsageMessage(target ? (state.messages[target] ?? []) : [])
@@ -3208,7 +3236,7 @@ const CustomStatusLine = React.memo(function CustomStatusLine({
       transcript_path: session?.path ?? "",
       cwd: currentDirectory,
       // Read the live snapshot while keeping this callback stable for debouncing.
-      permission_mode: sessionID ? sessionPermissionMode(session?.metadata, state.permissionMode) : state.permissionMode,
+      permission_mode: selectSessionPermissionMode(state, sessionID),
       model: {
         id: selected?.model.id ?? "",
         display_name: selected?.model.name ?? "",

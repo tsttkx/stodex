@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { WebSessionHeader } from "@/components/web-session-header"
 import { webDirectoryStatus } from "@/utils/web-directory-status"
 import { WebDirectoryUnavailable } from "@/components/web-directory-unavailable"
@@ -176,7 +177,7 @@ export default function NewSessionPage() {
                   when={prompt.ready() || promptReady()}
                   fallback={
                     <div class="w-full min-h-32 md:min-h-40 rounded-md border border-border-weak-base bg-background-base/50 px-4 py-3 text-text-weak pointer-events-none">
-                      {language.t("prompt.loading")}
+                      <WebLoading label={language.t("prompt.loading")} />
                     </div>
                   }
                 >

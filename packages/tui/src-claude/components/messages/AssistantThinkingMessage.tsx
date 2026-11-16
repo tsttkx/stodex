@@ -61,11 +61,11 @@ export function AssistantThinkingMessage({
   }
 
   return (
-    <Box flexDirection="column" gap={1} marginTop={addMargin ? 1 : 0} width="100%">
-      <Text dimColor italic>
-        {'∴'} Thinking…
-      </Text>
-      <Box paddingLeft={2}>
+    <Box marginTop={addMargin ? 1 : 0} width="100%">
+      <Box width={2} flexShrink={0}>
+        <Text dimColor>∴</Text>
+      </Box>
+      <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
         <Renderer dimColor>{thinking}</Renderer>
       </Box>
     </Box>

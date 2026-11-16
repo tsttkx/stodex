@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { createEffect, createMemo, createSignal, lazy, Match, on, onCleanup, Show, Suspense, Switch } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Dynamic } from "solid-js/web"
@@ -19,8 +20,9 @@ import { usePlatform } from "@/context/platform"
 import { usePrompt } from "@/context/prompt"
 import { getSessionHandoff } from "@/pages/session/handoff"
 import { useSessionLayout } from "@/pages/session/session-layout"
-import { WebFileWorkbench } from "@/components/web-file-workbench"
 import { createSessionTabs } from "@/pages/session/helpers"
+import { sourceFile } from "@/utils/web-file-link"
+import { WebFileWorkbench } from "@/components/web-file-workbench"
 
 const WebFileEditor = lazy(() => import("@/components/web-file-editor"))
 const WebFilePreview = lazy(() => import("@/components/web-file-preview"))
@@ -193,7 +195,7 @@ export function SessionFileView(props: { tab: string }) {
   const prompt = usePrompt()
   const fileComponent = useFileComponent()
   const { sessionKey, tabs, view } = useSessionLayout()
-  const [webView, setWebView] = createStore({ preview: true })
+  const [webView, setWebView] = createStore({preview:true})
   const activeFileTab = createSessionTabs({
     tabs,
     pathFromTab: file.pathFromTab,
@@ -213,11 +215,12 @@ export function SessionFileView(props: { tab: string }) {
     const target = path()
     if (platform.platform !== "web" || !target || activeFileTab() !== props.tab) return
     // Load the selected viewer alongside the file request, not after its data arrives.
-    const viewer = /\.(md|markdown)$/i.test(target) && !target.startsWith("__attachments__/")
-      ? WebMarkdownFile
-      : file.isPreview(target) || /\.pdf$/i.test(target)
-        ? WebFilePreview
-        : WebFileEditor
+    const viewer =
+      /\.(md|markdown|html|htm)$/i.test(target) && !target.startsWith("__attachments__/")
+        ? WebMarkdownFile
+        : file.isPreview(target) || /\.pdf$/i.test(target)
+          ? WebFilePreview
+          : WebFileEditor
     void viewer.preload().catch(() => {})
   })
   const state = createMemo(() => {
@@ -474,7 +477,9 @@ export function SessionFileView(props: { tab: string }) {
         <Switch>
           <Match when={state()?.loaded}>{renderFile(contents())}</Match>
           <Match when={state()?.loading}>
-            <div class="px-6 py-4 text-text-weak">{language.t("common.loading")}...</div>
+            <div class="px-6 py-4 text-text-weak">
+              <WebLoading fill />
+            </div>
           </Match>
           <Match when={state()?.error}>{(err) => <div class="px-6 py-4 text-text-weak">{err()}</div>}</Match>
         </Switch>
@@ -485,20 +490,22 @@ export function SessionFileView(props: { tab: string }) {
   const render = () => (
     <Show
       when={
-        platform.platform === "web" && /\.(md|markdown)$/i.test(path() ?? "") && !path()?.startsWith("__attachments__/")
+        platform.platform === "web" &&
+        /\.(md|markdown|html|htm)$/i.test(path() ?? "") &&
+        !path()?.startsWith("__attachments__/")
       }
       fallback={
         <Show
           when={
             platform.platform === "web" &&
-            ((path() && file.isPreview(path()!)) || path()?.toLowerCase().endsWith(".pdf"))
+            ((path() && file.isPreview(path()!) && !sourceFile(path()!)) || path()?.toLowerCase().endsWith(".pdf"))
           }
           fallback={
             <Show
               when={platform.platform === "web" && state()?.loaded && state()?.content?.type === "text"}
               fallback={content()}
             >
-              <Suspense fallback={<div class="p-4">{language.t("common.loading")}</div>}>
+              <Suspense fallback={<WebLoading fill />}>
                 <Show when={path()} keyed>
                   {(path) => <WebFileEditor path={path} active={activeFileTab() === props.tab} />}
                 </Show>
@@ -506,7 +513,7 @@ export function SessionFileView(props: { tab: string }) {
             </Show>
           }
         >
-          <Suspense fallback={<div class="p-4">{language.t("common.loading")}</div>}>
+          <Suspense fallback={<WebLoading fill />}>
             <Show when={path()} keyed>
               {(path) => <WebFilePreview path={path} />}
             </Show>
@@ -514,9 +521,9 @@ export function SessionFileView(props: { tab: string }) {
         </Show>
       }
     >
-      <Suspense fallback={<div class="p-4">{language.t("common.loading")}</div>}>
+      <Suspense fallback={<WebLoading fill />}>
         <Show when={path()} keyed>
-          {(path) => <WebMarkdownFile path={path} active={activeFileTab() === props.tab} preview={webView.preview} toolbar={false} />}
+                  {(path) => <WebMarkdownFile path={path} active={activeFileTab() === props.tab} preview={webView.preview} toolbar={false} />}
         </Show>
       </Suspense>
     </Show>
@@ -526,11 +533,9 @@ export function SessionFileView(props: { tab: string }) {
     <WebFileWorkbench
       path={path() ?? ""}
       preview={webView.preview}
-      onPreview={
-        /\.(md|markdown)$/i.test(path() ?? "") && !path()?.startsWith("__attachments__/")
-          ? (value) => setWebView("preview", value)
-          : undefined
-      }
+      onPreview={/\.(md|markdown|html|htm)$/i.test(path() ?? "") && !path()?.startsWith("__attachments__/")
+        ? (value) => setWebView("preview", value)
+        : undefined}
     >
       {render()}
     </WebFileWorkbench>

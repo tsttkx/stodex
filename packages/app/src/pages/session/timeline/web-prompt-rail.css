@@ -1,6 +1,25 @@
 [data-component="web-layout"] [data-component="session-panel"] {
   position: relative;
 }
+.web-history-head {
+  position: absolute;
+  inset: 0 0 auto;
+  padding-top: 50px;
+  pointer-events: none;
+}
+.web-history-head [data-slot="session-history-loading"] {
+  position: sticky;
+  top: 50px;
+  margin-inline: auto;
+  width: 16px;
+  height: 16px;
+  --web-loading-ring-size: 16px;
+}
+.web-history-head .web-loading-ring {
+  border-color: var(--border-weak-base);
+  border-bottom-color: var(--text-strong);
+  border-right-color: var(--text-strong);
+}
 .web-prompt-rail-host {
   position: absolute;
   inset: 0;

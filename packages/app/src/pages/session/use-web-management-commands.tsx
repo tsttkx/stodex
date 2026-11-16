@@ -82,15 +82,15 @@ export function useWebManagementCommands(options?: { onOpenWorkflows?: () => voi
             title: language.t("web.stats.title"),
             category: language.t("command.category.session"),
             slash: "stats",
-            onSelect: () => {
-              const server = serverSDK()
-              const owner = ownership.capture()
-              void openDialog(
-                () => import("@/components/dialog-web-stats"),
-                (mod) => dialog.show(() => <mod.DialogWebStats server={server} current={owner.current} />),
-              )
-            },
+            onSelect: () => command.trigger("web.activity.stats"),
           },
+          ...(["tasks", "usage"] as const).map((slash) => ({
+            id: `web.${slash}`,
+            title: language.t(`web.activity.${slash}`),
+            category: language.t("command.category.session"),
+            slash,
+            onSelect: () => command.trigger(slash === "tasks" && params.id ? "web.activity.session-tasks" : `web.activity.${slash}`),
+          })),
           {
             id: "web.skills",
             title: "Skills",
@@ -159,6 +159,20 @@ export function useWebManagementCommands(options?: { onOpenWorkflows?: () => voi
               )
             },
           })),
+          {
+            id: "web.activity.workflow-detail",
+            title: language.t("web.workflow.title"),
+            hidden: true,
+            onSlash: async (runID: string) => {
+              if (!params.id || !runID) return
+              const owner = ownership.capture()
+              const client = sdk()
+              const sync = serverSync()
+              const sessionID = params.id
+              const { DialogWebWorkflows } = await import("@/components/dialog-web-workflows")
+              owner.run(() => dialog.show(() => <DialogWebWorkflows sdk={client} sync={sync} sessionID={sessionID} initialRunID={runID} current={owner.current} />))
+            },
+          },
           {
             id: "web.workflow",
             title: language.t("web.workflow.title"),

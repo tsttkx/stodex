@@ -135,7 +135,7 @@ async function setup(page: Page, saved: Session, other?: Session) {
   page.on("request", (request) => {
     if (!["POST", "PATCH", "PUT", "DELETE"].includes(request.method())) return
     const path = new URL(request.url()).pathname
-    if (path.endsWith("/runtime/open")) return
+    if (path.endsWith("/runtime/open") || /^\/web\/session\/[^/]+\/connect$/.test(path)) return
     writes.push(`${request.method()} ${path}`)
   })
   await page.addInitScript(

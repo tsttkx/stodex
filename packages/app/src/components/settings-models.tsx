@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { useFilteredList } from "@stodex-ai/ui/hooks"
 import { ProviderIcon } from "@stodex-ai/ui/provider-icon"
 import { Switch } from "@stodex-ai/ui/switch"
@@ -16,7 +17,7 @@ type ModelItem = ReturnType<ReturnType<typeof useModels>["list"]>[number]
 const ListLoadingState: Component<{ label: string }> = (props) => {
   return (
     <div class="flex flex-col items-center justify-center py-12 text-center">
-      <span class="text-14-regular text-text-weak">{props.label}</span>
+      <WebLoading label={props.label} />
     </div>
   )
 }

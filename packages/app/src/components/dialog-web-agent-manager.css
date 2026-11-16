@@ -1,82 +1,291 @@
-.web-agent-manager {
-  padding: 0 20px 20px;
+.agent-manager-page {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  --background-base: var(--v2-background-bg-base);
+  background: var(--background-base);
   color: var(--text-base);
-  font-size: 14px;
   min-width: 0;
+  min-height: 0;
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
 }
-.web-agent-manager-directory {
-  color: var(--text-weak);
-  overflow-wrap: anywhere;
-  font-size: 12px;
-  margin-bottom: 12px;
-}
-.web-agent-manager-content {
-  max-height: 60vh;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.web-agent-manager button {
+.agent-page-toolbar {
+  min-height: 48px;
+  padding: 8px clamp(16px, 3vw, 36px);
   display: flex;
   align-items: center;
-  gap: 12px;
-  justify-content: space-between;
-  width: 100%;
-  text-align: left;
-  border-radius: 6px;
-  padding: 10px 12px;
+}
+.agent-page-toolbar button,
+.web-agent-manager-back {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  color: var(--text-weak);
+  font-size: 13px;
+}
+.agent-page-toolbar button span {
+  font-size: 23px;
+  line-height: 1;
+}
+.web-agent-manager {
+  width: min(100%, 1120px);
+  margin: auto;
+  padding: clamp(14px, 3.2vw, 46px) clamp(18px, 4vw, 52px) 64px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.web-agent-manager[data-page="list"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px 20px;
+}
+.web-agent-manager[data-page="list"] .web-agent-manager-content {
+  display: contents;
+}
+.web-agent-manager[data-page="list"] :is(section, .web-agent-manager-empty, [role="alert"]) {
+  grid-column: 1/-1;
+}
+.agent-page-heading h1 {
+  margin: 0;
+  font-size: clamp(26px, 3vw, 38px);
+  font-weight: 600;
+  letter-spacing: -0.045em;
+  color: var(--text-strong);
+  overflow-wrap: anywhere;
+}
+.web-agent-manager-directory {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 5px;
+  font-size: 13px;
+  color: var(--text-weak);
+  overflow-wrap: anywhere;
+}
+.web-agent-manager button,
+.agent-page-toolbar button {
   cursor: pointer;
 }
-.web-agent-manager button:hover,
-.web-agent-manager button:focus-visible {
-  background: var(--surface-raised-base);
-  outline: 1px solid var(--border-base);
+.web-agent-manager :is(input, textarea, button):focus-visible,
+.agent-page-toolbar button:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 3px;
 }
-.web-agent-manager button:disabled {
+.web-agent-manager button:disabled,
+.agent-page-toolbar button:disabled {
   opacity: 0.5;
   cursor: default;
 }
+.web-agent-manager-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: fit-content;
+  padding: 9px 17px;
+  border-radius: 24px;
+  color: var(--background-base);
+  background: var(--text-strong);
+  font-weight: 550;
+}
+.web-agent-manager-empty {
+  color: var(--text-weak);
+  font-size: 13px;
+  margin: 0;
+}
 .web-agent-manager section {
-  margin-top: 12px;
+  margin: 16px 0 0;
+  min-width: 0;
 }
-.web-agent-manager h3,
-.web-agent-manager dt {
-  font-weight: 600;
-  margin-bottom: 8px;
+.web-agent-manager h3 {
+  color: var(--text-strong);
+  font-size: 15px;
+  font-weight: 560;
+  margin: 0 0 12px;
 }
-.web-agent-manager p {
-  white-space: pre-wrap;
+.agent-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(245px, 100%), 1fr));
+  gap: 13px;
+}
+.agent-card-grid button {
+  --agent-accent: #438b78;
+  --agent-ink: color-mix(in srgb, var(--agent-accent) 72%, var(--text-strong));
+  position: relative;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  align-content: start;
+  justify-items: start;
+  min-width: 0;
+  min-height: 164px;
+  padding: 17px;
+  gap: 11px;
+  overflow: hidden;
+  text-align: start;
+  border: 1px solid var(--border-weaker-base);
+  border-radius: 16px;
+  background: linear-gradient(
+    134deg,
+    color-mix(in srgb, var(--agent-accent) 5%, var(--background-base)),
+    var(--background-base) 68%
+  );
+  transition:
+    transform 0.18s ease,
+    border-color 0.18s ease,
+    box-shadow 0.18s ease;
+}
+.agent-card-grid button:nth-child(4n + 2) {
+  --agent-accent: #717bb8;
+}
+.agent-card-grid button:nth-child(4n + 3) {
+  --agent-accent: #b77e48;
+}
+.agent-card-grid button:nth-child(4n + 4) {
+  --agent-accent: #5084a5;
+}
+.agent-card-grid button:is(:hover, :focus-visible) {
+  transform: translateY(-3px);
+  border-color: color-mix(in srgb, var(--agent-accent) 55%, var(--border-weaker-base));
+  box-shadow: 0 6px 20px #0000000d;
+}
+.web-agent-manager-initial {
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  color: var(--agent-ink);
+  background: color-mix(in srgb, var(--agent-accent) 14%, var(--background-base));
+  transition: transform 0.2s ease;
+}
+.agent-card-grid button:is(:hover, :focus-visible) .web-agent-manager-initial {
+  transform: rotate(-5deg) scale(1.05);
+}
+.agent-card-open {
+  position: absolute;
+  top: 21px;
+  right: 18px;
+  color: var(--text-weak);
+  transition: transform 0.18s ease;
+}
+.agent-card-grid button:is(:hover, :focus-visible) .agent-card-open {
+  transform: translateX(3px);
+  color: var(--agent-ink);
+}
+.web-agent-manager-summary {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  min-width: 0;
+}
+.web-agent-manager-summary strong {
+  font-size: 16px;
+  font-weight: 580;
+  letter-spacing: -0.025em;
+  color: var(--text-strong);
+  overflow-wrap: anywhere;
+}
+.web-agent-manager-summary small {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: var(--text-weak);
+  line-height: 1.5;
+  font-size: 12px;
 }
 .web-agent-manager-model {
   color: var(--text-weak);
-  font-size: 12px;
+  font-size: 11px;
   overflow-wrap: anywhere;
-  text-align: right;
 }
-.web-agent-manager dd {
-  margin: 0 0 16px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+.agent-card-grid .web-agent-manager-model {
+  border-top: 1px solid var(--border-weaker-base);
+  padding-top: 9px;
+  width: 100%;
+}
+.web-agent-manager:not([data-page="list"]) {
+  max-width: 780px;
+}
+.web-agent-manager:not([data-page="list"]) .web-agent-manager-content {
+  margin: 24px 0 12px;
+  padding: clamp(15px, 3vw, 26px);
+  display: grid;
+  gap: 10px;
+  border: 1px solid var(--border-weaker-base);
+  border-radius: 18px;
+}
+.web-agent-manager-content > button:not(.web-agent-manager-primary) {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 12px;
+  border: 1px solid var(--border-weaker-base);
+  border-radius: 9px;
+  text-align: start;
+}
+.web-agent-manager-content > button:not(.web-agent-manager-primary):hover,
+.agent-page-toolbar button:hover,
+.web-agent-manager-back:hover {
+  background: var(--surface-raised-base-hover);
 }
 .web-agent-manager form {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
+  display: grid;
+  gap: 10px;
+}
+.web-agent-manager form label,
+.web-agent-manager dt {
+  font-weight: 550;
+}
+.web-agent-manager dd {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 4px 0 15px;
+  color: var(--text-weak);
 }
 .web-agent-manager input,
 .web-agent-manager textarea {
   width: 100%;
+  padding: 10px 12px;
   border: 1px solid var(--border-base);
-  border-radius: 6px;
-  padding: 10px;
-  background: var(--surface-base);
-  color: inherit;
+  border-radius: 9px;
+  background: var(--background-base);
+  color: var(--text-strong);
+}
+.web-agent-manager textarea {
+  resize: vertical;
 }
 .web-agent-manager [role="alert"] {
   color: var(--text-critical-base);
-  margin-bottom: 12px;
 }
-.web-agent-manager-back {
-  margin-top: 12px;
+@media (max-width: 580px) {
+  .web-agent-manager[data-page="list"] {
+    gap: 10px;
+  }
+  .agent-card-grid {
+    grid-template-columns: 1fr;
+  }
+  .agent-card-grid button {
+    min-height: 136px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-card-grid button,
+  .web-agent-manager-initial,
+  .agent-card-open {
+    transition: none;
+  }
+  .agent-card-grid button:is(:hover, :focus-visible),
+  .agent-card-grid button:is(:hover, :focus-visible) :is(.web-agent-manager-initial, .agent-card-open) {
+    transform: none;
+  }
 }

@@ -45,7 +45,7 @@ export const Input = Schema.Struct({
     description: "Short description of what the command does",
   }),
   run_in_background: Schema.Boolean.pipe(Schema.optional).annotate({
-    description: "Run the command in the background and retrieve it later with TaskOutput",
+    description: "Run the command in the background and read its output file when needed",
   }),
   workdir: Schema.String.pipe(Schema.optional).annotate({
     description: "Working directory. Defaults to the active Location; relative paths resolve from that Location.",
@@ -548,7 +548,7 @@ const layer = Layer.effectDiscard(
     yield* tools
       .register({
         [name]: Tool.make({
-          description: `Execute one shell command string with the host user's filesystem, process, and network authority. The active Location is the default working directory. Relative workdir values resolve from that Location. External workdir values require external_directory approval; best-effort command-argument path warnings are advisory only. For read-only document or archive inspection, read entries directly. If extraction is necessary, create a fresh unique temporary directory and leave existing directories intact. Set run_in_background to true for local background execution and use TaskOutput with the returned task ID. Timeout values are milliseconds (default: ${DEFAULT_TIMEOUT_MS}; maximum: ${MAX_TIMEOUT_MS}) for foreground commands. Uses the configured shell when set; otherwise uses the preferred system shell (PowerShell on Windows when available, POSIX shell on Unix).`,
+          description: `Execute one shell command string with the host user's filesystem, process, and network authority. The active Location is the default working directory. Relative workdir values resolve from that Location. External workdir values require external_directory approval; best-effort command-argument path warnings are advisory only. For read-only document or archive inspection, read entries directly. If extraction is necessary, create a fresh unique temporary directory and leave existing directories intact. Set run_in_background to true for local background execution and use Read on the returned output file when needed. Timeout values are milliseconds (default: ${DEFAULT_TIMEOUT_MS}; maximum: ${MAX_TIMEOUT_MS}) for foreground commands. Uses the configured shell when set; otherwise uses the preferred system shell (PowerShell on Windows when available, POSIX shell on Unix).`,
           input: Input,
           output: Output,
           structured: StructuredOutput,
@@ -569,7 +569,7 @@ const layer = Layer.effectDiscard(
               return [
                 {
                   type: "text" as const,
-                  text: `${output.output ? `${output.output}\n` : ""}Command running in background with ID: ${output.task_id}${output.outputFile ? `. Output is being written to: ${output.outputFile}` : ""}\nYou will be notified when it completes. Use TaskOutput with task_id '${output.task_id}' to check progress.`,
+                  text: `${output.output ? `${output.output}\n` : ""}Command running in background with ID: ${output.task_id}${output.outputFile ? `. Output is being written to: ${output.outputFile}` : ""}\nYou will be notified when it completes. Continue other work while waiting.${output.outputFile ? ' Use Read on the output file when you need the command output.' : ''}`,
                 },
               ]
             }

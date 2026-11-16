@@ -58,7 +58,8 @@ test("reference typography and change card share the requested visual hierarchy"
     await expect(heading).toHaveCSS("font-weight", "600")
     await expect(heading).toHaveCSS("color", "rgb(41, 42, 45)")
   }
-  await expect(markdown.locator("code").first()).toHaveCSS("background-color", "rgb(236, 236, 236)")
+  await expect(markdown.locator("code").first()).toHaveCSS("background-color", "rgba(0, 0, 0, 0)")
+  await expect(markdown.locator("code").first()).toHaveCSS("padding", "0px")
   const card = page.locator(".web-edit-summary")
   expect((await page.locator(".web-turn-timing").boundingBox())!.width).toBeCloseTo(
     (await card.boundingBox())!.width,

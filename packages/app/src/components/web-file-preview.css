@@ -63,6 +63,24 @@
   max-height: 100%;
   object-fit: contain;
 }
+.web-html-preview {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+.web-html-preview iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #fff;
+}
+.web-html-preview > .web-loading,
+.web-html-preview > .web-file-preview-notice {
+  position: absolute;
+  inset: 0;
+  background: var(--background-base, #fff);
+}
 .web-pdf-toolbar {
   display: flex;
   align-items: center;

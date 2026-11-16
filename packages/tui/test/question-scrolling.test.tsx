@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import React from "react"
+import figures from "figures"
 import { PassThrough } from "node:stream"
 import { instances, KeybindingSetup, parseBindings, renderSync, ThemeProvider } from "@anthropic/ink"
 import type { QuestionInfo } from "@stodex-ai/sdk/v2"
@@ -27,20 +28,20 @@ test.each([18, 24])("question selection stays visible with long content at %i ro
     expect(h.frame()).toContain("Choose the deployment")
     for (let i = 1; i <= 4; i++) {
       if (i > 1) await h.key("\u001b[B")
-      expect(h.frame()).toContain(`❯ ${i}. Option ${i}`)
+      expect(h.frame()).toContain(`${figures.pointer} ${i}. Option ${i}`)
     }
     await h.key("\u001b[B")
-    expect(h.frame()).toContain("❯ 5. Chat about this")
+    expect(h.frame()).toContain(`${figures.pointer} 5. Chat about this`)
     await h.key("\u001b[A")
-    expect(h.frame()).toContain("❯ 4. Option 4")
+    expect(h.frame()).toContain(`${figures.pointer} 4. Option 4`)
     for (let i = 0; i < 8; i++) await h.key("\u001b[5~")
     expect(h.frame()).toContain("Choose the deployment")
     await h.key("\u001b[B")
-    expect(h.frame()).toContain("❯ 5. Chat about this")
+    expect(h.frame()).toContain(`${figures.pointer} 5. Chat about this`)
     h.stdout.rows = 14
     h.stdout.emit("resize")
     await Bun.sleep(150)
-    expect(h.frame()).toContain("❯ 5. Chat about this")
+    expect(h.frame()).toContain(`${figures.pointer} 5. Chat about this`)
   } finally {
     h.cleanup()
   }
@@ -64,17 +65,17 @@ test("preview footer and notes have one active selection and scroll into view", 
   try {
     await h.ready()
     for (let i = 0; i < 4; i++) await h.key("\u001b[B")
-    expect(h.frame()).toContain("❯ Chat about this")
-    expect(h.frame().match(/❯/g)).toHaveLength(1)
+    expect(h.frame()).toContain(`${figures.pointer} Chat about this`)
+    expect(h.frame().split(figures.pointer)).toHaveLength(2)
     await h.key("\u001b[A")
-    expect(h.frame()).toContain("❯ 4. Option 4")
+    expect(h.frame()).toContain(`${figures.pointer} 4. Option 4`)
     await h.key("n")
     expect(h.frame()).toContain("Notes:")
-    expect(h.frame()).not.toContain("❯")
+    expect(h.frame()).not.toContain(figures.pointer)
     await h.key("note text")
     expect(h.frame()).toContain("note text")
     await h.key("\u001b")
-    expect(h.frame()).toContain("❯ 4. Option 4")
+    expect(h.frame()).toContain(`${figures.pointer} 4. Option 4`)
   } finally {
     h.cleanup()
   }
@@ -113,16 +114,16 @@ test.each([14, 18, 24])("multi-select reveals its submit row and preserves choic
     await h.ready()
     await h.key(" ")
     for (let index = 0; index < 4; index++) await h.key("\u001b[B")
-    expect(h.frame().replace(/\s/g, "")).toContain("❯Submit")
+    expect(h.frame().replace(/\s/g, "")).toContain(`${figures.pointer}Submit`)
     await h.key("\u001b[A")
     expect(h.frame()).toContain("Option 4")
-    expect(h.frame().replace(/\s/g, "")).toContain("❯4.")
+    expect(h.frame().replace(/\s/g, "")).toContain(`${figures.pointer}4.`)
     await h.key(" ")
     await h.key("\u001b[B")
     h.stdout.rows = 12
     h.stdout.emit("resize")
     await Bun.sleep(150)
-    expect(h.frame().replace(/\s/g, "")).toContain("❯Submit")
+    expect(h.frame().replace(/\s/g, "")).toContain(`${figures.pointer}Submit`)
     await h.key("\r")
     expect(h.frame()).toContain("Submit answers")
     for (let index = 0; index < 4; index++) await h.key("\u001b[5~")

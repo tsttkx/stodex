@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { createEffect, createMemo, lazy, Match, Show, Suspense, Switch } from "solid-js"
 import { useFile } from "@/context/file"
 import { useLanguage } from "@/context/language"
@@ -7,6 +8,7 @@ import WebMarkdownPreview from "./web-markdown-preview"
 import "./web-file-preview.css"
 
 const WebPdfPreview = lazy(() => import("./web-pdf-preview"))
+const WebHtmlPreview = lazy(() => import("./web-html-preview"))
 
 export default function WebFilePreview(props: { path: string }) {
   const file = useFile()
@@ -21,7 +23,7 @@ export default function WebFilePreview(props: { path: string }) {
   const text = createMemo(() => {
     const current = content()
     if (!current || pdf()) return ""
-    if (["md", "markdown"].includes(extension()) && state()?.draft !== undefined) return state()!.draft!
+    if (["md", "markdown", "html", "htm"].includes(extension()) && state()?.draft !== undefined) return state()!.draft!
     if (current.encoding !== "base64") return current.content
     if (!current.mimeType?.startsWith("text/")) return ""
     return new TextDecoder().decode(Uint8Array.from(atob(current.content), (value) => value.charCodeAt(0)))
@@ -43,18 +45,10 @@ export default function WebFilePreview(props: { path: string }) {
           </div>
         </Match>
         <Match when={state()?.loading || !state()?.loaded}>
-          <div class="web-file-preview-notice" role="status">
-            {language.t("common.loading")}
-          </div>
+          <WebLoading fill />
         </Match>
         <Match when={pdf() && blob()}>
-          <Suspense
-            fallback={
-              <div role="status" class="web-file-preview-notice">
-                {language.t("common.loading")}
-              </div>
-            }
-          >
+          <Suspense fallback={<WebLoading fill />}>
             <WebPdfPreview
               blob={blob()!}
               saved={file.pdf(props.path)}
@@ -63,6 +57,11 @@ export default function WebFilePreview(props: { path: string }) {
           </Suspense>
         </Match>
         <Match when={image()}>{(url) => <img class="web-file-preview-image" src={url()} alt={props.path} />}</Match>
+        <Match when={["html", "htm"].includes(extension())}>
+          <Suspense fallback={<WebLoading fill />}>
+            <WebHtmlPreview path={props.path} text={text()} />
+          </Suspense>
+        </Match>
         <Match when={content()?.type === "text" || content()?.mimeType?.startsWith("text/")}>
           <div
             class="web-file-preview-text"

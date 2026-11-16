@@ -194,7 +194,7 @@ test("Plan approval cannot skip its queued mode save when a later keyboard choic
     gate.resolve()
     await approval
     await waitFor(() => harness.state().permissionMode === "default")
-    expect(harness.updates).toEqual(["plan", "acceptEdits", "auto", "default"])
+    expect(harness.updates).toEqual(["acceptEdits", "auto", "default"])
     expect(harness.replies).toHaveLength(1)
   } finally { gate.resolve(); harness.dispose() }
 })
@@ -331,6 +331,35 @@ test("a late save failure immediately replaces its own notice while readback rem
   }
 }, 10000)
 
+test("a mode-less interactive session adopts auto but scoped agents retain their original boundary", async () => {
+  for (const scope of [{}, { parentID: "parent" }, { metadata: { staticWorkflow: {} } }, { metadata: { dynamicWorkflow: {} } }]) {
+    const explicit = { permission: "mcp.private", pattern: "*", action: "deny" as const }
+    const harness = permissionHarness({ configured: null, session: { ...session("permission-session"), permission: [explicit], ...scope } })
+    try {
+      await harness.ready()
+      const expected = Object.keys(scope).length ? "default" : "auto"
+      expect(harness.saved().metadata?.permissionMode).toBe(expected)
+      expect(harness.saved().permission).toEqual([explicit, ...permissionModeRules(expected)])
+    } finally { harness.dispose() }
+  }
+})
+
+test("failure to activate the built-in auto default keeps a mode-less session manual and holds its first prompt", async () => {
+  const gate = Promise.withResolvers<void>()
+  const harness = permissionHarness({ configured: null, update: async () => {
+    await gate.promise
+    return new Response("AUTO_SAVE_FAILED", { status: 503 })
+  } })
+  try {
+    await waitFor(() => harness.updates.includes("auto"))
+    void harness.actions().send("Inspect the project")
+    gate.resolve()
+    await waitFor(() => harness.state().permissionMode === "default" && !harness.state().permissionModePending?.["permission-session"])
+    expect(harness.prompts).toHaveLength(0)
+    expect(harness.saved().metadata?.permissionMode).toBeUndefined()
+  } finally { gate.resolve(); harness.dispose() }
+})
+
 test("explicit session prompts also wait for that session's queued mode save", async () => {
   const gate = Promise.withResolvers<void>()
   const harness = permissionHarness({ update: async mode => { if (mode === "plan") await gate.promise } })
@@ -365,6 +394,35 @@ test.each([
   } finally {
     harness.dispose()
   }
+})
+
+test.each(["default", "auto", "plan"] as const)("resume reuses confirmed %s mode, rules and agent without PATCH", async mode => {
+  const gate = Promise.withResolvers<void>()
+  const harness = permissionHarness({
+    session: { ...session("permission-session"), agent: mode === "plan" ? "plan" : "general",
+      metadata: { permissionMode: mode }, permission: permissionModeRules(mode) },
+    update: () => gate.promise,
+  })
+  try {
+    await harness.ready()
+    void harness.actions().send("Continue with the confirmed mode")
+    await waitFor(() => harness.prompts.length === 1)
+    expect(harness.updates).toEqual([])
+    expect(harness.state().permissionMode).toBe(mode)
+    expect(harness.state().permissionModePending?.["permission-session"]).toBeUndefined()
+    expect(harness.state().error).toBeUndefined()
+  } finally { gate.resolve(); harness.dispose() }
+})
+
+test("resume repairs mismatching rules even when the saved mode label matches", async () => {
+  const deny = { permission: "mcp.private", pattern: "*", action: "deny" as const }
+  const harness = permissionHarness({ session: { ...session("permission-session"), agent: "general",
+    metadata: { permissionMode: "auto" }, permission: [deny, ...permissionModeRules("plan")] } })
+  try {
+    await harness.ready()
+    expect(harness.updates).toEqual(["auto"])
+    expect(harness.saved().permission).toEqual([deny, ...permissionModeRules("auto")])
+  } finally { harness.dispose() }
 })
 
 test("plan exit does not approve or dismiss the request when saving the new mode fails", async () => {
@@ -520,7 +578,7 @@ test.each(["plan", "default"] as const)("resume actual plan agent with explicit 
     await harness.ready()
     await waitFor(() => harness.state().permissionMode === mode)
     expect(harness.saved().agent).toBe(mode === "plan" ? "plan" : "general")
-    expect(harness.operations).toEqual(mode === "plan" ? ["mode:plan"] : ["agent:general", "mode:default"])
+    expect(harness.operations).toEqual(mode === "plan" ? [] : ["agent:general", "mode:default"])
   } finally {
     harness.dispose()
   }
@@ -583,7 +641,7 @@ test("partial plan exit keeps the request pending and retries the selected mode 
     await waitFor(() => harness.replies.length === 1 && harness.state().permissionMode === "auto")
     expect(harness.saved().metadata?.permissionMode).toBe("auto")
     expect(harness.state().permissionMode).toBe("auto")
-    expect(harness.operations).toEqual(["mode:plan", "agent:general", "mode:auto", "mode:auto"])
+    expect(harness.operations).toEqual(["agent:general", "mode:auto", "mode:auto"])
   } finally {
     harness.dispose()
   }
@@ -593,7 +651,7 @@ function permissionHarness(options: {
   providers?: () => Promise<Response>
   session?: Session
   args?: TuiInput["args"]
-  configured?: string
+  configured?: string | null
   permissions?: PermissionRequest[]
   update?: (mode: string) => Promise<Response | undefined | void>
   switchAgent?: (agent: string) => Promise<Response | undefined | void>
@@ -656,7 +714,7 @@ function permissionHarness(options: {
       }
       if (url.pathname.includes("/reply")) replies.push(url.pathname)
       if (url.pathname === "/session/status") return Response.json({})
-      if (url.pathname.includes("/permission-source/")) return Response.json({ permission: [], permissionMode: options.configured })
+      if (url.pathname.includes("/permission-source/")) return Response.json({ permission: [], permissionMode: options.configured === null ? undefined : options.configured ?? "default" })
       if (url.pathname === "/api/skill") return Response.json({ location: {}, data: [] })
       if (url.pathname === "/permission") return Response.json(options.permissions ?? [])
       if (url.pathname === "/question" || url.pathname === "/command" || url.pathname.endsWith("/message") || url.pathname.endsWith("/todo")) return Response.json([])
@@ -688,7 +746,8 @@ function permissionHarness(options: {
       if (publish) emit?.({ directory: saved.directory, payload: { type: "session.updated", properties: { info: saved } } })
     },
     actions: () => observed.actions!, state: () => observed.state!,
-    ready: () => waitFor(() => !observed.state?.loading && updates.length > 0 && saved.metadata?.permissionMode !== undefined),
+    ready: () => waitFor(() => !!observed.state && !observed.state.loading && !observed.state.startupPending &&
+      !observed.state.permissionModePending?.[saved.id] && saved.metadata?.permissionMode !== undefined),
     dispose: () => { instance.unmount(); instance.cleanup() },
   }
 }
@@ -697,12 +756,12 @@ function usePermissionSnapshot() {
   return useAppState(state => state)
 }
 
-test("auto mode sends session permissions and the CCB system prompt through the SDK", async () => {
+test.each([{}, { auto: true }])("interactive auto mode sends its actual permissions and system prompt through the SDK: %j", async args => {
   const requests: { path: string; method: string; body?: Record<string, unknown> }[] = []
   const created = session("created")
   const input: TuiInput = {
     url: "http://stodex.test",
-    args: { auto: true },
+    args,
     config: TuiConfig.resolve({}, { terminalSuspend: false }),
     events: { subscribe: async () => () => {} },
     fetch: async (request) => {
@@ -767,7 +826,7 @@ test("resuming a session removes persisted plan rules when switching to acceptEd
   }
   const input: TuiInput = {
     url: "http://stodex.test",
-    args: { sessionID: existing.id },
+    args: { sessionID: existing.id, permissionMode: "default" },
     config: TuiConfig.resolve({}, { terminalSuspend: false }),
     events: { subscribe: async () => () => {} },
     fetch: async (request) => {

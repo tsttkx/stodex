@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { PassThrough } from "node:stream"
 import React, { createRef } from "react"
-import { renderSync } from "../../index.js"
+import { isSynchronizedOutputSupported, renderSync } from "../../index.js"
 import instances from "../../core/instances.js"
 import type { Frame } from "../../core/frame.js"
 import { cellAt } from "../../core/screen.js"
@@ -196,7 +196,7 @@ test("offscreen selection keeps scroll caching and bounded storage across 5000 l
     expect(captured).toHaveLength(3)
     expect(view.renders()).toBe(1)
     expect((view.ink as unknown as { prevFrameContaminated: boolean }).prevFrameContaminated).toBe(false)
-    expect(view.chunks.join("")).toMatch(/\x1b\[\d+;\d+r/)
+    expect(/\x1b\[\d+;\d+r/.test(view.chunks.join(""))).toBe(isSynchronizedOutputSupported())
     expect(view.chunks.join("")).not.toContain("\x1b[2J")
     view.ink.clearTextSelection()
     view.times.length = 0

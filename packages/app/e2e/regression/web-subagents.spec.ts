@@ -214,20 +214,35 @@ async function setup(
     title: `Task ${id}`,
   }))
   const sessions = [
-    session({ ...(options.unlistedFolder ? { projectID: "global" } : {}), ...(options.changes ? { summary: { additions: 2, deletions: 1, files: 1 } } : {}) }),
+    session({
+      ...(options.unlistedFolder ? { projectID: "global" } : {}),
+      ...(options.changes ? { summary: { additions: 2, deletions: 1, files: 1 } } : {}),
+    }),
     { ...session(), id: otherHost, title: "Other task host" },
     ...children,
   ]
-  const project = { ...fixture.project, ...(options.unlistedFolder ? { id: "global" } : {}), ...(options.noGit ? { vcs: undefined } : {}), icon: { color: "purple" } }
+  const project = {
+    ...fixture.project,
+    ...(options.unlistedFolder ? { id: "global" } : {}),
+    ...(options.noGit ? { vcs: undefined } : {}),
+    icon: { color: "purple" },
+  }
   await mockStodexServer(page, {
     sessions,
     directory: session().directory,
     project,
     vcsDiff: options.changes ? nativePatch.files : [],
-    ...(options.deliverable ? {
-      fileList: () => [{ name: "exam.pdf", path: "exam.pdf", type: "file", ignored: false }],
-      fileContent: () => ({ type: "binary", content: previewPdf(2), encoding: "base64", mimeType: "application/pdf" }),
-    } : {}),
+    ...(options.deliverable
+      ? {
+          fileList: () => [{ name: "exam.pdf", path: "exam.pdf", type: "file", ignored: false }],
+          fileContent: () => ({
+            type: "binary",
+            content: previewPdf(2),
+            encoding: "base64",
+            mimeType: "application/pdf",
+          }),
+        }
+      : {}),
     provider: fixture.provider,
     pageMessages: () => ({ items: [] }),
     sessionStatus: { [sessionID]: { type: "idle" }, [childA]: { type: "busy" }, [childB]: { type: "busy" } },
@@ -302,18 +317,62 @@ async function setup(
                 structured: { ...asyncTaskTool.state.structured, agentId: childA, taskID: `task_${childA}` },
               },
             },
-            ...(options.deliverable ? [
-              { id: "prt_delivered", type: "text" as const, text: "[Exam PDF](./exam.pdf)" },
-              { id: "prt_source", type: "tool" as const, name: "websearch", provider: { executed: false }, time: { created: 1, completed: 2 }, state: { status: "completed" as const, input: {}, outputPaths: [], structured: {}, content: [] } },
-              ...(options.noGit || options.changes ? [{ id: "prt_edit", type: "tool" as const, name: "apply_patch", provider: { executed: false }, time: { created: 1, completed: 2 }, state: { status: "completed" as const, input: {}, outputPaths: [], structured: nativePatch, content: [] } }] : []),
-            ] : []),
-            ...(options.nativeWrite ? [{
-              id: "prt_write_cpp", type: "tool" as const, name: "write", provider: { executed: false },
-              time: { created: 1, completed: 2 }, state: { status: "completed" as const, input: {}, outputPaths: [],
-                structured: { type: "create", operation: "write", resource: "p02-color-sweep/color_sweep.cpp",
-                  originalFile: null, structuredPatch: [], content: "// fixture\n".repeat(56) + "int main() { return 0; }\n" },
-                content: [] },
-            }] : []),
+            ...(options.deliverable
+              ? [
+                  { id: "prt_delivered", type: "text" as const, text: "[Exam PDF](./exam.pdf)" },
+                  {
+                    id: "prt_source",
+                    type: "tool" as const,
+                    name: "websearch",
+                    provider: { executed: false },
+                    time: { created: 1, completed: 2 },
+                    state: { status: "completed" as const, input: {}, outputPaths: [], structured: {}, content: [] },
+                  },
+                  ...(options.noGit || options.changes
+                    ? [
+                        {
+                          id: "prt_edit",
+                          type: "tool" as const,
+                          name: "apply_patch",
+                          provider: { executed: false },
+                          time: { created: 1, completed: 2 },
+                          state: {
+                            status: "completed" as const,
+                            input: {},
+                            outputPaths: [],
+                            structured: nativePatch,
+                            content: [],
+                          },
+                        },
+                      ]
+                    : []),
+                ]
+              : []),
+            ...(options.nativeWrite
+              ? [
+                  {
+                    id: "prt_write_cpp",
+                    type: "tool" as const,
+                    name: "write",
+                    provider: { executed: false },
+                    time: { created: 1, completed: 2 },
+                    state: {
+                      status: "completed" as const,
+                      input: {},
+                      outputPaths: [],
+                      structured: {
+                        type: "create",
+                        operation: "write",
+                        resource: "p02-color-sweep/color_sweep.cpp",
+                        originalFile: null,
+                        structuredPatch: [],
+                        content: "// fixture\n".repeat(56) + "int main() { return 0; }\n",
+                      },
+                      content: [],
+                    },
+                  },
+                ]
+              : []),
             ...(options.copy
               ? [
                   {
@@ -323,17 +382,36 @@ async function setup(
                   },
                 ]
               : []),
-            ...(options.collision ? [{ id: "prt_collision", type: "text" as const,
-              text: [
-                ...Array.from({ length: 24 }, (_, i) => "短句 " + i),
-                ...Array.from({ length: 18 }, (_, i) => options.collision === "short" ? "审核 " + i : "核对正文 " + i + "：" + "这行文字延伸到右侧空白位置。".repeat(15)),
-              ].join("\n\n"),
-            }] : []),
+            ...(options.collision
+              ? [
+                  {
+                    id: "prt_collision",
+                    type: "text" as const,
+                    text: [
+                      ...Array.from({ length: 24 }, (_, i) => "短句 " + i),
+                      ...Array.from({ length: 18 }, (_, i) =>
+                        options.collision === "short"
+                          ? "审核 " + i
+                          : "核对正文 " + i + "：" + "这行文字延伸到右侧空白位置。".repeat(15),
+                      ),
+                    ].join("\n\n"),
+                  },
+                ]
+              : []),
           ]
         return json({ data: messages.toReversed(), cursor: {} })
       }
       if (![childA, childB, nestedChild].includes(id)) return json({ data: [], cursor: {} })
       const messages = history(id, options.long && id === childA ? 90 : 1)
+      if (id === childA && options.long) {
+        const latest = messages.at(-1)
+        if (latest?.type === "assistant")
+          latest.content.push({
+            id: "prt_long_report",
+            type: "text",
+            text: Array.from({ length: 40 }, (_, i) => `Audit finding ${i + 1}`).join("\n\n"),
+          })
+      }
       if (id === childA && options.patch) {
         const reply = messages[1]
         if (reply?.type === "assistant")
@@ -486,10 +564,13 @@ async function setup(
 
 async function selectPeerSession(page: Page) {
   // Navigate within the same document so the delayed request is still in flight.
-  await page.evaluate((url) => {
-    window.history.pushState(null, "", url)
-    window.dispatchEvent(new PopStateEvent("popstate"))
-  }, href(sessionID, secondServer))
+  await page.evaluate(
+    (url) => {
+      window.history.pushState(null, "", url)
+      window.dispatchEvent(new PopStateEvent("popstate"))
+    },
+    href(sessionID, secondServer),
+  )
   await expect(page).toHaveURL(href(sessionID, secondServer))
 }
 
@@ -582,7 +663,8 @@ for (const permission of ["granted", "denied"] as const) {
       ]) {
         const message = detail.locator(`[data-component="text-part"][data-timeline-part-id="${item.part}"]`)
         await message.hover()
-        const button = message.locator('[data-slot="text-part-copy-wrapper"] button')
+        const actions = item.part === `prt_${childA}_0000` ? detail.locator(`[data-copy-part="${item.part}"]`) : message
+        const button = actions.locator('[data-slot="text-part-copy-wrapper"] button')
         await button.focus()
         await button.click()
         await expect(button).toHaveAttribute("aria-label", "Copied")
@@ -947,28 +1029,60 @@ test("child result card opens only the selected file from a multi-file patch", a
   await expect(diff).not.toContainText("nativeAfter")
 })
 
-test("selected child history loads while its detail module is still downloading", async ({ page }) => {
-  await setup(page)
+test("selected child history loads while its detail module is still downloading", async ({ page }, testInfo) => {
+  const data = await setup(page)
+  data.state.holdDetail = true
   const release = Promise.withResolvers<void>()
   let moduleRequested = false
   let reads = 0
-  await page.route(/\/assets\/dialog-web-subagent-[^/]+\.js$/, async route => {
+  await page.route(/\/assets\/dialog-web-subagent-[^/]+\.js$/, async (route) => {
     moduleRequested = true
     await release.promise
     return route.continue()
   })
-  await page.route(url => url.pathname === `/api/session/${childA}/message`, route => {
-    reads++
-    return route.fallback()
-  })
+  await page.route(
+    (url) => url.pathname === `/api/session/${childA}/message`,
+    (route) => {
+      reads++
+      return route.fallback()
+    },
+  )
   const panel = await open(page)
+  const ring = panel.locator(".web-subagent-loading > span")
   try {
     await panel.locator(`button[data-subagent-session-id="${childA}"]`).click()
     await expect.poll(() => moduleRequested).toBe(true)
     await expect.poll(() => reads, { timeout: 1500 }).toBe(1)
     await expect(page.locator('[data-component="prompt-input"]')).toBeVisible()
-  } finally { release.resolve() }
+    await expect(panel.locator(".web-subagent-heading strong")).toHaveText("authentication-review")
+    await expect(ring).toBeVisible()
+    await expect(ring).toHaveCSS("animation-name", "web-loading-ring-turn")
+    const initial = (await ring.boundingBox())!
+    release.resolve()
+    await expect(panel.locator(detailSelector)).toBeVisible()
+    await expect(ring).toBeVisible()
+    const loaded = (await ring.boundingBox())!
+    // A rotating square's bounding box varies; its center must stay fixed.
+    const center = (box: typeof initial) => [box.x + box.width / 2, box.y + box.height / 2]
+    const heading = (await panel.locator(".web-subagent-heading").boundingBox())!
+    const detail = (await panel.locator(detailSelector).boundingBox())!
+    expect(center(loaded)[0]).toBeCloseTo(center(initial)[0], 0)
+    expect(center(loaded)[1]).toBeCloseTo(center(initial)[1], 0)
+    expect(center(loaded)[0]).toBeCloseTo(center(detail)[0], 0)
+    expect(center(loaded)[1]).toBeCloseTo((heading.y + heading.height + detail.y + detail.height) / 2, 0)
+    await panel.screenshot({ path: testInfo.outputPath("subagent-loading.png"), animations: "allow" })
+    await page.emulateMedia({ reducedMotion: "reduce" })
+    await expect(ring).toHaveCSS("animation-name", "none")
+  } finally {
+    release.resolve()
+    data.gates.detail.resolve()
+  }
   await expect(page.locator(detailSelector)).toContainText(`Child prompt 0 for ${childA}`)
+  await expect(ring).toHaveCount(0)
+  await panel.locator('[data-action="subagent-back"]').click()
+  await panel.locator(`button[data-subagent-session-id="${childA}"]`).click()
+  await expect(page.locator(detailSelector)).toContainText(`Child prompt 0 for ${childA}`)
+  await expect(ring).toHaveCount(0)
   expect(reads).toBe(1)
 })
 
@@ -985,17 +1099,53 @@ test("child transcript opens and scrolls independently and returns without chang
   await expect(transcript).toContainText(`Child prompt 89 for ${childA}`)
   expect(await transcript.locator("article[data-message-id]").count()).toBeLessThan(80)
   const older = detail.getByRole("button", { name: "Load older messages", exact: true })
-  for (let index = 0; index < 5 && (await older.count()); index++) {
-    const loaded = page.waitForResponse(
-      (response) =>
-        new URL(response.url()).pathname === `/api/session/${childA}/message` &&
-        new URL(response.url()).searchParams.has("cursor"),
-    )
-    await older.click()
+  await expect(older).toHaveCount(0)
+  const spinner = detail.locator(".web-subagent-history-loading .web-loading-ring")
+  let held = Promise.withResolvers<void>()
+  let reversed = false
+  await page.route(
+    (url) => url.pathname === `/api/session/${childA}/message` && url.searchParams.has("cursor"),
+    async (route) => {
+      await held.promise
+      await route.fallback()
+    },
+  )
+  for (let index = 0; index < 5; index++) {
+    held = Promise.withResolvers<void>()
+    const loaded = page.waitForResponse((response) => {
+      const url = new URL(response.url())
+      return url.pathname === `/api/session/${childA}/message` && url.searchParams.has("cursor")
+    })
+    try {
+      await transcript.evaluate((el) => el.scrollTo(0, 0))
+      await transcript.hover()
+      await page.mouse.wheel(0, -140)
+      await expect(spinner).toBeVisible()
+      await expect(spinner).toHaveCSS("animation-name", "web-loading-ring-turn")
+      if (await transcript.evaluate((el) => el.scrollHeight > el.clientHeight + 120)) {
+        await page.mouse.wheel(0, 90)
+        await expect.poll(() => transcript.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
+        reversed = true
+        const anchor = await transcript.evaluate((el) => {
+          const y = el.getBoundingClientRect().top + el.clientHeight / 2
+          const row = [...el.querySelectorAll("article")].find(
+            (node) => node.getBoundingClientRect().top <= y && node.getBoundingClientRect().bottom > y,
+          )!
+          return { id: row.dataset.messageId, top: row.getBoundingClientRect().top }
+        })
+        held.resolve()
+        await expect(spinner).toHaveCount(0)
+        const row = transcript.locator(`article[data-message-id="${anchor.id}"]`)
+        await expect.poll(async () => Math.abs((await row.boundingBox())!.y - anchor.top)).toBeLessThan(2)
+      }
+    } finally {
+      held.resolve()
+    }
     const result = (await (await loaded).json()) as { cursor: { next?: string } }
-    if (result.cursor.next) await expect(older).toBeEnabled()
-    if (!result.cursor.next) await expect(older).toHaveCount(0)
+    await expect(spinner).toHaveCount(0)
+    if (!result.cursor.next) break
   }
+  expect(reversed).toBe(true)
   await expect(older).toHaveCount(0)
   await transcript.evaluate((element) => element.scrollTo({ top: 0 }))
   await expect(transcript).toContainText(`Child prompt 0 for ${childA}`)
@@ -1102,8 +1252,8 @@ test("nested ordinary Task cards open their real transcript and Back returns thr
   const detail = page.locator(detailSelector)
   await expect(detail).toHaveAttribute("data-subagent-session-id", childA)
   await detail.locator(".web-subagent-work-toggle").click()
-  await detail.locator(".web-tool-row").click()
-  await detail.locator('[data-component="task-tool-card"]').click()
+  await expect(detail.locator('[data-component="task-tool-card"]')).toHaveCount(0)
+  await detail.locator('[data-action="open-activity-agent"]').click()
   await expect(detail).toHaveAttribute("data-subagent-session-id", nestedChild)
   await expect(detail.locator(`[data-session-id="${nestedChild}"]`)).toContainText(
     `Durable child answer 0 for ${nestedChild}`,
@@ -1351,7 +1501,7 @@ test("closing a task that settled while open returns focus to its list entry poi
     state: "settled",
     outcome: { status: "completed", reason: "Review finished while open", durationMs: 1500 },
   })
-  await expect(detail.locator(".web-subagent-status")).toHaveText("Completed")
+  await expect(detail.locator(".web-subagent-status")).toHaveCount(0)
   await expect(detail.locator("[data-subagent-result]")).toHaveCount(0)
   await page.keyboard.press("Escape")
   await expect(detail).toHaveCount(0)
@@ -1377,14 +1527,42 @@ test("subagent groups coexist, completed rows expand ten at a time, and close pr
   ]
   await page.reload()
   const editor = page.locator('[data-component="prompt-input"]')
+  await expect(editor).toBeEditable()
   await editor.fill("Parent draft is preserved")
   const panel = await open(page)
   await expect(panel.locator('[data-subagents-group="active"] .web-subagents-row')).toHaveCount(1)
   await expect(panel.locator('[data-subagents-group="done"] .web-subagents-row')).toHaveCount(10)
+  const visibleRows = panel.locator('[data-subagents-group="done"] .web-subagents-row')
+  const glyphs = () =>
+    visibleRows.evaluateAll((rows) =>
+      rows.map((row) => [
+        row.getAttribute("data-subagent-session-id"),
+        row.querySelector("svg")?.getAttribute("data-glyph"),
+      ]),
+    )
+  const firstTen = await glyphs()
+  await expect(panel.locator('[data-subagents-group="active"] .web-subagents-avatar')).toHaveCSS(
+    "animation-name",
+    "none",
+  )
+  await expect(visibleRows.first().locator(".web-subagents-avatar")).toHaveCSS("animation-name", "none")
+  const firstRow = (await visibleRows.first().boundingBox())!
+  const secondRow = (await visibleRows.nth(1).boundingBox())!
+  expect(secondRow.y - firstRow.y).toBe(44)
+  await expect(visibleRows.first().locator(".web-subagents-avatar")).toHaveCSS("width", "22px")
   await expect(panel.locator('[data-action="subagents-more"]')).toHaveText("Show 7 more")
   await panel.locator('[data-action="subagents-more"]').click()
   await expect(panel.locator('[data-subagents-group="done"] .web-subagents-row')).toHaveCount(17)
-  await expect(panel.locator('[data-action="subagents-more"]')).toHaveCount(0)
+  const toggle = panel.locator('[data-action="subagents-more"]')
+  await expect(toggle).toHaveText("Show less")
+  expect(new Set((await glyphs()).map(([, glyph]) => glyph)).size).toBeLessThan(17)
+  await toggle.click()
+  await expect(panel.locator('[data-subagents-group="done"] .web-subagents-row')).toHaveCount(10)
+  await expect(toggle).toHaveText("Show 7 more")
+  expect(await glyphs()).toEqual(firstTen)
+  await toggle.click()
+  await expect(panel.locator('[data-subagents-group="done"] .web-subagents-row')).toHaveCount(17)
+  expect((await glyphs()).slice(0, 10)).toEqual(firstTen)
   const bounds = await panel.boundingBox()
   const main = await page.locator('[data-component="session-timeline"]').boundingBox()
   expect(main!.x + main!.width).toBeLessThanOrEqual(bounds!.x + 1)
@@ -1509,6 +1687,26 @@ test("named Team agents and background processes appear in the session card and 
   ])
 })
 
+test("session popup only shows running shells while the task page retains terminal history", async ({ page }) => {
+  const data = await setup(page, { empty: true })
+  data.state.shells = (["running", "completed", "failed", "killed"] as const).map((status) => ({
+    id: `shell_${status}`, sessionID, command: `fixture-${status}`, description: `Fixture ${status}`,
+    kind: "bash", status, startTime: 1700000000000,
+  }))
+  await page.locator('[data-action="subagents-menu"]').click()
+  const card = page.locator('[data-component="web-session-card"]')
+  await expect(card.locator("[data-shell-id]")).toHaveCount(1)
+  await expect(card.locator('[data-shell-id="shell_running"]')).toBeVisible()
+  await page.locator('[data-action="subagents-menu"]').click()
+  await page.getByRole("button", { name: "Background tasks", exact: true }).click()
+  await page.getByRole("button", { name: "This conversation", exact: true }).click()
+  const rows = page.locator(".activity-task-row")
+  for (const status of ["running", "completed", "failed", "killed"]) {
+    await expect(rows.filter({ hasText: `Fixture ${status}` })).toBeVisible()
+  }
+  expect(writes(data.state.requests)).toEqual([])
+})
+
 test("Team provider failure remains distinct from an explicit stop and exposes its real reason", async ({ page }) => {
   const data = await setup(page, { empty: true })
   data.state.teams = [
@@ -1588,21 +1786,34 @@ for (const width of [390, 1280, 1920]) {
   })
 }
 
-test("details uses empty message space and yields to text on scroll or resize; manual opening can overlap", async ({ page }, testInfo) => {
+test("details uses empty message space and yields to text on scroll or resize; manual opening can overlap", async ({
+  page,
+}, testInfo) => {
   await page.setViewportSize({ width: 1200, height: 900 })
   await setup(page, { collision: "mixed", sources: true })
   const transcript = page.locator('[data-component="session-timeline"]')
   const toggle = page.locator('[data-action="subagents-menu"]')
   const popup = page.locator(".web-session-card-popup")
   const place = async (prefix: string) => {
-    const line = transcript.locator("p").filter({ hasText: new RegExp("^" + prefix) }).first()
-    const target = await line.evaluate(p => {
+    const line = transcript
+      .locator("p")
+      .filter({ hasText: new RegExp("^" + prefix) })
+      .first()
+    const target = await line.evaluate((p) => {
       const pane = p.closest(".scroll-view__viewport")!.getBoundingClientRect()
       return { x: pane.left + 25, y: pane.top + 80, delta: p.getBoundingClientRect().top - pane.top - 50 }
     })
     await page.mouse.move(target.x, target.y)
     await page.mouse.wheel(0, target.delta)
-    await expect.poll(() => line.evaluate(p => Math.abs(p.getBoundingClientRect().top - p.closest(".scroll-view__viewport")!.getBoundingClientRect().top - 50))).toBeLessThan(3)
+    await expect
+      .poll(() =>
+        line.evaluate((p) =>
+          Math.abs(
+            p.getBoundingClientRect().top - p.closest(".scroll-view__viewport")!.getBoundingClientRect().top - 50,
+          ),
+        ),
+      )
+      .toBeLessThan(3)
   }
   await place("短句 4$")
   await toggle.click()
@@ -1619,7 +1830,7 @@ test("details uses empty message space and yields to text on scroll or resize; m
   await page.setViewportSize({ width: 2320, height: 900 })
   await place("核对正文 4：")
   await expect(popup).toBeVisible()
-  await page.screenshot({path: testInfo.outputPath("details-in-reading-margin.png")})
+  await page.screenshot({ path: testInfo.outputPath("details-in-reading-margin.png") })
   await page.setViewportSize({ width: 1160, height: 900 })
   await expect(popup).toHaveCount(0)
 })
@@ -1686,7 +1897,7 @@ test("compact session card disclosures stay independent across live data refresh
 
 test("session card archive sources omit order after the first page cursor", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1000 })
-  await setup(page, { sources: true })
+  await setup(page, { sources: true, collision: "short" })
   const requests: { cursor: string | null; order: string | null }[] = []
   await page.route(
     (url) => url.pathname === `/api/session/${sessionID}/message` && url.searchParams.get("limit") === "100",
@@ -1717,7 +1928,11 @@ test("session card archive sources omit order after the first page cursor", asyn
     await page.locator('[data-action="subagents-menu"]').click()
   const card = page.locator('[data-component="web-session-card"]')
   await card.locator('[data-action="session-card-sources"]').click()
-  await expect(page.locator('[data-component="web-session-sources"]').getByRole("link", { name: "archived-source.txt", exact: true })).toBeVisible()
+  await expect(
+    page
+      .locator('[data-component="web-session-sources"]')
+      .getByRole("link", { name: "archived-source.txt", exact: true }),
+  ).toBeVisible()
   await expect(card.getByRole("alert")).toHaveCount(0)
   expect(requests).toEqual([
     { cursor: null, order: "desc" },
@@ -1726,12 +1941,16 @@ test("session card archive sources omit order after the first page cursor", asyn
   // Explicitly open Changes, then switch between the two existing tabs.
   // Reopen against the settled column: opening Sources can auto-close a card covering text.
   const details = page.locator('[data-action="subagents-menu"]')
-  if (await details.getAttribute("aria-expanded") === "true") await details.click()
+  if ((await details.getAttribute("aria-expanded")) === "true") await details.click()
   await details.click()
   await card.locator('[data-action="session-card-review"]').click()
   await expect(page.getByRole("tab", { name: /Changes/ })).toHaveAttribute("aria-selected", "true")
   await page.getByRole("tab", { name: /Sources/ }).click()
-  await expect(page.locator('[data-component="web-session-sources"]').getByRole("link", { name: "archived-source.txt", exact: true })).toBeVisible()
+  await expect(
+    page
+      .locator('[data-component="web-session-sources"]')
+      .getByRole("link", { name: "archived-source.txt", exact: true }),
+  ).toBeVisible()
   await page.getByRole("tab", { name: /Sources/ }).press("ArrowLeft")
   await expect(page.getByRole("tab", { name: /Changes/ })).toHaveAttribute("aria-selected", "true")
   await page.getByRole("tab", { name: /Changes/ }).press("ArrowRight")
@@ -1740,7 +1959,9 @@ test("session card archive sources omit order after the first page cursor", asyn
 })
 
 for (const noGit of [false, true]) {
-  test(`project card keeps changes anchored and restores open tabs (${noGit ? "folder" : "git"})`, async ({ page }, testInfo) => {
+  test(`project card keeps changes anchored and restores open tabs (${noGit ? "folder" : "git"})`, async ({
+    page,
+  }, testInfo) => {
     await page.setViewportSize({ width: 1560, height: 900 })
     await setup(page, { sources: true, changes: !noGit, noGit, deliverable: true, collision: "short" })
     const details = page.locator('[data-action="subagents-menu"]')
@@ -1766,19 +1987,22 @@ for (const noGit of [false, true]) {
     await expect(file).toBeVisible()
     await file.click()
     await expect(page.locator(".web-review-files")).toContainText("Native patch contract verified")
-    await expect(page.getByRole("button", { name: "Change scope", exact: true })).toHaveText(noGit ? "This session" : "Uncommitted")
+    await expect(page.getByRole("button", { name: "Change scope", exact: true })).toHaveText(
+      noGit ? "This session" : "Uncommitted",
+    )
     const column = page.locator('[data-component="session-conversation"]')
     // A right-aligned prompt occupies the same pixels as the popup when the pane first opens.
     // Drag beside short assistant lines to check anchoring specifically in free space.
-    await column.getByText("短句 5", {exact: true}).hover()
+    await column.getByText("短句 5", { exact: true }).hover()
     await page.mouse.wheel(0, -80)
-    await column.getByText("短句 5", {exact: true}).evaluate(p => {
+    await column.getByText("短句 5", { exact: true }).evaluate((p) => {
       const pane = p.closest(".scroll-view__viewport")!
       pane.scrollTop += p.getBoundingClientRect().top - pane.getBoundingClientRect().top - 48
     })
     if ((await details.getAttribute("aria-expanded")) !== "true") await details.click()
     const gap = async () => {
-      const c = (await column.boundingBox())!, p = (await popup.boundingBox())!
+      const c = (await column.boundingBox())!,
+        p = (await popup.boundingBox())!
       return Math.round(c.x + c.width - p.x - p.width)
     }
     await expect.poll(gap).toBe(8)
@@ -1801,10 +2025,13 @@ for (const noGit of [false, true]) {
     await tabs.hover()
     await expect(page.getByRole("region", { name: "Open tabs", exact: true })).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath("open-tabs-menu.png") })
-    await page.getByRole("region", { name: "Open tabs", exact: true }).getByRole("button", { name: "Changes", exact: true }).click()
+    await page
+      .getByRole("region", { name: "Open tabs", exact: true })
+      .getByRole("button", { name: "Changes", exact: true })
+      .click()
     await expect(file).toBeVisible()
     await details.click()
-    if (await output.getAttribute("aria-expanded") === "false") await output.click()
+    if ((await output.getAttribute("aria-expanded")) === "false") await output.click()
     await pdf.click()
     await expect(page.getByRole("tab", { name: /exam.pdf/ })).toBeVisible()
     await expect(page.locator('[data-component="web-pdf-preview"]')).toContainText("1 / 2")
@@ -1841,29 +2068,45 @@ test("non-Git review shows a native 57-line file creation for the last turn", as
   await expect(page.locator(".web-review-files")).toContainText("int main() { return 0; }")
 })
 
-test("non-Git review finds an edit older than the loaded conversation without replaying history into the chat", async ({ page }) => {
+test("non-Git review finds an edit older than the loaded conversation without replaying history into the chat", async ({
+  page,
+}) => {
   await setup(page, { noGit: true, empty: true })
   const archiveRequests: string[] = []
   const pageRequests: string[] = []
-  await page.route(url => url.pathname === `/api/session/${sessionID}/message`, async route => {
-    const url = new URL(route.request().url())
-    const cursor = url.searchParams.get("cursor")
-    const archive = url.searchParams.get("limit") === "100"
-    pageRequests.push(url.search)
-    if (archive) archiveRequests.push(cursor ?? "latest")
-    // The timeline can prefill another 200 messages; keep the edit beyond that page.
-    const items = history(sessionID, 230)
-    const first = items[1]
-    if (first?.type === "assistant") first.content = [{ type: "tool", id: "older-edit", name: "apply_patch", provider: { executed: false },
-      time: { created: 1, completed: 2 }, state: { status: "completed", input: {}, outputPaths: [], structured: nativePatch, content: [] } }]
-    const end = cursor ? Number(cursor) : items.length
-    const start = Math.max(end - Number(url.searchParams.get("limit") ?? "20"), 0)
-    await route.fulfill({ json: { data: items.slice(start, end).reverse(), cursor: start ? { next: String(start) } : {} } })
-  })
+  await page.route(
+    (url) => url.pathname === `/api/session/${sessionID}/message`,
+    async (route) => {
+      const url = new URL(route.request().url())
+      const cursor = url.searchParams.get("cursor")
+      const archive = url.searchParams.get("limit") === "100"
+      pageRequests.push(url.search)
+      if (archive) archiveRequests.push(cursor ?? "latest")
+      // The timeline can prefill another 200 messages; keep the edit beyond that page.
+      const items = history(sessionID, 230)
+      const first = items[1]
+      if (first?.type === "assistant")
+        first.content = [
+          {
+            type: "tool",
+            id: "older-edit",
+            name: "apply_patch",
+            provider: { executed: false },
+            time: { created: 1, completed: 2 },
+            state: { status: "completed", input: {}, outputPaths: [], structured: nativePatch, content: [] },
+          },
+        ]
+      const end = cursor ? Number(cursor) : items.length
+      const start = Math.max(end - Number(url.searchParams.get("limit") ?? "20"), 0)
+      await route.fulfill({
+        json: { data: items.slice(start, end).reverse(), cursor: start ? { next: String(start) } : {} },
+      })
+    },
+  )
   await page.reload()
   await page.locator('[data-action="subagents-menu"]').click()
   const chat = page.locator('[data-component="session-conversation"]')
-  const oldestPrompt = chat.getByText(`Child prompt 0 for ${sessionID}`, {exact: true})
+  const oldestPrompt = chat.getByText(`Child prompt 0 for ${sessionID}`, { exact: true })
   await expect(oldestPrompt).toHaveCount(0)
   expect(archiveRequests).toEqual([])
   await page.locator('[data-action="session-card-review"]').click()
@@ -1903,7 +2146,10 @@ test("compact session card reveals and removes process sections as their content
   expect(writes(data.state.requests)).toEqual([])
 })
 
-test("session card sources open in a dedicated tab, preview, attach and copy the actual directory", async ({ page, context }, testInfo) => {
+test("session card sources open in a dedicated tab, preview, attach and copy the actual directory", async ({
+  page,
+  context,
+}, testInfo) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"])
   await setup(page, { sources: true, deliverable: true, changes: true })
   await page.locator('[data-action="subagents-menu"]').click()
@@ -1914,12 +2160,12 @@ test("session card sources open in a dedicated tab, preview, attach and copy the
   await expect(card.getByRole("button", { name: "source-4.svg", exact: true })).toHaveCount(0)
   await card.getByRole("button", { name: "View all", exact: true }).click()
   const list = page.locator('[data-component="web-session-sources"]')
-  await expect(page.getByRole("tab", {name: /Sources/})).toHaveAttribute("aria-selected", "true")
-  await expect(list.getByText("Attached to conversation", {exact:true})).toHaveCount(4)
+  await expect(page.getByRole("tab", { name: /Sources/ })).toHaveAttribute("aria-selected", "true")
+  await expect(list.getByText("Attached to conversation", { exact: true })).toHaveCount(4)
   await expect(list.locator(".web-source-tool")).toContainText(/web search/i)
-  await expect(list.getByText("C:\\Stodex\\Samples\\source-4.svg", {exact: true})).toBeVisible()
+  await expect(list.getByText("C:\\Stodex\\Samples\\source-4.svg", { exact: true })).toBeVisible()
   await expect(list.locator(".web-source-path")).toHaveCount(1)
-  await list.screenshot({path:testInfo.outputPath("session-sources.png")})
+  await list.screenshot({ path: testInfo.outputPath("session-sources.png") })
   await list.getByRole("button", { name: "source-4.svg", exact: true }).click()
   await expect(page.getByRole("dialog").getByRole("img", { name: "source-4.svg" })).toBeVisible()
   await page.keyboard.press("Escape")
@@ -1943,24 +2189,29 @@ test("session card sources open in a dedicated tab, preview, attach and copy the
 })
 
 test("mobile View all opens the conversation sources inside the workbench", async ({ page }) => {
-  await page.setViewportSize({width: 390, height: 844})
-  await setup(page, {sources: true})
+  await page.setViewportSize({ width: 390, height: 844 })
+  await setup(page, { sources: true })
   await page.locator('[data-action="subagents-menu"]').click()
   await page.locator('[data-action="session-card-sources"]').click()
   const sources = page.locator('[data-component="web-session-sources"]')
   await expect(page.locator(".web-session-card-popup")).toHaveCount(0)
-  await sources.getByRole("button", {name:"source-4.svg",exact:true}).click()
-  await expect(page.getByRole("dialog").getByRole("img", {name:"source-4.svg"})).toBeVisible()
+  await sources.getByRole("button", { name: "source-4.svg", exact: true }).click()
+  await expect(page.getByRole("dialog").getByRole("img", { name: "source-4.svg" })).toBeVisible()
   expect(page.context().pages()).toHaveLength(1)
 })
 
-test("Chinese sources show local image thumbnails and preserve the original Windows paths", async ({ page }, testInfo) => {
-  await page.setViewportSize({width: 1710, height: 965})
-  await page.addInitScript(() => localStorage.setItem("stodex.global.dat:language", JSON.stringify({locale: "zh"})))
+test("Chinese sources show local image thumbnails and preserve the original Windows paths", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1710, height: 965 })
+  await page.addInitScript(() => localStorage.setItem("stodex.global.dat:language", JSON.stringify({ locale: "zh" })))
   const fixtureState = await setup(page)
-  fixtureState.state.members = ["a", "b", "c", "d"].map(suffix => member("ses_source_" + suffix, {
-    state: "settled", outcome: {status:"completed", reason:"result", resultMessageID: "msg_result_" + suffix},
-  }))
+  fixtureState.state.members = ["a", "b", "c", "d"].map((suffix) =>
+    member("ses_source_" + suffix, {
+      state: "settled",
+      outcome: { status: "completed", reason: "result", resultMessageID: "msg_result_" + suffix },
+    }),
+  )
   const names = [
     "codex-clipboard-ddaac4ad-ba7d-45a2-8105-5ff203d015ae.png",
     "codex-clipboard-9e7bb4bc-b621-4165-816c-25c85e3c181d.png",
@@ -1977,11 +2228,19 @@ test("Chinese sources show local image thumbnails and preserve the original Wind
   const files = names.map((name, index) => ({ uri: "file:///" + encodeURI(paths[index]), name, mime: "image/png" }))
   const rows = history(sessionID)
   if (rows[0]?.type === "user") rows[0].files = files
-  await page.route(url => url.pathname === `/api/session/${sessionID}/message`, route => route.fulfill({ json: {data: [...rows].reverse(), cursor:{}} }))
-  const png = "iVBORw0KGgoAAAANSUhEUgAAAEgAAABICAIAAADajyQQAAAA1ElEQVR42u3awQnCMBSH8VZ6cQIdQTqBCJ4cRRyjJ8cQR/EkiBOII+gEHuNd8BLTGtLfu/US8vH4f30kqUMIVYk1qQotYMCA9VvNx/e2O2S1v+N+p2PAgOVYtZEKGDBgKSaP0/ma2xY366WO0T0w8ujNFuQhY8BMHil0Qh4ylmnGbo/X74u286mODdWxhPW8XwYAmC1WftDAgJUlj2+x1jFghmAdAwZsZEcDEWcErChjwMYtj+gLCvKQMWAmjyidkIeMAfOWylsq8gAGDBgwYMCA/afeJOA8+FovMJEAAAAASUVORK5CYII="
-  await page.route(url => url.pathname === "/file/content" && names.some(name => url.searchParams.get("path")?.endsWith(name)), route => route.fulfill({
-    json: { encoding: "base64", type:"binary", mimeType: "image/png", content: png },
-  }))
+  await page.route(
+    (url) => url.pathname === `/api/session/${sessionID}/message`,
+    (route) => route.fulfill({ json: { data: [...rows].reverse(), cursor: {} } }),
+  )
+  const png =
+    "iVBORw0KGgoAAAANSUhEUgAAAEgAAABICAIAAADajyQQAAAA1ElEQVR42u3awQnCMBSH8VZ6cQIdQTqBCJ4cRRyjJ8cQR/EkiBOII+gEHuNd8BLTGtLfu/US8vH4f30kqUMIVYk1qQotYMCA9VvNx/e2O2S1v+N+p2PAgOVYtZEKGDBgKSaP0/ma2xY366WO0T0w8ujNFuQhY8BMHil0Qh4ylmnGbo/X74u286mODdWxhPW8XwYAmC1WftDAgJUlj2+x1jFghmAdAwZsZEcDEWcErChjwMYtj+gLCvKQMWAmjyidkIeMAfOWylsq8gAGDBgwYMCA/afeJOA8+FovMJEAAAAASUVORK5CYII="
+  await page.route(
+    (url) => url.pathname === "/file/content" && names.some((name) => url.searchParams.get("path")?.endsWith(name)),
+    (route) =>
+      route.fulfill({
+        json: { encoding: "base64", type: "binary", mimeType: "image/png", content: png },
+      }),
+  )
   await page.reload()
   await page.locator('[data-action="subagents-menu"]').click()
   const card = page.locator(".web-session-card-popup")
@@ -1996,21 +2255,21 @@ test("Chinese sources show local image thumbnails and preserve the original Wind
   const label = (await row.locator(".web-source-name").boundingBox())!
   expect(icon.width).toBe(18)
   expect(label.x - icon.x - icon.width).toBe(7)
-  expect(await row.locator(".web-source-name").evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true)
-  await section.getByRole("button", {name:names[0],exact:true}).hover()
-  await card.screenshot({path:testInfo.outputPath("sources-card-zh.png")})
-  await section.getByRole("button", {name:"查看全部",exact:true}).click()
-  const panel = page.getByRole("tabpanel").filter({has:page.locator('[data-component="web-session-sources"]')})
-  await expect(panel.getByText("已附加到对话", {exact:true})).toHaveCount(names.length)
-  await expect(panel.locator(".web-source-path")).toHaveText(paths.map(path => path.replaceAll("/", "\\")))
+  expect(await row.locator(".web-source-name").evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true)
+  await section.getByRole("button", { name: names[0], exact: true }).hover()
+  await card.screenshot({ path: testInfo.outputPath("sources-card-zh.png") })
+  await section.getByRole("button", { name: "查看全部", exact: true }).click()
+  const panel = page.getByRole("tabpanel").filter({ has: page.locator('[data-component="web-session-sources"]') })
+  await expect(panel.getByText("已附加到对话", { exact: true })).toHaveCount(names.length)
+  await expect(panel.locator(".web-source-path")).toHaveText(paths.map((path) => path.replaceAll("/", "\\")))
   const list = panel.locator(".web-source-list")
   await expect(list).toHaveCSS("background-color", "rgb(255, 255, 255)")
-  const last = list.getByRole("button", {name:names.at(-1), exact:true})
+  const last = list.getByRole("button", { name: names.at(-1), exact: true })
   await expect(list.locator(".web-source-list-row").first().locator("img")).toBeVisible()
   const header = page.locator(".web-workbench-header")
   await expect(header.getByRole("tab")).toHaveCount(1)
-  await expect(header.getByRole("tab", {name:"来源"})).toHaveAttribute("aria-selected", "true")
-  const handle = page.getByRole("separator", {name:"审查和文件",exact:true})
+  await expect(header.getByRole("tab", { name: "来源" })).toHaveAttribute("aria-selected", "true")
+  const handle = page.getByRole("separator", { name: "审查和文件", exact: true })
   await dragColumn(page, handle, Math.round((await panel.boundingBox())!.width - 754))
   const tab = (await header.locator('[data-slot="tabs-trigger-wrapper"][data-value="sources"]').boundingBox())!
   const plus = (await header.locator('[data-action="workbench-add"]').boundingBox())!
@@ -2020,11 +2279,20 @@ test("Chinese sources show local image thumbnails and preserve the original Wind
   const area = (await panel.boundingBox())!
   const top = (await header.boundingBox())!.y
   await page.mouse.move(0, 0)
-  await page.screenshot({path:testInfo.outputPath("sources-workbench-zh.png"), clip:{x:area.x, y:top, width:area.width, height:area.height + area.y - top}})
+  await page.screenshot({
+    path: testInfo.outputPath("sources-workbench-zh.png"),
+    clip: { x: area.x, y: top, width: area.width, height: area.height + area.y - top },
+  })
   await last.scrollIntoViewIfNeeded()
-  await expect.poll(() => last.locator("img").evaluateAll(images => images.some(img => img instanceof HTMLImageElement && img.naturalWidth > 0))).toBe(true)
-  await expect(header.getByRole("tab", {name:"来源"})).toBeInViewport()
-  await header.getByRole("button", {name:"收起工作台"}).click()
+  await expect
+    .poll(() =>
+      last
+        .locator("img")
+        .evaluateAll((images) => images.some((img) => img instanceof HTMLImageElement && img.naturalWidth > 0)),
+    )
+    .toBe(true)
+  await expect(header.getByRole("tab", { name: "来源" })).toBeInViewport()
+  await header.getByRole("button", { name: "收起工作台" }).click()
   const openTabs = page.locator('[data-action="open-workbench-tabs"]')
   await expect(openTabs).toHaveText("1")
   await openTabs.click()
@@ -2032,7 +2300,9 @@ test("Chinese sources show local image thumbnails and preserve the original Wind
   await expect(header.getByRole("tab")).toHaveCount(1)
 })
 
-test("workbench count previews on hover, opens directly and never stacks header overlays", async ({ page }, testInfo) => {
+test("workbench count previews on hover, opens directly and never stacks header overlays", async ({
+  page,
+}, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 960 })
   await setup(page, { sources: true, changes: true })
   const details = page.locator('[data-action="subagents-menu"]')
@@ -2173,7 +2443,9 @@ test("details menu is usable before shell discovery and only scans old attachmen
   await trigger.click()
   const card = page.locator('[data-component="web-session-card"]')
   await card.locator('[data-action="session-card-sources"]').click()
-  await expect(page.locator('[data-component="web-session-sources"]').getByRole("link", { name: "older.txt", exact: true })).toBeVisible()
+  await expect(
+    page.locator('[data-component="web-session-sources"]').getByRole("link", { name: "older.txt", exact: true }),
+  ).toBeVisible()
 })
 
 test("child transcript groups sent images and native image reads across provider messages", async ({ page }) => {
@@ -2276,8 +2548,9 @@ for (const width of [1600, 390]) {
         content,
       })),
     ].toReversed()
-    await page.route((url) => url.pathname === `/api/session/${childA}/message`, (route) =>
-      route.fulfill({ json: { data, cursor: {} } }),
+    await page.route(
+      (url) => url.pathname === `/api/session/${childA}/message`,
+      (route) => route.fulfill({ json: { data, cursor: {} } }),
     )
     const panel = await open(page)
     await panel.locator(`[data-subagent-session-id="${childA}"]`).click()
@@ -2371,7 +2644,9 @@ test("opening a completed multi-step child reads its actual turn in bounded requ
   expect(pages).toHaveLength(coldPages)
   await detail.locator('[data-action="subagent-back"]').click()
   await page.clock.setFixedTime(new Date(Date.now() + 16_000))
-  const revalidated = page.waitForResponse((res) => res.request().method() === "GET" && new URL(res.url()).pathname === `/api/session/${childA}/message`)
+  const revalidated = page.waitForResponse(
+    (res) => res.request().method() === "GET" && new URL(res.url()).pathname === `/api/session/${childA}/message`,
+  )
   try {
     await read()
     await expect.poll(() => pages.length).toBe(2)
@@ -2475,23 +2750,3 @@ for (const width of [1920, 390]) {
     expect(writes(data.state.requests)).toEqual([])
   })
 }
-
-test("session popup only shows running shells while the task page retains terminal history", async ({ page }) => {
-  const data = await setup(page, { empty: true })
-  data.state.shells = (["running", "completed", "failed", "killed"] as const).map((status) => ({
-    id: `shell_${status}`, sessionID, command: `fixture-${status}`, description: `Fixture ${status}`,
-    kind: "bash", status, startTime: 1700000000000,
-  }))
-  await page.locator('[data-action="subagents-menu"]').click()
-  const card = page.locator('[data-component="web-session-card"]')
-  await expect(card.locator("[data-shell-id]")).toHaveCount(1)
-  await expect(card.locator('[data-shell-id="shell_running"]')).toBeVisible()
-  await page.locator('[data-action="subagents-menu"]').click()
-  await page.getByRole("button", { name: "Background tasks", exact: true }).click()
-  await page.getByRole("button", { name: "This conversation", exact: true }).click()
-  const rows = page.locator(".activity-task-row")
-  for (const status of ["running", "completed", "failed", "killed"]) {
-    await expect(rows.filter({ hasText: `Fixture ${status}` })).toBeVisible()
-  }
-  expect(writes(data.state.requests)).toEqual([])
-})

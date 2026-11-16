@@ -527,21 +527,7 @@ function AssistantMessageBlock(t0: Pick<Props, 'addMargin' | 'tools' | 'commands
         return t1;
       }
     case "redacted_thinking":
-      {
-        if (!isTranscriptMode && !verbose) {
-          return null;
-        }
-        let t1;
-        if ($[29] !== addMargin) {
-          const { AssistantRedactedThinkingMessage } = require('./messages/AssistantRedactedThinkingMessage.js') as typeof import('./messages/AssistantRedactedThinkingMessage.js');
-          t1 = <AssistantRedactedThinkingMessage addMargin={addMargin} />;
-          $[29] = addMargin;
-          $[30] = t1;
-        } else {
-          t1 = $[30];
-        }
-        return t1;
-      }
+      return null;
     case "thinking":
       {
         const isLastThinking = !lastThinkingBlockId || thinkingBlockId === lastThinkingBlockId;

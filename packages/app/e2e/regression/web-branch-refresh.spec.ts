@@ -7,7 +7,7 @@ import { mockStodexServer } from "../utils/mock-server"
 import { installSseTransport } from "../utils/sse-transport"
 
 for (const action of ["Send", "Enter"] as const) {
-  test(`/branch ${action} refreshes copied history after an overlapping Home prefetch without stealing navigation`, async ({
+  test(`/branch ${action} refreshes copied history after an overlapping sidebar navigation without stealing navigation`, async ({
     page,
   }) => {
     const source = session()
@@ -117,8 +117,15 @@ for (const action of ["Send", "Enter"] as const) {
       if (action === "Send") await page.locator('[data-action="prompt-submit"]').click()
       if (action === "Enter") await editor.press("Enter")
       await gates.allocated.promise
+      const childLink = page
+        .locator(
+          `[data-component="web-session-history"] a[data-action="history-session-select"][href="${href(child.id)}"]`,
+        )
+        .first()
+      await childLink.click()
+      await expect.poll(() => state.partialRequested).toBe(true)
       await page.locator(".web-brand").click()
-      await expect(page).toHaveURL(/\/$/)
+      await expect(page).toHaveURL(/\/new-session(?:\?|$)/)
       await expect.poll(() => state.partialRequested).toBe(true)
       const renamed = page.waitForResponse(
         (response) =>
@@ -126,11 +133,10 @@ for (const action of ["Send", "Enter"] as const) {
       )
       gates.copy.resolve()
       expect((await renamed).ok()).toBe(true)
-      await expect(page).toHaveURL(/\/$/)
+      await expect(page).toHaveURL(/\/new-session(?:\?|$)/)
       gates.partial.resolve()
-      await expect.poll(() => state.copiedReads).toBeGreaterThan(0)
-      await expect(page).toHaveURL(/\/$/)
-      await page.locator('[data-component="home-session-row"]').filter({ hasText: child.title }).click()
+      await expect(page).toHaveURL(/\/new-session(?:\?|$)/)
+      await childLink.click()
       await expect(page).toHaveURL(href(child.id))
       await expect(page.locator('[data-component="session-timeline"]')).toContainText(marker)
       expect(state.copiedReads).toBeGreaterThan(0)

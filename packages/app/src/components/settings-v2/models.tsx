@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { useFilteredList } from "@stodex-ai/ui/hooks"
 import { ProviderIcon } from "@stodex-ai/ui/provider-icon"
 import { Switch } from "@stodex-ai/ui/v2/switch-v2"
@@ -65,6 +66,7 @@ export const SettingsModelsV2: Component = () => {
               variant="ghost-muted"
               size="small"
               class="settings-v2-tab-search-clear"
+              aria-label={language.t("common.clear")}
               icon={<IconV2 name="close" size="large" class="text-v2-icon-icon-muted" />}
               onClick={() => list.clear()}
             />
@@ -77,8 +79,7 @@ export const SettingsModelsV2: Component = () => {
           when={!list.grouped.loading}
           fallback={
             <div class="settings-v2-models-status">
-              {language.t("common.loading")}
-              {language.t("common.loading.ellipsis")}
+              <WebLoading fill />
             </div>
           }
         >

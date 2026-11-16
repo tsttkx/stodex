@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { Popover as Kobalte } from "@kobalte/core/popover"
 import {
   Component,
@@ -74,6 +75,7 @@ const ModelList: Component<{
 
   return (
     <List
+      loadingMessage={<WebLoading />}
       class={`flex-1 px-3 min-h-0 [&_[data-slot=list-scroll]]:flex-1 [&_[data-slot=list-scroll]]:min-h-0 ${props.class ?? ""}`}
       search={{ placeholder: language.t("dialog.model.search.placeholder"), autofocus: true, action: props.action }}
       emptyMessage={language.t("dialog.model.empty")}
@@ -333,9 +335,14 @@ export function ModelSelectorPopoverV2(props: {
     setStore({ open: false, search: "", active: "", keyboard: false })
     props.onOpenChange?.(false)
   }
-  createEffect(on(() => props.open, (open) => {
-    if (open !== undefined) setOpen(open)
-  }))
+  createEffect(
+    on(
+      () => props.open,
+      (open) => {
+        if (open !== undefined) setOpen(open)
+      },
+    ),
+  )
   const selectModel = (item: ModelItem) => {
     // Commit the selection before closing. Hidden pages may suspend animation
     // frames indefinitely; only focus restoration may depend on that animation.
@@ -425,7 +432,11 @@ export function ModelSelectorPopoverV2(props: {
               <input
                 ref={(el) => (searchRef = el)}
                 value={store.search}
-                placeholder={platform.platform === "web" ? language.t("dialog.model.select.title") : language.t("dialog.model.search.placeholder")}
+                placeholder={
+                  platform.platform === "web"
+                    ? language.t("dialog.model.select.title")
+                    : language.t("dialog.model.search.placeholder")
+                }
                 class="h-7 min-w-0 flex-1 border-0 bg-transparent text-[13px] font-[440] leading-5 tracking-[-0.04px] text-v2-text-text-base outline-none placeholder:text-v2-text-text-faint"
                 spellcheck={false}
                 autocorrect="off"
@@ -513,10 +524,13 @@ export function ModelSelectorPopoverV2(props: {
                               <MenuV2.RadioItem
                                 value={modelKey(item)}
                                 data-option-key={modelKey(item)}
-                                data-keyboard-active={store.keyboard && store.active === modelKey(item) || undefined}
+                                data-keyboard-active={(store.keyboard && store.active === modelKey(item)) || undefined}
                                 data-selected-model={current() === modelKey(item) ? true : undefined}
                                 class="scroll-my-6 w-full"
-                                classList={{ "!bg-v2-overlay-simple-overlay-hover": store.active === modelKey(item) && (platform.platform !== "web" || store.keyboard) }}
+                                classList={{
+                                  "!bg-v2-overlay-simple-overlay-hover":
+                                    store.active === modelKey(item) && (platform.platform !== "web" || store.keyboard),
+                                }}
                                 onMouseEnter={() => {
                                   setStore({ keyboard: false, active: modelKey(item) })
                                   if (platform.platform !== "web") setTimeout(() => searchRef?.focus())

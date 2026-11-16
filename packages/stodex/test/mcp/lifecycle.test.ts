@@ -1433,6 +1433,8 @@ it.instance("keeps an open elicitation in the foreground and cancels it with the
         const outputFile = notification.metadata?.outputFile
         expect(outputFile).toEqual(expect.any(String))
         expect(completed.info?.metadata?.outputFile).toBe(outputFile)
+        expect(JSON.stringify(result.content)).toContain("Read the result from")
+        expect(JSON.stringify(result.content)).not.toContain("TaskOutput")
         expect(yield* Effect.promise(() => Bun.file(String(outputFile)).json())).toMatchObject({ content: [{ type: "text", text: "called:{}" }] })
       }).pipe(Effect.provide(layer))
     }),

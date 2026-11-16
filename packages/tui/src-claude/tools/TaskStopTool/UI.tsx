@@ -38,6 +38,7 @@ export function renderToolResultMessage(
   if (output.stopped === false) return <MessageResponse><Text>Task is not running or is unavailable.</Text></MessageResponse>
 
   const rawCommand = output.command ?? ''
+  if (!rawCommand.trim()) return <MessageResponse><Text>Task stopped.</Text></MessageResponse>
   const command = verbose ? rawCommand : truncateCommand(rawCommand)
   const suffix = command !== rawCommand ? '… · stopped' : ' · stopped'
 

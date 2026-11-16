@@ -29,6 +29,20 @@ const withTmp = <A, E, R>(f: (directory: string) => Effect.Effect<A, E, R>) =>
   ).pipe(Effect.flatMap((tmp) => f(tmp.path)))
 
 describe("FileSystem", () => {
+  it.live("constructs without a workspace but rejects actual filesystem access", () =>
+    withTmp((directory) =>
+      Effect.gen(function* () {
+        const service = yield* FileSystem.Service
+        expect(Exit.isFailure(yield* service.list().pipe(Effect.exit))).toBe(true)
+        expect(Exit.isFailure(yield* service.read({ path: RelativePath.make("missing.txt") }).pipe(Effect.exit))).toBe(true)
+        expect(yield* Effect.promise(() => fs.stat(path.join(directory, "deleted")).then(() => true, () => false))).toBe(false)
+        yield* Effect.promise(() => fs.mkdir(path.join(directory, "deleted")))
+        yield* Effect.promise(() => fs.writeFile(path.join(directory, "deleted", "restored.txt"), "restored"))
+        expect(new TextDecoder().decode((yield* service.read({ path: RelativePath.make("restored.txt") })).content)).toBe("restored")
+      }).pipe(provide(path.join(directory, "deleted"))),
+    ),
+  )
+
   it.live("reads text and binary files", () =>
     withTmp((directory) =>
       Effect.gen(function* () {

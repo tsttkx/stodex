@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { For, Match, Show, Switch, createEffect, createMemo, onCleanup, type JSX } from "solid-js"
 import { Portal } from "solid-js/web"
 import { createStore } from "solid-js/store"
@@ -313,11 +314,15 @@ export function SessionSidePanel(props: {
             if (tab?.dataset.value && el.contains(tab)) activateTab(tab.dataset.value, true)
           }
           el.addEventListener("click", (event) => select(event.target), options)
-          el.addEventListener("keydown", (event) => {
-            if (!["ArrowLeft", "ArrowRight", "Home", "End", "Enter", " "].includes(event.key)) return
-            // Let the tab library move focus, including in RTL, before selecting the destination.
-            requestAnimationFrame(() => select(document.activeElement))
-          }, options)
+          el.addEventListener(
+            "keydown",
+            (event) => {
+              if (!["ArrowLeft", "ArrowRight", "Home", "End", "Enter", " "].includes(event.key)) return
+              // Let the tab library move focus, including in RTL, before selecting the destination.
+              requestAnimationFrame(() => select(document.activeElement))
+            },
+            options,
+          )
           onCleanup(() => interaction.abort())
           const stop = createFileTabListSync({ el, contextOpen })
           onCleanup(stop)
@@ -404,17 +409,20 @@ export function SessionSidePanel(props: {
                       aria-controls={tab === "subagents" || tab === "workflows" ? `session-${tab}-tabpanel` : undefined}
                       onMiddleClick={() => closePanelTab(tab)}
                       closeButton={
-                        <Show when={tab === "sources"} fallback={
-                          <IconButton
-                            icon="close-small"
-                            variant="ghost"
-                            class="h-5 w-5"
-                            data-action={tab === "subagents" ? "subagents-close" : "workbench-tab-close"}
-                            aria-label={language.t("common.closeTab")}
-                            onMouseDown={(event) => event.preventDefault()}
-                            onClick={() => closePanelTab(tab)}
-                          />
-                        }>
+                        <Show
+                          when={tab === "sources"}
+                          fallback={
+                            <IconButton
+                              icon="close-small"
+                              variant="ghost"
+                              class="h-5 w-5"
+                              data-action={tab === "subagents" ? "subagents-close" : "workbench-tab-close"}
+                              aria-label={language.t("common.closeTab")}
+                              onMouseDown={(event) => event.preventDefault()}
+                              onClick={() => closePanelTab(tab)}
+                            />
+                          }
+                        >
                           <button
                             type="button"
                             class="web-source-tab-close"
@@ -572,7 +580,11 @@ export function SessionSidePanel(props: {
                         )}
                       </Show>
 
-                      <Show when={activeTab() === "sources"}><Tabs.Content value="sources" class="h-full min-h-0 overflow-hidden">{props.sourcesPanel?.()}</Tabs.Content></Show>
+                      <Show when={activeTab() === "sources"}>
+                        <Tabs.Content value="sources" class="h-full min-h-0 overflow-hidden">
+                          {props.sourcesPanel?.()}
+                        </Tabs.Content>
+                      </Show>
                       <Show when={reviewTab() && props.canReview() && activeTab() === "review"}>
                         <div
                           id={reviewTabPanelID}
@@ -727,8 +739,7 @@ export function SessionSidePanel(props: {
                               when={props.diffsReady()}
                               fallback={
                                 <div class="px-2 py-2 text-12-regular text-text-weak">
-                                  {language.t("common.loading")}
-                                  {language.t("common.loading.ellipsis")}
+                                  <WebLoading fill />
                                 </div>
                               }
                             >

@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { lazy, Show, Suspense } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useLanguage } from "@/context/language"
@@ -30,7 +31,13 @@ export default function WebMarkdownFile(props: {
         <Show
           when={props.preview ?? state.preview}
           fallback={
-            <Suspense fallback={<div role="status">{language.t("common.loading")}</div>}>
+            <Suspense
+              fallback={
+                <div>
+                  <WebLoading fill />
+                </div>
+              }
+            >
               <WebFileEditor path={props.path} active={props.active} />
             </Suspense>
           }

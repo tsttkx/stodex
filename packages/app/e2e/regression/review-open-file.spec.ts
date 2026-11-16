@@ -71,6 +71,7 @@ test("opens and searches project files inline", async ({ page }) => {
       localStorage.setItem(
         "stodex.global.dat:server",
         JSON.stringify({
+          list: [server],
           projects: { local: [{ worktree: directory, expanded: true }] },
           lastProject: { local: directory },
         }),
@@ -93,8 +94,17 @@ test("opens and searches project files inline", async ({ page }) => {
 
   const panel = page.locator("#review-panel")
   const openFiles = async () => {
-    await page.locator('[data-action="subagents-menu"]').click()
-    await page.locator(".web-session-card-popup").getByRole("button", { name: "All files", exact: true }).click()
+    const show = panel
+      .locator('[data-component="web-file-workbench"]')
+      .getByRole("button", { name: "Show files", exact: true })
+    if (await show.isVisible()) return show.click()
+    if (!(await page.locator(".web-session-card-popup").isVisible()))
+      await page.locator('[data-action="subagents-menu"]').click()
+    await page
+      .locator(".web-session-card-popup")
+      .getByRole("button", { name: "Working directory actions", exact: true })
+      .click()
+    await page.getByRole("menuitem", { name: "All files", exact: true }).click()
   }
   await openFiles()
   const filter = panel.getByRole("combobox", { name: "Filter files" })
@@ -105,10 +115,12 @@ test("opens and searches project files inline", async ({ page }) => {
   await panel.getByRole("button", { name: "README.md" }).click()
   await expect(page.getByRole("tab", { name: "README.md" })).toHaveAttribute("data-selected", "")
   await expect(panel.getByText("contents:README.md", { exact: true })).toBeVisible()
-  await expect(panel.getByRole("button", { name: "Preview", exact: true })).toHaveAttribute("aria-pressed", "true")
-  await panel.getByRole("button", { name: "Source", exact: true }).click()
+  await expect(panel.locator('[data-component="web-file-workbench"]')).toBeVisible()
+  await panel.getByRole("button", { name: "More file actions", exact: true }).click()
+  await page.getByRole("menuitem", { name: "Source", exact: true }).click()
   await expect(panel.locator('[data-component="web-file-editor"]')).toBeVisible()
-  await panel.getByRole("button", { name: "Preview", exact: true }).click()
+  await panel.getByRole("button", { name: "More file actions", exact: true }).click()
+  await page.getByRole("menuitem", { name: "Preview", exact: true }).click()
   await expect(panel.locator('[data-component="web-file-preview"]')).toContainText("contents:README.md")
   await expect(panel.locator('[data-slot="session-review-v2-sidebar"]')).toHaveCount(0)
   await expect(panel.getByRole("button", { name: "Toggle file tree", exact: true })).toHaveCount(0)

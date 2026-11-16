@@ -258,10 +258,19 @@ export async function bootstrapDirectory(input: {
       })
     })
   await (async () => {
-    // History is Session-owned; missing workspaces must not bootstrap execution services.
+    // Deleted workspaces still own a conversation. Load its chat catalog without
+    // starting directory-dependent VCS, references, MCP or LSP discovery.
     const paths = await input.queryClient.ensureQueryData(loadPathQuery(input.scope, input.directory, input.sdk))
     if (paths.directoryStatus && paths.directoryStatus !== "available") {
-      await loadStatus()
+      await Promise.all([
+        loadStatus(),
+        ...(paths.directoryStatus === "missing" ? [
+          input.queryClient.ensureQueryData(loadAgentsQuery(input.scope, input.directory, input.sdk))
+            .then((data) => input.setStore("agent", data)),
+          retry(() => input.sdk.config.get()).then((response) => input.setStore("config", reconcile(response.data!, { merge: false }))),
+          input.queryClient.fetchQuery(loadProvidersQuery(input.scope, input.directory, input.sdk)),
+        ] : []),
+      ])
       const active = input.session
         ? Object.entries(input.session.data.session_status).some(
             ([id, status]) =>

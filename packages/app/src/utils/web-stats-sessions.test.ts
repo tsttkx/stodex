@@ -1,7 +1,7 @@
 import { fetch } from "bun"
 import { describe, expect, test } from "bun:test"
 import { createStodexClient, type Session, type SessionV2Info } from "@stodex-ai/sdk/v2/client"
-import { loadWebStatsSessions } from "./web-stats-sessions"
+import { loadCompactStatsSessions, loadWebStatsSessions } from "./web-stats-sessions"
 
 // HappyDOM replaces Response; Bun.serve requires Bun's native response constructor.
 const NativeResponse = (await fetch("data:,")).constructor as typeof Response
@@ -18,6 +18,42 @@ function row(index: number): SessionV2Info {
     ...(index === 101 ? { parentID: "ses_parent" } : {}),
   }
 }
+
+test("compact usage index follows same-timestamp ties and includes archived roots without hydrating transcripts", async () => {
+  const pages: (string | null)[] = []
+  const host = Bun.serve({
+    port: 0,
+    fetch(request) {
+      if (request.method === "OPTIONS") return response(null)
+      const url = new URL(request.url)
+      if (url.pathname !== "/experimental/session" || url.searchParams.get("archived") !== "true")
+        return response(null, { status: 400 })
+      const cursor = url.searchParams.get("cursorID")
+      pages.push(cursor)
+      const record = legacy(row(cursor ? 1 : 100))
+      return response([record], {
+        headers: cursor
+          ? {}
+          : {
+              "x-next-cursor": "1000",
+              "x-next-cursor-id": record.id,
+              "access-control-expose-headers": "x-next-cursor, x-next-cursor-id",
+            },
+      })
+    },
+  })
+  try {
+    const client = createStodexClient({ baseUrl: host.url.href })
+    const sessions = await loadCompactStatsSessions(
+      { client, ensureDirSdkContext: () => ({ client }) },
+      new AbortController().signal,
+    )
+    expect(sessions.map((item) => item.id)).toEqual([row(100).id, row(1).id])
+    expect(pages).toEqual([null, row(100).id])
+  } finally {
+    host.stop(true)
+  }
+})
 
 function legacy(value: SessionV2Info): Session {
   return {

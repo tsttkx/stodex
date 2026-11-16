@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { createEffect, createMemo, For, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useDialogContext } from "@kobalte/core/dialog"
@@ -226,7 +227,9 @@ export function DialogWebMemory(props: { sdk: DirectorySDK; current: () => boole
           </button>
         </Show>
         <Show when={state.loading}>
-          <p role="status">{language.t("common.loading")}</p>
+          <p>
+            <WebLoading fill />
+          </p>
         </Show>
         <Show
           when={state.selected && active()}

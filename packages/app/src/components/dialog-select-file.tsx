@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { Dialog } from "@stodex-ai/ui/dialog"
 import { FileIcon } from "@stodex-ai/ui/file-icon"
 import { Icon } from "@stodex-ai/ui/icon"
@@ -113,7 +114,7 @@ function DialogSelectFileLegacy(props: { filesOnly: () => boolean; onOpenFile?: 
           hideIcon: true,
         }}
         emptyMessage={palette.language.t("palette.empty")}
-        loadingMessage={palette.language.t("common.loading")}
+        loadingMessage={<WebLoading />}
         items={items}
         key={(item) => item.id}
         filterKeys={["title", "description", "category"]}

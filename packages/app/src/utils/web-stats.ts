@@ -1,7 +1,24 @@
-import type { Session, Message, Part } from "@stodex-ai/sdk/v2/client"
+import type { Session, AssistantMessage, Part } from "@stodex-ai/sdk/v2/client"
 
-export type WebStatsRange = "7d" | "30d" | "all"
-export type WebStatsHistory = { session: Session; messages: readonly { info: Message; parts: Part[] }[] }[]
+export type WebStatsRange = "7d" | "30d" | "all" | { start: string; end: string }
+export type UsageBucket = {
+  input: number
+  output: number
+  write: number
+  read: number
+  cost: number
+  priced: number
+}
+type UsageInfo = Pick<AssistantMessage, "role" | "time" | "modelID" | "tokens" | "cost"> & {
+  usageKnown?: boolean
+  costKnown?: boolean
+}
+export type WebStatsMessage = {
+  info: { role: "user"; time: { created: number } } | UsageInfo
+  parts?: readonly Pick<Part, "type">[]
+  toolCount?: number
+}
+export type WebStatsHistory = { session: Pick<Session, "id">; messages: readonly WebStatsMessage[] }[]
 type HistoryEntry = WebStatsHistory[number]
 export type WebStats = {
   totalSessions: number
@@ -17,6 +34,7 @@ export type WebStats = {
   }
   dailyActivity: { date: string; messageCount: number; sessionCount: number; toolCallCount: number }[]
   dailyModelTokens: { date: string; tokensByModel: Record<string, number> }[]
+  hourlyUsage: Map<number, UsageBucket>
   longestSession: { sessionId: string; duration: number; messageCount: number; timestamp: string } | null
   modelUsage: Record<
     string,
@@ -27,6 +45,8 @@ export type WebStats = {
       cacheCreationInputTokens: number
       webSearchRequests: number
       costUSD: number
+      requests: number
+      priced: number
       contextWindow: number
       maxOutputTokens: number
     }
@@ -41,16 +61,22 @@ export type WebStats = {
 // Direct port of the CLI statistics aggregator. Web only changes the history transport and rendering.
 export function aggregateStats(history: readonly HistoryEntry[], range: WebStatsRange, now = Date.now()): WebStats {
   const fromDate =
-    range === "all"
-      ? undefined
-      : (() => {
-          const date = new Date(now)
-          date.setDate(date.getDate() - (range === "7d" ? 7 : 30) + 1)
-          return toDateString(date)
-        })()
+    typeof range === "object"
+      ? range.start
+      : range === "all"
+        ? undefined
+        : (() => {
+            const date = new Date(now)
+            date.setDate(date.getDate() - (range === "7d" ? 7 : 30) + 1)
+            return toDateString(date)
+          })()
   const sessions = history.flatMap((entry) => {
     const messages = entry.messages
-      .filter((message) => !fromDate || toDateString(new Date(message.info.time.created)) >= fromDate)
+      .filter((message) => {
+        if (!fromDate) return true
+        const date = toDateString(new Date(message.info.time.created))
+        return date >= fromDate && (typeof range !== "object" || date <= range.end)
+      })
       .toSorted((left, right) => left.info.time.created - right.info.time.created)
     const first = messages[0]
     const last = messages.at(-1)
@@ -70,6 +96,7 @@ export function aggregateStats(history: readonly HistoryEntry[], range: WebStats
   const dailyModelTokens = new Map<string, Map<string, number>>()
   const modelUsage = new Map<string, WebStats["modelUsage"][string]>()
   const hourCounts = new Map<number, number>()
+  const hourlyUsage = new Map<number, UsageBucket>()
 
   sessions.forEach((entry) => {
     const messagesByDate = Map.groupBy(entry.messages, (message) => toDateString(new Date(message.info.time.created)))
@@ -86,7 +113,11 @@ export function aggregateStats(history: readonly HistoryEntry[], range: WebStats
         sessionCount: activity.sessionCount + 1,
         toolCallCount:
           activity.toolCallCount +
-          messages.reduce((total, message) => total + message.parts.filter((part) => part.type === "tool").length, 0),
+          messages.reduce(
+            (total, message) =>
+              total + (message.toolCount ?? message.parts?.filter((part) => part.type === "tool").length ?? 0),
+            0,
+          ),
       })
     })
     hourCounts.set(entry.hour, (hourCounts.get(entry.hour) ?? 0) + 1)
@@ -101,13 +132,31 @@ export function aggregateStats(history: readonly HistoryEntry[], range: WebStats
         cacheCreationInputTokens: 0,
         webSearchRequests: 0,
         costUSD: 0,
+        requests: 0,
+        priced: 0,
         contextWindow: 0,
         maxOutputTokens: 0,
       }
       const usageKnown = !("usageKnown" in message.info) || message.info.usageKnown !== false
       const costKnown = !("costKnown" in message.info) || message.info.costKnown !== false
+      const hour = new Date(message.info.time.created)
+      const timestamp = hour.getTime() - (hour.getMinutes() * 60 + hour.getSeconds()) * 1000 - hour.getMilliseconds()
+      const bucket = hourlyUsage.get(timestamp) ?? { input: 0, output: 0, write: 0, read: 0, cost: 0, priced: 0 }
+      if (usageKnown) {
+        bucket.input += message.info.tokens.input
+        bucket.output += message.info.tokens.output
+        bucket.write += message.info.tokens.cache.write
+        bucket.read += message.info.tokens.cache.read
+      }
+      if (costKnown) {
+        bucket.cost += message.info.cost
+        bucket.priced++
+      }
+      hourlyUsage.set(timestamp, bucket)
       modelUsage.set(model, {
         ...usage,
+        requests: usage.requests + 1,
+        priced: usage.priced + Number(costKnown),
         inputTokens: usage.inputTokens + (usageKnown ? message.info.tokens.input : 0),
         outputTokens: usage.outputTokens + (usageKnown ? message.info.tokens.output : 0),
         cacheReadInputTokens: usage.cacheReadInputTokens + (usageKnown ? message.info.tokens.cache.read : 0),
@@ -161,6 +210,7 @@ export function aggregateStats(history: readonly HistoryEntry[], range: WebStats
       .toSorted((left, right) => left.date.localeCompare(right.date)),
     longestSession,
     modelUsage: Object.fromEntries(modelUsage),
+    hourlyUsage,
     firstSessionDate,
     lastSessionDate,
     peakActivityDay:
@@ -217,7 +267,7 @@ function dayDifference(left: string, right: string) {
   return Math.round((new Date(right).getTime() - new Date(left).getTime()) / 86_400_000)
 }
 
-function toDateString(date: Date) {
+export function toDateString(date: Date) {
   return [
     String(date.getFullYear()).padStart(4, "0"),
     String(date.getMonth() + 1).padStart(2, "0"),

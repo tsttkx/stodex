@@ -36,6 +36,7 @@ import { TaskNotification } from "./task-notification"
 import { SubagentPolicy } from "./subagent-policy"
 import { TaskIsolation } from "./task-isolation"
 import { SessionTranscript } from "./transcript"
+import { ToolOutputStore } from "../tool-output-store"
 import { SkillV2 } from "../skill"
 
 // Only admission is serialized across Locations. Provider execution stays concurrent.
@@ -73,6 +74,7 @@ export const make = Effect.fn("OrdinaryTask.make")(function* (runner: {
   const location = yield* Location.Service
   const store = yield* SessionStore.Service
   const transcripts = Option.getOrUndefined(yield* Effect.serviceOption(SessionTranscript.Service))
+  const outputs = Option.getOrUndefined(yield* Effect.serviceOption(ToolOutputStore.Service))
   const jobs = yield* BackgroundJob.Service
   const permissions = yield* PermissionV2.Service
   const teams = Option.getOrUndefined(yield* Effect.serviceOption(TeamStore.Service))
@@ -91,9 +93,11 @@ export const make = Effect.fn("OrdinaryTask.make")(function* (runner: {
 
   const persist = (entry: Entry, background: boolean) =>
     Effect.gen(function* () {
-    const task = yield* SessionAgentTask.get(database.db, entry.task.taskID)
-    if (!task?.outcome) return yield* new TaskExecutionError({ message: "Task has no durable result to settle" })
-    const outcome = task.outcome
+      const task = yield* SessionAgentTask.get(database.db, entry.task.taskID)
+      if (!task?.outcome) return yield* new TaskExecutionError({ message: "Task has no durable result to settle" })
+      const outcome = task.outcome
+      const file = background ? outputs?.taskFile?.(task.source.parentSessionID, task.taskID) : undefined
+      if (file) yield* file.complete(resultText(outcome) || outcome.reason)
       yield* SessionAgentTask.settle(database.db, events, {
         taskID: task.taskID,
         ...(background
@@ -105,15 +109,15 @@ export const make = Effect.fn("OrdinaryTask.make")(function* (runner: {
                   text: TaskNotification.render({
                     taskID: task.taskID,
                     toolUseID: task.source.toolCallID,
-                    outputFile: `task:${task.taskID}`,
+                    outputFile: file?.path,
                     status: outcome.status === "cancelled" ? "killed" : outcome.status,
                     summary: `Agent "${task.name}" ${outcome.status}: ${outcome.reason}`,
                     ...(outcome.text || outcome.worktree?.retained ? { result: resultText(outcome) } : {}),
                     ...(outcome.usage ? { usage: {
-            totalTokens: AgentUsage.total(outcome.usage),
-            toolUses: outcome.usage.toolUses,
-            durationMs: outcome.usage.durationMs,
-          } } : {}),
+                      totalTokens: AgentUsage.total(outcome.usage),
+                      toolUses: outcome.usage.toolUses,
+                      durationMs: outcome.usage.durationMs,
+                    } } : {}),
                   }),
                 }),
                 metadata: { origin: { kind: "task-notification" }, taskNotification: true },
@@ -121,7 +125,7 @@ export const make = Effect.fn("OrdinaryTask.make")(function* (runner: {
             }
           : {}),
       })
-    entries.delete(task.taskID)
+      entries.delete(task.taskID)
     }).pipe(Effect.tapCause((cause) => reportFailure(entry, cause)))
 
   const start = (input: {
@@ -273,6 +277,7 @@ export const make = Effect.fn("OrdinaryTask.make")(function* (runner: {
                     name: task.name,
                     background: spawn.runInBackground === true,
                     ...(foregroundOnly ? { foregroundOnly: true } : {}),
+                    outputFile: outputs?.taskFile?.(input.parent.id, task.taskID).path,
                     ordinaryTask: true,
                   },
                   run: restore(
@@ -462,12 +467,13 @@ export const make = Effect.fn("OrdinaryTask.make")(function* (runner: {
     inputID: string,
     foregroundOnly = false,
   ): Effect.Effect<Tool.SpawnResult, unknown> => {
+    const file = outputs?.taskFile?.(task.source.parentSessionID, task.taskID)
     const launched: Tool.SpawnResult = {
       status: "async_launched", ordinary: true, taskID: task.taskID, agentId: task.childID, inputID,
       description: task.description, prompt: spawn.prompt,
-      outputFile: `task:${task.taskID}`, canReadOutputFile: false,
+      outputFile: file?.path ?? "", canReadOutputFile: !!file,
     }
-    if (spawn.runInBackground === true) return Effect.succeed(launched)
+    if (spawn.runInBackground === true) return (file?.prepare ?? Effect.void).pipe(Effect.as(launched))
     // CCB's foreground iterator races its background signal. Here both waiters
     // observe the same SessionExecution owner; promotion never restarts the query.
     return Effect.raceFirst(
@@ -480,6 +486,7 @@ export const make = Effect.fn("OrdinaryTask.make")(function* (runner: {
         return yield* replay(completed, spawn.prompt, inputID)
       }))),
       foregroundOnly ? Effect.never : jobs.waitForPromotion(task.taskID).pipe(
+        Effect.andThen(file?.prepare ?? Effect.void),
         Effect.as({ ...launched, metadata: { sessionTurnBoundary: true } }),
       ),
     ).pipe(Effect.onInterrupt(() => jobs.cancel(task.taskID).pipe(Effect.asVoid)))

@@ -2674,6 +2674,14 @@ export type NativePickerUnavailable = {
   message: string
 }
 
+export type NativeFileInvalid = {
+  message: string
+}
+
+export type NativeFileNotFound = {
+  message: string
+}
+
 export type NativePickerBusy = {
   message: string
 }
@@ -3599,6 +3607,10 @@ export type WebInsightsReport = {
   html: string
 }
 
+export type WebSessionReadError = {
+  message: string
+}
+
 export type ContextReport = {
   categories: Array<{
     name: string
@@ -3710,10 +3722,6 @@ export type ContextReport = {
   } | null
   cacheHitRate?: number
   cacheThreshold?: number
-}
-
-export type WebSessionReadError = {
-  message: string
 }
 
 export type WebMemoryError = {
@@ -10633,6 +10641,46 @@ export type NativeBrowserResponses = {
 
 export type NativeBrowserResponse = NativeBrowserResponses[keyof NativeBrowserResponses]
 
+export type NativeFileOpenData = {
+  body?: {
+    path: string
+    action: "open" | "reveal"
+  }
+  path?: never
+  query?: never
+  url: "/native/file/open"
+}
+
+export type NativeFileOpenErrors = {
+  /**
+   * NativeFileInvalid | InvalidRequestError
+   */
+  400: NativeFileInvalid | InvalidRequestError
+  /**
+   * NativePickerForbidden
+   */
+  403: NativePickerForbidden
+  /**
+   * NativeFileNotFound
+   */
+  404: NativeFileNotFound
+  /**
+   * NativePickerUnavailable
+   */
+  503: NativePickerUnavailable
+}
+
+export type NativeFileOpenError = NativeFileOpenErrors[keyof NativeFileOpenErrors]
+
+export type NativeFileOpenResponses = {
+  /**
+   * Success
+   */
+  200: boolean
+}
+
+export type NativeFileOpenResponse = NativeFileOpenResponses[keyof NativeFileOpenResponses]
+
 export type NativeDirectoryPickerAvailableData = {
   body?: never
   path?: never
@@ -14186,6 +14234,10 @@ export type SessionUpdateData = {
     }
     permission?: PermissionRuleset
     permissionMode?: "default" | "acceptEdits" | "auto" | "dontAsk" | "bypassPermissions" | "plan"
+    turnRecap?: {
+      messageID: string
+      text: string
+    }
     time?: {
       archived?: number
     }
@@ -15957,6 +16009,42 @@ export type WebInsightsReportResponses = {
 }
 
 export type WebInsightsReportResponse = WebInsightsReportResponses[keyof WebInsightsReportResponses]
+
+export type WebSessionUsageFactsData = {
+  body?: never
+  path?: never
+  query?: never
+  url: "/web/activity/usage"
+}
+
+export type WebSessionUsageFactsErrors = {
+  /**
+   * WebSessionReadError | InvalidRequestError
+   */
+  400: WebSessionReadError | InvalidRequestError
+}
+
+export type WebSessionUsageFactsError = WebSessionUsageFactsErrors[keyof WebSessionUsageFactsErrors]
+
+export type WebSessionUsageFactsResponses = {
+  /**
+   * Success
+   */
+  200: Array<{
+    sessionID: string
+    created: number
+    role: "user" | "assistant"
+    model: string
+    input: number
+    output: number
+    cacheRead: number
+    cacheWrite: number
+    cost: number
+    tools: number
+  }>
+}
+
+export type WebSessionUsageFactsResponse = WebSessionUsageFactsResponses[keyof WebSessionUsageFactsResponses]
 
 export type WebSessionContextData = {
   body?: never

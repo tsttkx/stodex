@@ -1,7 +1,7 @@
 import { afterEach, expect } from "bun:test"
 import path from "node:path"
 import { lstat, mkdir, rm, symlink, unlink } from "node:fs/promises"
-import { eq } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import { Effect, Layer, Schema } from "effect"
 import { ContextReport } from "@stodex-ai/schema/context-report"
 import { AppNodeBuilder } from "@stodex-ai/core/effect/app-node-builder"
@@ -17,7 +17,7 @@ import { MessageID, PartID } from "@/session/schema"
 import { InstanceStore } from "@/project/instance-store"
 import { InstanceBootstrap } from "@/project/bootstrap-service"
 import { Project } from "@/project/project"
-import { SessionPlanResult } from "@/server/routes/instance/httpapi/groups/web-session-context-plan"
+import { SessionPlanResult, UsageFact } from "@/server/routes/instance/httpapi/groups/web-session-context-plan"
 import { testEffect } from "../lib/effect"
 import { disposeAllInstances, tmpdir, tmpdirScoped, provideInstanceEffect } from "../fixture/fixture"
 import { resetDatabase } from "../fixture/db"
@@ -51,6 +51,65 @@ afterEach(async () => {
   await disposeAllInstances()
   await resetDatabase()
 })
+
+it.live(
+  "Web usage returns only numeric measurements, with native precedence and archived root history",
+  () =>
+    Effect.gen(function* () {
+      const directory = yield* tmpdirScoped({ config: { enabled_providers: [] } })
+      const session = yield* Session.use.create({ title: "Calendar" }).pipe(provideInstanceEffect(directory))
+      const database = yield* Database.Service
+      const db = database.db
+      const id = session.id
+      yield* db.run(sql`update session set time_archived=100 where id=${id}`).pipe(Effect.orDie)
+      yield* db
+        .run(
+          sql`insert into message(id,session_id,time_created,time_updated,data) values
+      ('msg_calendar_duplicate',${id},10,10,'{"role":"assistant","modelID":"stale","tokens":{"input":55}}'),
+      ('msg_calendar_old',${id},10,10,'{"role":"user","time":{"created":10}}')`,
+        )
+        .pipe(Effect.orDie)
+      yield* db
+        .run(
+          sql`insert into session_message(id,session_id,type,seq,time_created,time_updated,data) values
+      ('msg_calendar_duplicate',${id},'assistant',1,20,20,'{"model":{"id":"test"},"tokens":{"input":2,"output":3,"cache":{"read":1}},"cost":99,"costKnown":false,"content":[{"type":"tool","name":"private-tool"},{"type":"text","text":"private-text"}]}'),
+      ('msg_calendar_switch',${id},'model-switched',2,30,30,'{}')`,
+        )
+        .pipe(Effect.orDie)
+      const response = yield* requestInDirectory("/web/activity/usage", directory)
+      expect(response.status).toBe(200)
+      const rows = Schema.decodeUnknownSync(Schema.Array(UsageFact))(yield* response.json).filter(
+        (row) => row.sessionID === id,
+      )
+      expect(rows.toSorted((a, b) => a.created - b.created)).toEqual([
+        {
+          sessionID: id,
+          created: 10,
+          role: "user",
+          model: "unknown",
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cost: 0,
+          tools: 0,
+        },
+        {
+          sessionID: id,
+          created: 20,
+          role: "assistant",
+          model: "test",
+          input: 2,
+          output: 3,
+          cacheRead: 1,
+          cacheWrite: 0,
+          cost: 0,
+          tools: 1,
+        },
+      ])
+    }),
+  30_000,
+)
 
 it.live(
   "Web context reads real memory sources in a draft without creating any session",

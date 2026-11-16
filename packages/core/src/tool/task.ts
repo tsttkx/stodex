@@ -140,9 +140,10 @@ Usage notes:
         {
           type: "text" as const,
           text:
-            output.ordinary || output.teammate
+            (output.ordinary || output.teammate
               ? `Async agent launched successfully.\nagentId: ${output.agentId} (internal ID - do not mention to user. Use SendMessage with to: '${output.agentId}' to continue this agent, or TaskStop with task_id: '${output.agentId}' to stop it.)\nThe agent is working in the background. You will be notified automatically when it completes.\nDo not duplicate this agent's work — avoid working with the same files or topics it is using. Continue with other work or respond to the user instead.`
-              : `Agent "${input.name ?? output.description}" launched successfully.\nagentId: ${output.agentId} (internal ID - do not mention to user. Use SendMessage with to: '${output.agentId}' to continue this agent, or TaskStop with task_id: '${output.agentId}' to stop it.)\nThe agent is working in the background. You will be notified automatically when it completes.\nRefer to this agent by its name when replying to the user. Briefly tell the user what you launched and end your response. Do not generate any other text — agent results will arrive in a subsequent message.`,
+              : `Agent "${input.name ?? output.description}" launched successfully.\nagentId: ${output.agentId} (internal ID - do not mention to user. Use SendMessage with to: '${output.agentId}' to continue this agent, or TaskStop with task_id: '${output.agentId}' to stop it.)\nThe agent is working in the background. You will be notified automatically when it completes.\nRefer to this agent by its name when replying to the user. Briefly tell the user what you launched and end your response. Do not generate any other text — agent results will arrive in a subsequent message.`) +
+            (output.canReadOutputFile && output.outputFile ? `\nUse Read on the result file: ${output.outputFile}` : ""),
         },
       ]
     },

@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { Component, createEffect, createMemo, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Button } from "@stodex-ai/ui/button"
@@ -125,9 +126,10 @@ export const DialogFork: Component = () => {
   return (
     <Dialog title={language.t("command.session.fork")}>
       <List
+        loadingMessage={<WebLoading />}
         class="flex-1 px-3 min-h-0 [&_[data-slot=list-scroll]]:flex-1 [&_[data-slot=list-scroll]]:min-h-0"
         search={{ placeholder: language.t("common.search.placeholder"), autofocus: true }}
-        emptyMessage={language.t(loading() ? "common.loading" : "dialog.fork.empty")}
+        emptyMessage={loading() ? <WebLoading /> : language.t("dialog.fork.empty")}
         key={(x) => x.id}
         items={messages}
         filterKeys={["text"]}
@@ -143,7 +145,11 @@ export const DialogFork: Component = () => {
       <Show when={more()}>
         <div class="px-3 pb-3">
           <Button variant="ghost" disabled={loading()} onClick={() => void loadEarlier()}>
-            {language.t(loading() ? "session.messages.loadingEarlier" : "session.messages.loadEarlier")}
+            {loading() ? (
+              <WebLoading label={language.t("session.messages.loadingEarlier")} />
+            ) : (
+              language.t("session.messages.loadEarlier")
+            )}
           </Button>
         </div>
       </Show>

@@ -140,6 +140,26 @@ async function separated(transcript: Locator) {
   await expect(transcript.locator(".web-subagent-turn-footer time")).toHaveCount(0)
 }
 
+test("child reply actions appear only near the footer and remain visible with keyboard focus", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const panel = await open(page)
+  const footer = panel.locator(".web-subagent-turn-footer").last()
+  const actions = footer.locator('[data-slot="text-part-copy-wrapper"]')
+  const copy = actions.getByRole("button").first()
+  await footer.scrollIntoViewIfNeeded()
+  await page.mouse.move(0, 0)
+  await expect(actions).toHaveCSS("opacity", "0")
+  await footer.hover()
+  await expect(actions).toHaveCSS("opacity", "1")
+  await page.mouse.move(0, 0)
+  await expect(actions).toHaveCSS("opacity", "0")
+  await copy.focus()
+  await expect(copy).toBeFocused()
+  await expect(actions).toHaveCSS("opacity", "1")
+  await panel.getByRole("button", { name: "Navigate back", exact: true }).focus()
+  await expect(actions).toHaveCSS("opacity", "0")
+})
+
 async function open(page: Page) {
   const child = {
     ...session(),

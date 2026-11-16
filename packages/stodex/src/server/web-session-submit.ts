@@ -8,7 +8,6 @@ import { SessionStatusEvent } from "@stodex-ai/schema/session-status-event"
 import { KeyedMutex } from "@stodex-ai/core/effect/keyed-mutex"
 import type { AgentHost } from "@stodex-ai/core/session/agent-host"
 import type { WebPrompt } from "./routes/instance/httpapi/groups/web-connection"
-import { WebSessionHost } from "@stodex-ai/core/session/web-host"
 import { SessionHost } from "@/cli/session-host"
 
 /** Admission belongs to the live server; execution stays on the Session's owner. */
@@ -54,13 +53,13 @@ export const makeWebSessionSubmit = (hosts: AgentHost.Interface) =>
           pending.add(key)
           yield* Effect.gen(function* () {
             const owner = process.env.STODEX_HOST_SESSION_ID
-            const target = WebSessionHost.owner(session)
+            const placement = yield* sessions.webHostPlacement(session.id)
+            const target = placement.id
             if (!owner || owner === target) {
               if (owner && owner !== session.id) yield* Effect.promise(() => SessionHost.share(SessionV2.ID.make(owner)))
               yield* sessions.activateInput({ sessionID: session.id, id: input.id })
               return
             }
-            const placement = target === session.id ? session : yield* sessions.get(SessionV2.ID.make(target))
             const host = yield* hosts.ensure({ sessionID: placement.id, directory: placement.location.directory })
             if (target !== session.id) yield* Effect.promise(() => SessionHost.share(placement.id))
             yield* Effect.logInfo("session latency", {

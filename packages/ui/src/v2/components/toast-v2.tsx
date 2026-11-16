@@ -87,7 +87,7 @@ export interface ToastV2Action {
 }
 
 export interface ToastV2Options {
-  title?: string
+  title?: JSX.Element
   description?: string
   icon?: JSX.Element
   duration?: number

@@ -1,6 +1,8 @@
 import path from "node:path"
 import { realpath, stat, rename, unlink } from "node:fs/promises"
 import { Effect, Layer } from "effect"
+import { Database } from "@stodex-ai/core/database/database"
+import { sql } from "drizzle-orm"
 import { HttpServerRequest } from "effect/unstable/http"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import { Agent } from "@/agent/agent"
@@ -26,7 +28,7 @@ import { analyzeContext } from "@stodex-ai/core/session/context-analysis"
 import { buildMemoryPanelData } from "@stodex-ai/core/memory/panel-data"
 import { ConflictError } from "@stodex-ai/protocol/errors"
 import { InstanceHttpApi } from "../runtime-api"
-import { ContextReportQuery, SessionPlanSave, WebSessionReadError } from "../groups/web-session-context-plan"
+import { ContextReportQuery, SessionPlanSave, UsageFact, WebSessionReadError } from "../groups/web-session-context-plan"
 
 const saves = KeyedMutex.makeUnsafe<string>()
 const failure = (error: unknown) =>
@@ -43,6 +45,7 @@ export const webSessionContextPlanHandlers = HttpApiBuilder.group(InstanceHttpAp
     const mcp = yield* MCP.Service
     const locations = yield* LocationServiceMap.Service
     const global = yield* Global.Service
+    const database = yield* Database.Service
 
     const requireSession = Effect.fn("WebSession.requireSession")(function* (sessionID: SessionID) {
       const instance = yield* InstanceState.context
@@ -115,9 +118,11 @@ export const webSessionContextPlanHandlers = HttpApiBuilder.group(InstanceHttpAp
             display: true,
           })
         : []
-      const effective = model ?? (request
-        ? all[ProviderV2.ID.make(request.model.providerID)]?.models[ModelV2.ID.make(request.model.modelID)]
-        : undefined)
+      const effective =
+        model ??
+        (request
+          ? all[ProviderV2.ID.make(request.model.providerID)]?.models[ModelV2.ID.make(request.model.modelID)]
+          : undefined)
       const tools =
         model && selected
           ? yield* Effect.gen(function* () {
@@ -229,6 +234,43 @@ export const webSessionContextPlanHandlers = HttpApiBuilder.group(InstanceHttpAp
         }),
       )
     })
-    return handlers.handle("context", context).handle("plan", plan).handle("savePlan", savePlan)
+    return handlers
+      .handle("context", context)
+      .handle("plan", plan)
+      .handle("savePlan", savePlan)
+      .handle("usageFacts", () =>
+        database.db
+          .all<typeof UsageFact.Type>(
+            sql`
+        with facts as (
+          select m.session_id as sessionID, coalesce(json_extract(m.data,'$.time.created'),m.time_created) as created,
+            case when m.type in ('user','shell') or (m.type='synthetic' and json_extract(m.data,'$.metadata.displayRole')='user') then 'user' else 'assistant' end as role,
+            coalesce(json_extract(m.data,'$.model.id'),json_extract(s.model,'$.id'),'unknown') as model,
+            case when m.type='assistant' and json_extract(m.data,'$.usageKnown') is not 0 then json_extract(m.data,'$.tokens') end as tokens,
+            case when m.type='assistant' and json_extract(m.data,'$.costKnown') is not 0 then json_extract(m.data,'$.cost') end as cost,
+            case when m.type='assistant' then (select count(*) from json_each(m.data,'$.content') p where json_extract(p.value,'$.type')='tool') else 0 end as tools
+          from session_message m join session s on s.id=m.session_id
+          where s.parent_id is null and m.type in ('assistant','user','shell','synthetic','compaction')
+            and not (m.type='user' and instr(m.id,'msg_workflow_notification_')=1
+              and json_extract(m.data,'$.metadata.workflowNotification') is 1
+              and json_extract(m.data,'$.metadata.taskNotification') is 1
+              and json_extract(m.data,'$.metadata.workflowInteractionNotification') is 1
+              and json_extract(m.data,'$.metadata.origin.kind') is 'task-notification')
+          union all
+          select m.session_id,coalesce(json_extract(m.data,'$.time.created'),m.time_created),
+            json_extract(m.data,'$.role'),coalesce(json_extract(m.data,'$.modelID'),'unknown'),
+            case when json_extract(m.data,'$.usageKnown') is not 0 then json_extract(m.data,'$.tokens') end,
+            case when json_extract(m.data,'$.costKnown') is not 0 then json_extract(m.data,'$.cost') end,
+            (select count(*) from part p where p.message_id=m.id and json_extract(p.data,'$.type')='tool')
+          from message m join session s on s.id=m.session_id where s.parent_id is null
+            and not exists (select 1 from session_message native where native.id=m.id and native.session_id=m.session_id)
+        )
+        select sessionID,created,role,model,tools,coalesce(cost,0) as cost,
+          coalesce(json_extract(tokens,'$.input'),0) as input, coalesce(json_extract(tokens,'$.output'),0) as output,
+          coalesce(json_extract(tokens,'$.cache.read'),0) as cacheRead, coalesce(json_extract(tokens,'$.cache.write'),0) as cacheWrite from facts
+      `,
+          )
+          .pipe(Effect.mapError(failure)),
+      )
   }),
 )

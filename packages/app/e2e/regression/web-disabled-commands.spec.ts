@@ -30,7 +30,11 @@ async function setup(page: Page, draft: boolean) {
   await page.route(/\/api\/session\/[^/]+\/(agent|model|prompt)(?:\?.*)?$/, (route) => route.fulfill({ status: 204 }))
   page.on("request", (request) => {
     const path = new URL(request.url()).pathname
-    if (["POST", "PATCH", "PUT", "DELETE"].includes(request.method()) && !path.endsWith("/runtime/open")) {
+    if (
+      ["POST", "PATCH", "PUT", "DELETE"].includes(request.method()) &&
+      !path.endsWith("/runtime/open") &&
+      !/^\/web\/session\/[^/]+\/connect$/.test(path)
+    ) {
       writes.push({ path, body: request.postDataJSON() })
     }
   })

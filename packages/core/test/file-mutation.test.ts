@@ -76,6 +76,27 @@ function withTmp<A, E, R>(f: (directory: string) => Effect.Effect<A, E, R>) {
 }
 
 describe("FileMutation", () => {
+  it.live("a pending write cannot recreate a removed workspace, but may create nested parents after restoration", () =>
+    withTmp((directory) => {
+      const root = path.join(directory, "workspace")
+      return Effect.gen(function* () {
+        yield* Effect.promise(() => fs.mkdir(root))
+        const locations = yield* LocationMutation.Service
+        const files = yield* FileMutation.Service
+        const target = yield* locations.resolve({ path: "nested/deep/file.txt" })
+        const input = { target, content: "verified" }
+        yield* Effect.promise(() => fs.rmdir(root))
+        for (const write of [files.create(input), files.write(input), files.writeTextPreservingBom(input)]) {
+          expect(yield* Effect.flip(write)).toMatchObject({ reason: { _tag: "NotFound" } })
+        }
+        expect(yield* Effect.promise(() => fs.readdir(directory))).not.toContain("workspace")
+        yield* Effect.promise(() => fs.mkdir(root))
+        yield* files.create(input)
+        expect(yield* Effect.promise(() => fs.readFile(target.canonical, "utf8"))).toBe(input.content)
+      }).pipe(provide(root))
+    }),
+  )
+
   for (const mode of ["bytes", "text"] as const) {
     it.live(`conditional ${mode} writes share their target lock across locations`, () =>
       withTmp((directory) =>

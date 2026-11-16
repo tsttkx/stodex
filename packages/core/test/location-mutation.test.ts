@@ -29,6 +29,21 @@ function withTmp<A, E, R>(f: (directory: string) => Effect.Effect<A, E, R>) {
 }
 
 describe("LocationMutation", () => {
+  it.live("constructs without a workspace without granting filesystem mutations", () =>
+    withTmp((directory) =>
+      Effect.gen(function* () {
+        const service = yield* LocationMutation.Service
+        const error = yield* service.resolve({ path: "new.txt" }).pipe(Effect.flip)
+        expect(error).toMatchObject({ reason: { _tag: "NotFound" } })
+        expect(yield* Effect.promise(() => fs.stat(path.join(directory, "deleted")).then(() => true, () => false))).toBe(false)
+        yield* Effect.promise(() => fs.mkdir(path.join(directory, "deleted")))
+        const restored = yield* service.resolve({ path: "new.txt" })
+        expect(restored.resource).toBe("new.txt")
+        expect(restored.externalDirectory).toBeUndefined()
+      }).pipe(provide(path.join(directory, "deleted"))),
+    ),
+  )
+
   it.live("resolves an active relative existing file target", () =>
     withTmp((directory) =>
       Effect.gen(function* () {
@@ -43,6 +58,22 @@ describe("LocationMutation", () => {
         expect(target.externalDirectory).toBeUndefined()
       }).pipe(provide(directory)),
     ),
+  )
+
+  it.live("rejects mutations after an active workspace is removed and accepts them after restoration", () =>
+    withTmp((directory) => {
+      const root = path.join(directory, "workspace")
+      return Effect.gen(function* () {
+        const service = yield* LocationMutation.Service
+        yield* Effect.promise(() => fs.mkdir(root))
+        yield* service.resolve({ path: "first.txt" })
+        yield* Effect.promise(() => fs.rmdir(root))
+        const target = { path: "nested/second.txt" }
+        expect(yield* Effect.flip(service.resolve(target))).toMatchObject({ reason: { _tag: "NotFound" } })
+        yield* Effect.promise(() => fs.mkdir(root))
+        expect(yield* service.resolve(target)).toMatchObject({ resource: target.path, externalDirectory: undefined })
+      }).pipe(provide(root))
+    }),
   )
 
   it.live("resolves an active relative prospective file target", () =>

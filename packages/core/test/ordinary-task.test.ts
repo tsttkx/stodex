@@ -758,6 +758,11 @@ describe("OrdinaryTask production lifecycle", () => {
         .find((part) => part.type === "tool" && part.id === "lifecycle-task")
       expect(taskCall).toMatchObject({ type: "tool", state: { status: "completed", structured: { status: "async_launched", agentId: childID, metadata: { sessionTurnBoundary: true } } } })
       expect((yield* ctx.execution.active).has(childID)).toBe(true)
+      const structured = taskCall?.type === "tool" && taskCall.state.status === "completed" ? taskCall.state.structured : undefined
+      if (!structured || typeof structured !== "object" || !("outputFile" in structured) || typeof structured.outputFile !== "string")
+        return yield* Effect.die("Expected a readable result path")
+      const resultFile = Bun.file(structured.outputFile)
+      expect(yield* Effect.promise(() => resultFile.text())).toBe("")
       expect(yield* Deferred.isDone(env.childInterrupted)).toBe(false)
       expect(env.requests.filter((request) => request.querySource === "agent:builtin:general")).toHaveLength(1)
       yield* Deferred.succeed(env.childGate, undefined)
@@ -765,6 +770,7 @@ describe("OrdinaryTask production lifecycle", () => {
       yield* ctx.jobs.retrySettlement(job.id)
       expect(yield* ctx.db.select().from(SessionInputTable)
         .where(eq(SessionInputTable.id, SessionMessage.ID.make(`msg_task_notification_${job.id}`))).all()).toHaveLength(1)
+      expect(yield* Effect.promise(() => resultFile.text())).toContain("Inspected the parser.")
       expect(env.preparations).toEqual([childID])
       expect(env.requests.filter((request) => request.querySource === "agent:builtin:general")).toHaveLength(1)
     }))
@@ -785,8 +791,8 @@ describe("OrdinaryTask production lifecycle", () => {
       yield* ctx.events.listen((event) => Schema.is(SessionEvent.Tool.Called)(event) && event.data.callID === "wait-progress-child"
         ? Deferred.succeed(waiting, undefined).pipe(Effect.asVoid) : Effect.void)
       env.parentResponses.push([
-        LLMEvent.stepStart({ index: 0 }), LLMEvent.toolCall({ id: "wait-progress-child", name: "TaskOutput", input: {
-          task_id: job.id, block: true, timeout: 30_000,
+        LLMEvent.stepStart({ index: 0 }), LLMEvent.toolCall({ id: "wait-progress-child", name: "read", input: {
+          path: job.metadata?.outputFile,
         } }), LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }), LLMEvent.finish({ reason: "tool-calls" }),
       ])
       yield* ctx.session.prompt({ sessionID: ctx.parent.id, prompt: Prompt.make({ text: "Wait for the child's complete inspection report." }), resume: false })

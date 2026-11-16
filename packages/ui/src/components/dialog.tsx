@@ -6,6 +6,7 @@ import { IconButton } from "./icon-button"
 export interface DialogProps extends ParentProps {
   title?: JSXElement
   description?: JSXElement
+  leadingAction?: JSXElement
   action?: JSXElement
   size?: "normal" | "large" | "x-large"
   class?: ComponentProps<"div">["class"]
@@ -42,6 +43,7 @@ export function Dialog(props: DialogProps) {
         >
           <Show when={props.title || props.action}>
             <div data-slot="dialog-header">
+              {props.leadingAction}
               <Show when={props.title}>
                 <Kobalte.Title data-slot="dialog-title">{props.title}</Kobalte.Title>
               </Show>

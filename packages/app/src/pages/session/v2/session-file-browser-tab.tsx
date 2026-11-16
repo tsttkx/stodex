@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { createMemo, createSignal, createUniqueId, Show } from "solid-js"
 import { createQuery } from "@tanstack/solid-query"
 import { Tabs } from "@stodex-ai/ui/tabs"
@@ -141,9 +142,8 @@ export function SessionFileBrowserTab(props: {
               <Show
                 when={!loading()}
                 fallback={
-                  <div role="status" class="px-2 py-2 text-12-regular text-text-weak">
-                    {language.t("common.loading")}
-                    {language.t("common.loading.ellipsis")}
+                  <div class="px-2 py-2 text-12-regular text-text-weak">
+                    <WebLoading fill />
                   </div>
                 }
               >

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { spawn } from "node:child_process"
 import { closeSync, openSync, renameSync, rmSync, writeFileSync } from "node:fs"
-import { appendFile, mkdir, open, readFile, readdir, rm } from "node:fs/promises"
+import { appendFile, mkdir, open, readFile, readdir, rm, stat } from "node:fs/promises"
 import path from "node:path"
 import { GlobalPaths } from "@stodex-ai/core/global-paths"
 import { InstallationVersion } from "@stodex-ai/core/installation/version"
@@ -207,7 +207,7 @@ export function manager(options: Options = {}) {
       hostID,
     ]
     const child = spawn(command[0]!, argv, {
-      cwd,
+      cwd: await workingDirectory(cwd, options.env?.STODEX_TEST_HOME ?? GlobalPaths.Path.home),
       env: {
         ...process.env,
         ...options.env,
@@ -615,7 +615,7 @@ export async function run(input: { sessionID: SessionID; directory: string; host
   process.env.STODEX_SERVER_USERNAME = "stodex"
   process.env.STODEX_HOST_SESSION_ID = input.sessionID
   process.env.STODEX_CLIENT = "tui"
-  process.chdir(input.directory)
+  process.chdir(await workingDirectory(input.directory))
   const started = performance.now()
   const processStartedAt = await SessionHostProcess.startedAt(process.pid)
   const { Server } = await import("../server/server")
@@ -692,3 +692,15 @@ export async function run(input: { sessionID: SessionID; directory: string; host
 }
 
 export * as SessionHostControl from "./session-host-control"
+
+async function workingDirectory(directory: string, fallback = GlobalPaths.Path.home) {
+  const info = await stat(directory).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined
+    throw error
+  })
+  // Only the process launch needs an existing cwd. The Session's Location and
+  // filesystem tool paths must continue to point at the original project.
+  if (!info) return fallback
+  if (!info.isDirectory()) throw new Error(`Not a directory: ${directory}`)
+  return directory
+}

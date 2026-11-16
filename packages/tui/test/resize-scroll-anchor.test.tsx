@@ -1,3 +1,4 @@
+import { scrollWheelBy } from "../src-claude/components/ScrollKeybindingHandler"
 import { expect, test } from "bun:test"
 import { createRef } from "react"
 import { PassThrough } from "node:stream"
@@ -146,7 +147,73 @@ test("a message taller than the viewport remains visible after its height shrink
   }
 })
 
-function harness(options: { prefix?: boolean; long?: boolean } = {}) {
+test("continuous wheel scrolling crosses unmeasured tall messages without skipping visible lines", async () => {
+  const h = harness({ numbered: true })
+  try {
+    await h.settle()
+    const firstLine = () => Number(/^row-(\d+)/.exec(h.screen())?.[1])
+    const initial = firstLine()
+    expect(Number.isFinite(initial)).toBe(true)
+    let expected = initial
+    for (const delta of [-6, 6]) {
+      const painted: number[] = []
+      h.observe(() => painted.push(firstLine()))
+      for (let tick = 0; tick < 90; tick++) {
+        h.scroll.current!.scrollBy(delta)
+        expected += delta
+        if (tick % 5 === 4) {
+          for (let frame = 0; frame < 50 && firstLine() !== expected; frame++) await Bun.sleep(10)
+          expect(firstLine()).toBe(expected)
+        }
+        await Bun.sleep(8)
+      }
+      expect(painted.length).toBeGreaterThan(10)
+      expect(painted.every((row, i) => Number.isFinite(row) && (!i || (row - painted[i - 1]!) * delta >= 0))).toBe(true)
+    }
+  } finally {
+    h.cleanup()
+  }
+}, 20_000)
+
+test("a batched wheel gesture paints intermediate rows at both edges and immediately reverses", async () => {
+  const h = harness({ numbered: true })
+  try {
+    await h.settle()
+    const scroll = h.scroll.current!
+    const line = () => Number(/^row-(\d+)/.exec(h.screen())?.[1])
+    const bottom = line()
+    // Queue within one input dispatch, before Ink can repaint.
+    for (let i = 0; i < 80; i++) scrollWheelBy(scroll, -1)
+    expect(scroll.getPendingDelta()).toBe(-80)
+    scrollWheelBy(scroll, 1)
+    expect(scroll.getPendingDelta()).toBe(0)
+    expect(scroll.isSticky()).toBe(true)
+
+    for (let i = 0; i < 80; i++) scrollWheelBy(scroll, -1)
+    for (let i = 0; i < 100 && line() !== bottom - 80; i++) await Bun.sleep(15)
+    expect(line()).toBe(bottom - 80)
+    const painted = [line()]
+    h.observe(() => painted.push(line()))
+    for (let i = 0; i < 100; i++) scrollWheelBy(scroll, 1)
+    expect(scroll.getPendingDelta()).toBe(80)
+    expect(scroll.isSticky()).toBe(false)
+    for (let i = 0; i < 120 && line() !== bottom; i++) await Bun.sleep(15)
+    expect(line()).toBe(bottom)
+    expect(scroll.isSticky()).toBe(true)
+    expect(painted.every((row, i) => !i || (row >= painted[i - 1]! && row - painted[i - 1]! <= Math.ceil(scroll.getViewportHeight() / 3)))).toBe(true)
+    scroll.scrollTo(45)
+    await h.settle()
+    for (let i = 0; i < 100; i++) scrollWheelBy(scroll, -1)
+    expect(scroll.getScrollTop()).toBe(45)
+    expect(scroll.getPendingDelta()).toBe(-45)
+    scrollWheelBy(scroll, 1)
+    expect(scroll.getPendingDelta()).toBe(1)
+  } finally {
+    h.cleanup()
+  }
+}, 10000)
+
+function harness(options: { prefix?: boolean; long?: boolean; numbered?: boolean } = {}) {
   const stdout = Object.assign(new PassThrough(), { columns: 80, rows: 20, isTTY: true })
   const stdin = Object.assign(new PassThrough(), {
     isTTY: true,
@@ -157,6 +224,11 @@ function harness(options: { prefix?: boolean; long?: boolean } = {}) {
   stdout.on("data", () => {})
   const scroll = createRef<ScrollBoxHandle>()
   const keys = Array.from({ length: 1000 }, (_, i) => `message-${i.toString().padStart(3, "0")}`)
+  let lineNumber = 0
+  const lines = options.numbered ? keys.map((_, i) =>
+    Array.from({ length: i % 7 === 0 ? 40 : 1 + i % 10 }, () => `row-${lineNumber++}`).join("\n"),
+  ) : undefined
+  let observe: (() => void) | undefined
   let virtual: VirtualScrollResult
   function List() {
     const { columns } = useTerminalSize()
@@ -166,7 +238,7 @@ function harness(options: { prefix?: boolean; long?: boolean } = {}) {
         <Box ref={virtual.spacerRef} height={virtual.topSpacer} flexShrink={0} />
         {keys.slice(...virtual.range).map((key) => (
           <Box key={key} ref={virtual.measureRef(key)} flexShrink={0}>
-            <Text>{`${key}: ${"content ".repeat(options.long && key === "message-035" ? 800 : 24)}`}</Text>
+            <Text>{lines?.[Number(key.slice(-3))] ?? `${key}: ${"content ".repeat(options.long && key === "message-035" ? 800 : 24)}`}</Text>
           </Box>
         ))}
         <Box height={virtual.bottomSpacer} flexShrink={0} />
@@ -188,6 +260,7 @@ function harness(options: { prefix?: boolean; long?: boolean } = {}) {
     stdout: stdout as unknown as NodeJS.WriteStream,
     stdin: stdin as unknown as NodeJS.ReadStream,
     patchConsole: false,
+    onFrame: () => observe?.(),
   })
   const settle = async () => {
     for (let i = 0; i < 5; i++) {
@@ -218,6 +291,7 @@ function harness(options: { prefix?: boolean; long?: boolean } = {}) {
   }
   return {
     scroll,
+    observe: (listener: () => void) => { observe = listener },
     settle,
     screen,
     dimensions,

@@ -101,11 +101,13 @@ export type SpinnerMode = "tool-input" | "tool-use" | "responding" | "thinking" 
 function currentPermissionMode(input: {
   args: TuiInput["args"]
   configured?: Exclude<PermissionMode, "auto">
-  saved?: Session["metadata"]
+  session?: Session
 }): PermissionMode {
   if (input.args.permissionMode) return input.args.permissionMode
   if (input.args.auto) return "auto"
-  return sessionPermissionMode(input.saved, input.configured ?? "default")
+  const session = input.session
+  const scoped = session?.parentID || session?.metadata?.staticWorkflow !== undefined || session?.metadata?.dynamicWorkflow !== undefined
+  return sessionPermissionMode(session?.metadata, input.configured ?? (scoped ? "default" : "auto"))
 }
 
 export type SessionLiveActivity = {
@@ -237,6 +239,7 @@ export type AppState = {
   modelID?: string
   variant?: string
   permissionMode: PermissionMode
+  autoModeNotice?: boolean
   permissionModePending?: Record<string, PermissionMode>
   editorMode: "normal" | "vim"
   showRecaps: boolean
@@ -319,6 +322,7 @@ type AppActions = {
   compact: (targetSessionID?: string) => Promise<void>
   send: (text: string, targetSessionID?: string, delivery?: "steer" | "queue", onAdmitted?: () => void, submission?: PromptSubmission) => Promise<void>
   sideQuestion: (question: string, signal?: AbortSignal, maxOutputTokens?: number) => Promise<string | null>
+  saveTurnRecap: (sessionID: string, messageID: string, text: string) => Promise<void>
   getInsightsHistory: () => Promise<{
     sessions: Session[]
     loadMessages: (session: Session) => Promise<readonly MessageBundle[]>
@@ -433,16 +437,17 @@ export function AppStateProvider({ input, children, prepared, startup }: {
   if (hasAppStateContext) throw new Error("AppStateProvider can not be nested within another AppStateProvider")
 
   const [store] = useState(() => {
+    const session = prepared?.core[2].data.find(session => session.id === prepared.sessionID)
     const initial: AppState = {
       loading: !prepared,
       startupPending: !prepared,
       commandsLoading: true,
       sessionID: prepared?.sessionID,
-      agentName: input.args.agent ?? prepared?.core[2].data.find(session => session.id === prepared.sessionID)?.agent,
+      agentName: input.args.agent ?? session?.agent,
       modelID: input.args.model,
-      permissionMode: prepared
-        ? sessionPermissionMode(prepared.core[2].data.find(session => session.id === prepared.sessionID)?.metadata, "default")
-        : currentPermissionMode({ args: input.args }),
+      permissionMode: sessionPermissionMode(session?.metadata, currentPermissionMode({
+        args: input.args, session, configured: prepared?.core[6].findLast(source => source.data.permissionMode !== undefined)?.data.permissionMode,
+      })),
       editorMode: "normal",
       showRecaps: true,
       showTurnDuration: true,
@@ -648,7 +653,7 @@ export function AppStateProvider({ input, children, prepared, startup }: {
   )
 
   const syncSessionPermission = useCallback(
-    (target: string, state = store.getState(), failure = captureTransientError(store), coalesce = false) => {
+    (target: string, state = store.getState(), failure = captureTransientError(store), coalesce = false, resume?: { confirmed?: Session }) => {
       const cached = permissionSync.current.get(target)
       if (cached?.mode === state.permissionMode) {
         if (!coalesce && permissionWrites.current.get(target) === cached.promise) requiredPermissionWrites.current.add(cached.promise)
@@ -661,24 +666,34 @@ export function AppStateProvider({ input, children, prepared, startup }: {
       }
       const targetSession = state.sessions.find((session) => session.id === target)
       if (!confirmedPermissionModes.current.has(target)) {
-        confirmedPermissionModes.current.set(target, sessionPermissionMode(targetSession?.metadata, store.getState().permissionMode))
+        confirmedPermissionModes.current.set(target, sessionPermissionMode(targetSession?.metadata, "default"))
       }
       const member = Boolean(targetSession?.parentID && targetSession.metadata?.teamTaskBinding)
       const promise = (permissionWrites.current.get(target) ?? Promise.resolve()).catch(() => undefined).then(async () => {
         // Only superseded keyboard choices may be skipped. A caller awaiting a
         // specific save (especially Plan approval) still requires that write.
         if (coalesce && permissionSync.current.get(target)?.promise !== promise && !requiredPermissionWrites.current.has(promise)) return
-        const session = permissionRecovery.current.has(target)
+        const readCurrent = permissionRecovery.current.has(target) || (resume && !resume.confirmed && targetSession?.metadata?.permissionMode === state.permissionMode)
+        const session = readCurrent
           ? (await client.session.get({ sessionID: target }, { throwOnError: true, signal: AbortSignal.timeout(5_000) })).data
           : store.getState().sessions.find(session => session.id === target) ?? targetSession
         const permission = withPermissionModeRules(
-          baseSessionPermissions.current.get(target) ?? [], state.permissionMode,
+          (resume && readCurrent ? session?.permission : baseSessionPermissions.current.get(target)) ?? [], state.permissionMode,
           !member && state.agents.some(agent => agent.name === "plan" && !agent.hidden),
         )
         const interactive = session && !session.parentID && session.metadata?.staticWorkflow === undefined && session.metadata?.dynamicWorkflow === undefined
         const agent = interactive && state.permissionMode === "plan" && state.agents.some(agent => agent.name === "plan" && !agent.hidden)
           ? "plan"
           : interactive && state.permissionMode !== "plan" && session.agent === "plan" ? "general" : undefined
+        // Resume already reads authoritative session metadata. A matching mode
+        // alone is insufficient: older rules or a pending Plan transition still need a write.
+        if (resume && session && (readCurrent || session === resume.confirmed) &&
+          session.metadata?.permissionMode === state.permissionMode && isDeepStrictEqual(session.permission, permission) &&
+          (!agent || agent === session.agent)) {
+          permissionRecovery.current.delete(target)
+          confirmedPermissionModes.current.set(target, state.permissionMode)
+          return
+        }
         // Enter under the mode guard first. Exit keeps that guard until the
         // execution agent has changed, then commits the requested permissions.
         if (agent === "general") await client.v2.session.switchAgent({ sessionID: target, agent }, { throwOnError: true })
@@ -714,14 +729,14 @@ export function AppStateProvider({ input, children, prepared, startup }: {
           noticeFailure.current.set(error)
         }
         const remote = await client.session.get({ sessionID: target }, { throwOnError: true, signal: AbortSignal.timeout(5_000) }).then(result => result.data, () => undefined)
-        if (remote && permissionSync.current.get(target)?.promise === promise) {
-          const confirmed = sessionPermissionMode(remote.metadata, confirmedPermissionModes.current.get(target)!)
+        if (permissionSync.current.get(target)?.promise === promise) {
+          const confirmed = sessionPermissionMode(remote?.metadata, confirmedPermissionModes.current.get(target)!)
           confirmedPermissionModes.current.set(target, confirmed)
           store.setState(current => ({
             ...current,
             permissionMode: current.sessionID === target ? confirmed : current.permissionMode,
-            agentName: current.sessionID === target && remote.agent ? remote.agent : current.agentName,
-            sessions: upsertSession(current.sessions, remote),
+            agentName: current.sessionID === target && remote?.agent ? remote.agent : current.agentName,
+            sessions: remote ? upsertSession(current.sessions, remote) : current.sessions,
           }))
         }
         throw error
@@ -1354,6 +1369,12 @@ export function AppStateProvider({ input, children, prepared, startup }: {
     },
     [client, store],
   )
+  const saveTurnRecap = useCallback(async (sessionID: string, messageID: string, text: string) => {
+    const failure = captureTransientError(store)
+    await client.session.update({ sessionID, turnRecap: { messageID, text } }, { throwOnError: true }).catch(error => {
+      if (isTransientErrorSession(store, sessionID)) failure.set(error, "Could not save session recap: ")
+    })
+  }, [client, store])
 
   const getInsightsHistory = useCallback(async () => {
     const sessions: Session[] = []
@@ -1728,10 +1749,13 @@ export function AppStateProvider({ input, children, prepared, startup }: {
       }
       signal?.throwIfAborted()
       if (store.getState().sessionID !== target) coordinatorRefreshVersion.current++
+      const selected = store.getState().sessions.find(session => session.id === target)
+      const mode = currentPermissionMode({ args: input.args, session: selected, configured: permissionModeConfig.current })
       store.setState((current) => ({
         ...current,
         sessionID: target,
-        permissionMode: target ? sessionPermissionMode(current.sessions.find(session => session.id === target)?.metadata, "default") : current.permissionMode,
+        permissionMode: sessionPermissionMode(selected?.metadata, mode),
+        autoModeNotice: current.sessionID === target && current.autoModeNotice,
         coordinator: current.sessionID === target ? current.coordinator : undefined,
         variant: target
           ? sessionVariant(current, target, current.sessionID === target ? current.variant : undefined)
@@ -1744,7 +1768,7 @@ export function AppStateProvider({ input, children, prepared, startup }: {
       void Promise.all([
         loadTodos(target),
         refreshCoordinator(target),
-        syncSessionPermission(target, { ...store.getState(), permissionMode: currentPermissionMode({ args: input.args, saved: store.getState().sessions.find(session => session.id === target)?.metadata, configured: permissionModeConfig.current }) }),
+        syncSessionPermission(target, { ...store.getState(), permissionMode: mode }, failure, false, {}),
       ]).catch(failure.set)
     },
     [
@@ -2011,11 +2035,14 @@ export function AppStateProvider({ input, children, prepared, startup }: {
       const configuredPermissionMode = permissionSources
         .map((result) => result.data.permissionMode)
         .findLast((mode): mode is Exclude<PermissionMode, "auto"> => mode !== undefined)
+      const placement = nextSessions.find(session => session.id === target)
       const startupPermissionMode = currentPermissionMode({
         args: input.args,
         configured: configuredPermissionMode,
-        saved: nextSessions.find(session => session.id === target)?.metadata,
+        session: placement,
       })
+      const autoModeNotice = startupPermissionMode === "auto" && !input.args.permissionMode && !input.args.auto &&
+        !input.args.fork && !configuredPermissionMode && !placement?.metadata?.permissionMode && input.claimAutoModeNotice?.()
       permissionModeConfig.current = configuredPermissionMode
       const ownerStatus = statusRequestVersion === sessionStatusRequestVersion.current
         ? status.data
@@ -2025,7 +2052,8 @@ export function AppStateProvider({ input, children, prepared, startup }: {
       store.setState((current) => ({
         ...current,
         loading: false,
-        permissionMode: target ? sessionPermissionMode(nextSessions.find(session => session.id === target)?.metadata, "default") : startupPermissionMode,
+        permissionMode: sessionPermissionMode(placement?.metadata, startupPermissionMode),
+        autoModeNotice: current.autoModeNotice || autoModeNotice,
         providers: nextProviders,
         models: nextProviders.flatMap((provider) =>
           Object.values(provider.models).map((model) => ({
@@ -2144,7 +2172,6 @@ export function AppStateProvider({ input, children, prepared, startup }: {
         ])
         return
       }
-      const placement = nextSessions.find((session) => session.id === target)
       if (input.navigateSession && target !== input.args.sessionID && placement && !placement.parentID) {
         await input.navigateSession(target, placement.directory, false, input.args.prompt)
         return
@@ -2166,7 +2193,7 @@ export function AppStateProvider({ input, children, prepared, startup }: {
         }),
         prefetched?.sessionID === target ? prefetched.todos : loadTodos(target),
         prefetched?.sessionID === target ? prefetched.coordinator : refreshCoordinator(target),
-        syncSessionPermission(target, { ...store.getState(), permissionMode: startupPermissionMode }),
+        syncSessionPermission(target, { ...store.getState(), permissionMode: startupPermissionMode }, undefined, false, { confirmed: placement }),
       ])
       if (targeted && !controller.signal.aborted) void refreshSessions(controller.signal)
         .then(() => { if (!controller.signal.aborted) return reconcileSessionStatus(target, true) })
@@ -4089,12 +4116,7 @@ export function AppStateProvider({ input, children, prepared, startup }: {
       },
       cyclePermissionMode: (target) => {
         const current = store.getState()
-        const mode = permissionSync.current.get(target ?? current.sessionID ?? "")?.mode ?? (target
-          ? sessionPermissionMode(
-              current.sessions.find((session) => session.id === target)?.metadata,
-              current.permissionMode,
-            )
-          : current.permissionMode)
+        const mode = permissionSync.current.get(target ?? current.sessionID ?? "")?.mode ?? selectSessionPermissionMode(current, target)
         changePermissionMode(nextPermissionMode(mode), target)
       },
       toggleEditorMode,
@@ -4199,6 +4221,8 @@ export function AppStateProvider({ input, children, prepared, startup }: {
         store.setState((current) => ({
           ...current,
           sessionID: undefined,
+          autoModeNotice: false,
+          permissionMode: currentPermissionMode({ args: input.args, configured: permissionModeConfig.current }),
           coordinator: undefined,
           variant: supportedVariant(selectModel(current), current.variant),
         }))
@@ -4206,6 +4230,7 @@ export function AppStateProvider({ input, children, prepared, startup }: {
       compact,
       send,
       sideQuestion,
+      saveTurnRecap,
       getInsightsHistory,
       abort,
       abortSession,
@@ -4335,6 +4360,7 @@ export function AppStateProvider({ input, children, prepared, startup }: {
       replyQuestion,
       send,
       sideQuestion,
+      saveTurnRecap,
       sessionRuntime,
       retryStartup,
       cancelStartup,
@@ -4496,6 +4522,11 @@ export function selectVisibleCompaction(state: AppState, sessionID?: string) {
   const completion = state.compactionCompletion?.[sessionID]
   if (completion?.dismissed && progress?.phase === "compact" && completion.messageID === progress.messageID) return
   return progress
+}
+
+export function selectSessionPermissionMode(state: AppState, target?: string) {
+  if (!target || target === state.sessionID) return state.permissionMode
+  return sessionPermissionMode(state.sessions.find(session => session.id === target)?.metadata, "default")
 }
 
 export function selectSession(state: AppState) {

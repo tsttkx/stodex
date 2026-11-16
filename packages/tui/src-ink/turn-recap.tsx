@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { Box, Text, getTerminalFocusState, subscribeTerminalFocus } from "@anthropic/ink"
-import { useCallback, useEffect, useMemo, useRef } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react"
 import type { Dispatch, SetStateAction } from "react"
 import type { Session } from "@stodex-ai/sdk/v2"
 import { TEARDROP_ASTERISK, REFERENCE_MARK } from "../src-claude/constants/figures"
@@ -11,6 +11,7 @@ import type { TranscriptLocalOutput } from "./transcript"
 import type { MessageBundle } from "./state"
 import { visibleSessionMessages } from "./session-revert"
 import { taskNotificationSummary } from "../src-claude/stodex/message-text"
+import { stableUUID } from "../src-claude/stodex/message-adapter"
 
 // CCB commands/recap/generateRecap.ts: ephemeral, tool-free, cancellable fork.
 const RECAP_PROMPT = "The user stepped away and is coming back. Recap in under 40 words and at most 400 characters, 1-2 plain sentences, no markdown. Lead with the overall goal and current task, then the one next action. Skip root-cause narrative, fix internals, secondary to-dos, and em-dash tangents. Use the user's language."
@@ -26,6 +27,7 @@ export function useTurnRecap(sessionID: string | undefined, busy: boolean, start
   const revert = useAppState(state => state.sessions.find(session => session.id === sessionID)?.revert)
   const revertKey = useMemo(() => recapRevertKey(revert), [revert])
   const visible = useMemo(() => visibleSessionMessages(messages ?? [], revert), [messages, revert])
+  const savedRecaps = useAppState(state => state.sessions.find(session => session.id === sessionID)?.metadata?.turnRecaps)
   const runningAgents = useRef(hasRunningAgentsNow)
   runningAgents.current = hasRunningAgentsNow
   const previous = useRef({ sessionID, busy: false })
@@ -42,19 +44,7 @@ export function useTurnRecap(sessionID: string | undefined, busy: boolean, start
     // Streaming updates need only the latest three user turns, not a full history scan.
     for (let index = visible.length - 1; index >= 0 && ids.length < 3; index--) {
       const message = visible[index]!
-      if (message.info.role === "user" && message.parts.some(part => {
-        if (part.type === "file") return true
-        if (part.type !== "text" || part.synthetic || part.ignored || !part.text.trim() ||
-          part.text.startsWith("<goal-steering ")) return false
-        // Display compatibility intentionally makes some Agent notifications
-        // nonsynthetic. Their provenance still distinguishes them from user turns.
-        if (part.metadata?.taskNotification === true || part.metadata?.ordinaryTaskProgress === true ||
-          part.metadata?.teamMessage) return false
-        const origin = part.metadata?.origin
-        return !(origin && typeof origin === "object" && "kind" in origin &&
-          ["task-notification", "agent-message", "team-message", "team-task", "team-plan-approval",
-            "cross-session-message", "cross-session-status"].includes(String(origin.kind)))
-      })) ids.push(message.info.id)
+      if (isHumanTurn(message)) ids.push(message.info.id)
     }
     return ids
   }, [visible])
@@ -84,8 +74,54 @@ export function useTurnRecap(sessionID: string | undefined, busy: boolean, start
   const enoughTurns = Boolean(workflowID) || turns.length >= 3
   const pendingInput = useAppState(state => Boolean(state.pendingInputs[sessionID ?? ""]?.length))
   const loading = useAppState(state => state.loading)
+  // Ink can paint a commit before layout effects run. Project the completed
+  // row in the same render that removes the busy spinner, then retain it.
+  const finished = enabled && !busy && !hasRunningAgents && sessionID === previous.current.sessionID &&
+    pending.current && last?.role === "assistant" && last.id !== pending.current.baseline && last.finish !== "tool-calls" &&
+    (!deferredForAgents.current || postAgentBusy.current || workflowID) ? last.time.completed : undefined
+  const durationStart = deferredForAgents.current ? pending.current?.startedAt : startedAt
+  const failed = last?.role === "assistant" && Boolean(last.error)
+  const restored = useMemo((): TranscriptLocalOutput[] => {
+    if (!enabled || !sessionID) return []
+    const outputs: TranscriptLocalOutput[] = []
+    let user: MessageBundle["info"] | undefined
+    let reply: MessageBundle["info"] | undefined
+    const append = () => {
+      if (user?.role !== "user" || reply?.role !== "assistant" || reply.error ||
+        !reply.time.completed || !["stop", "end_turn"].includes(reply.finish ?? "") || reply.time.completed < user.time.created) return
+      const completedAt = reply.time.completed
+      outputs.push({ id: completedAt, afterMessageID: reply.id, messages: [{
+        type: "system", subtype: "completed_turn", uuid: stableUUID(`completed:${reply.id}`),
+        durationMs: completedAt - user.time.created, completedAt, timestamp: new Date(completedAt).toISOString(),
+      }] })
+    }
+    for (const bundle of visible) {
+      const text = savedRecaps && typeof savedRecaps === "object" && Object.hasOwn(savedRecaps, bundle.info.id)
+        ? (savedRecaps as Record<string, unknown>)[bundle.info.id] : undefined
+      if (typeof text === "string" && text.trim()) outputs.push({ id: (bundle.info.role === "assistant" ? bundle.info.time.completed ?? bundle.info.time.created : bundle.info.time.created) + 1, afterMessageID: bundle.info.id, messages: [{
+        type: "system", subtype: "turn_recap", uuid: stableUUID(`recap:${bundle.info.id}`), content: text, timestamp: new Date(bundle.info.time.created).toISOString(),
+      }] })
+      if (bundle.info.role === "user") {
+        if (!isHumanTurn(bundle)) continue
+        append()
+        user = bundle.info
+        reply = undefined
+      } else if (user && !bundle.info.summary && (!bundle.info.parentID || bundle.info.parentID === user.id) &&
+        (bundle.info.finish || bundle.info.error || bundle.parts.some(part => part.type === "tool" || part.type === "reasoning" ||
+          (part.type === "text" && !part.synthetic && !part.ignored && !part.metadata?.memoryCommandOutput)))) reply = bundle.info
+    }
+    if (!busy && !hasRunningAgents) append()
+    return outputs
+  }, [visible, savedRecaps, busy, enabled, sessionID, hasRunningAgents])
+  const completion = useMemo((): TranscriptLocalOutput | undefined => {
+    if (!finished || !messageID || durationStart === undefined || failed) return
+    return { id: Date.now(), afterMessageID: messageID, messages: [{
+      type: "system", subtype: "completed_turn", uuid: randomUUID(), timestamp: new Date(finished).toISOString(),
+      durationMs: Math.max(0, finished - durationStart), completedAt: finished,
+    }] }
+  }, [finished, messageID, durationStart, failed])
   // Reset the prior session's completion state before scheduling its successor's recap.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (previous.current.sessionID !== sessionID) {
       pending.current = undefined
       deferredForAgents.current = false
@@ -108,22 +144,12 @@ export function useTurnRecap(sessionID: string | undefined, busy: boolean, start
     // current busy cycle's corrected UI timer, without resetting an Agent recap.
     if (pending.current && !deferredForAgents.current) pending.current.startedAt = startedAt
     previous.current = { sessionID, busy }
-    if (!enabled || busy || hasRunningAgents || !pending.current || !sessionID) return
-    if (deferredForAgents.current && !postAgentBusy.current && !workflowID) return
-    const last = recapLastMessage(visible)
-    if (last?.info.role !== "assistant" || last.info.id === pending.current.baseline || !last.info.time.completed) return
-    const completedAt = last.info.time.completed
-    const durationMs = Math.max(0, completedAt - pending.current.startedAt)
+    if (!finished || !pending.current || !sessionID) return
     pending.current = undefined
     deferredForAgents.current = false
     postAgentBusy.current = false
-    if (last.info.error) return
-    const id = Date.now()
-    setOutputs(outputs => [...outputs, { id, afterMessageID: last.info.id, messages: [{
-      type: "system", subtype: "completed_turn", uuid: randomUUID(), timestamp: new Date(completedAt).toISOString(),
-      durationMs, completedAt,
-    }] }])
-  }, [sessionID, busy, startedAt, visible, enabled, hasRunningAgents, setOutputs, workflowID])
+    if (completion) setOutputs(outputs => [...outputs, completion])
+  }, [sessionID, busy, startedAt, visible, enabled, hasRunningAgents, setOutputs, completion, finished])
   useEffect(() => {
     if (!sessionID || !turnID || !messageID || !completedAt || !Number.isFinite(completedAt) ||
       !enabled || !showRecaps || !enoughTurns || busy || hasRunningAgents || hasDraft || pendingInput || loading) return
@@ -147,7 +173,7 @@ export function useTurnRecap(sessionID: string | undefined, busy: boolean, start
     }
     const generate = () => {
       if ((!workflowID && getTerminalFocusState() !== "blurred") || !isCurrent() ||
-        attempted.get(sessionID)?.has(turnID)) return
+      attempted.get(sessionID)?.has(turnID) || (savedRecaps && typeof savedRecaps === "object" && Object.hasOwn(savedRecaps, messageID))) return
       const attempts = attempted.get(sessionID) ?? new Set<string>()
       attempts.add(turnID)
       attempted.set(sessionID, attempts)
@@ -170,9 +196,11 @@ export function useTurnRecap(sessionID: string | undefined, busy: boolean, start
         const result = text?.trim() && !text.startsWith("(The model tried to call") && !/[|｜]DSML[|｜]/.test(text)
           ? text.trim() : workflowSummary
         if (!result) return
+        const content = Array.from(result).slice(0, 400).join("")
+        void actions.saveTurnRecap(sessionID, messageID, content)
         setOutputs(outputs => [...outputs, { id: Date.now(), afterMessageID: messageID, messages: [{
           type: "system", subtype: "turn_recap", uuid: randomUUID(),
-          content: Array.from(result).slice(0, 400).join(""), timestamp: new Date().toISOString(),
+          content, timestamp: new Date().toISOString(),
         }] }])
       }
       if (workflowID && last?.role === "assistant" && last.error) {
@@ -201,14 +229,31 @@ export function useTurnRecap(sessionID: string | undefined, busy: boolean, start
     onFocusChange()
     return () => { unsubscribe(); cancel() }
   }, [actions.sideQuestion, store, sessionID, turnID, messageID, completedAt, enabled, showRecaps,
-    enoughTurns, busy, hasRunningAgents, hasDraft, pendingInput, loading, revertKey, setOutputs, attempted, workflowID, workflowSummary])
-  return useCallback(() => {
+    enoughTurns, busy, hasRunningAgents, hasDraft, pendingInput, loading, revertKey, setOutputs, attempted, workflowID, workflowSummary, savedRecaps])
+  const markManualRecap = useCallback(() => {
     controllerRef.current?.abort()
     if (!sessionID || !turnID) return
     const attempts = attempted.get(sessionID) ?? new Set<string>()
     attempts.add(turnID)
     attempted.set(sessionID, attempts)
   }, [sessionID, turnID, attempted])
+  return { markManualRecap, completion, restored }
+}
+
+function isHumanTurn(message: MessageBundle) {
+  return message.info.role === "user" && message.parts.some(part => {
+        if (part.type === "file") return true
+        if (part.type !== "text" || part.synthetic || part.ignored || !part.text.trim() ||
+          part.text.startsWith("<goal-steering ")) return false
+        // Display compatibility intentionally makes some Agent notifications
+        // nonsynthetic. Their provenance still distinguishes them from user turns.
+        if (part.metadata?.taskNotification === true || part.metadata?.ordinaryTaskProgress === true ||
+          part.metadata?.teamMessage) return false
+        const origin = part.metadata?.origin
+        return !(origin && typeof origin === "object" && "kind" in origin &&
+          ["task-notification", "agent-message", "team-message", "team-task", "team-plan-approval",
+            "cross-session-message", "cross-session-status"].includes(String(origin.kind)))
+      })
 }
 
 function recapLastMessage(messages: MessageBundle[]) {

@@ -24,10 +24,31 @@ export const ContextReportQuery = Schema.Struct({
 })
 export const SessionPlanResult = Schema.Struct({ path: Schema.String, exists: Schema.Boolean, content: Schema.String })
 export const SessionPlanSave = Schema.Struct({ content: Schema.String, expectedContent: Schema.String })
+export const UsageFact = Schema.Struct({
+  sessionID: Schema.String,
+  created: Schema.Finite,
+  role: Schema.Literals(["user", "assistant"]),
+  model: Schema.String,
+  input: Schema.Finite,
+  output: Schema.Finite,
+  cacheRead: Schema.Finite,
+  cacheWrite: Schema.Finite,
+  cost: Schema.Finite,
+  tools: Schema.Finite,
+})
 
 export const WebSessionContextPlanApi = HttpApi.make("webSession").add(
   HttpApiGroup.make("webSession")
     .add(
+      HttpApiEndpoint.get("usageFacts", "/web/activity/usage", {
+        success: Schema.Array(UsageFact),
+        error: WebSessionReadError,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "webSession.usageFacts",
+          summary: "Read recorded usage from root conversations without returning their contents",
+        }),
+      ),
       HttpApiEndpoint.get("context", "/web/session/context", {
         query: ContextReportQuery,
         success: ContextReport,

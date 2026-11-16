@@ -14,7 +14,7 @@ import stripAnsi from "strip-ansi"
 import type { Frame, FrameEvent } from "../../ink/src/core/frame.js"
 import { cellAt } from "../../ink/src/core/screen.js"
 import { ClaudeAppStateProvider, Messages, presentationTools } from "../src-claude/stodex/runtime"
-import { computeWheelStep, initWheelAccel, scrollUp } from "../src-claude/components/ScrollKeybindingHandler"
+import { computeWheelStep, initWheelAccel, scrollWheelBy } from "../src-claude/components/ScrollKeybindingHandler"
 import { adaptMessageBundles } from "../src-claude/stodex/message-adapter"
 import { taskNotificationSummary } from "../src-claude/stodex/message-text"
 import { presentationToolsFor } from "../src-claude/stodex/presentation-tools"
@@ -1810,7 +1810,7 @@ test("Claude combined thinking and tool summary highlights on hover and toggles 
   }
 })
 
-test("Claude thinking rows show Thought for xxs and expand on click", async () => {
+test("thinking expands on the main screen and stays static in the detailed transcript", async () => {
   const previousFullscreen = process.env.CLAUDE_CODE_NO_FLICKER
   process.env.CLAUDE_CODE_NO_FLICKER = "1"
   const stdout = Object.assign(new PassThrough(), { columns: 100, rows: 30, isTTY: true })
@@ -1828,7 +1828,7 @@ test("Claude thinking rows show Thought for xxs and expand on click", async () =
       thinkingDurationMs: 3200,
     } as BetaContentBlock],
   })
-  const instance = renderSync(
+  const view = (screen: "prompt" | "transcript") => (
     <ThemeProvider initialState="dark">
       <ClaudeAppStateProvider>
         <AlternateScreen>
@@ -1843,7 +1843,7 @@ test("Claude thinking rows show Thought for xxs and expand on click", async () =
               inProgressToolUseIDs={new Set()}
               isMessageSelectorVisible={false}
               conversationId="thinking-expand"
-              screen="prompt"
+              screen={screen}
               streamingToolUses={[]}
               isLoading={false}
               hideLogo
@@ -1852,13 +1852,13 @@ test("Claude thinking rows show Thought for xxs and expand on click", async () =
           </ScrollBox>
         </AlternateScreen>
       </ClaudeAppStateProvider>
-    </ThemeProvider>,
-    {
-      stdout: stdout as unknown as NodeJS.WriteStream,
-      stdin: stdin as unknown as NodeJS.ReadStream,
-      patchConsole: false,
-    },
+    </ThemeProvider>
   )
+  const instance = renderSync(view("prompt"), {
+    stdout: stdout as unknown as NodeJS.WriteStream,
+    stdin: stdin as unknown as NodeJS.ReadStream,
+    patchConsole: false,
+  })
   try {
     const ink = instances.get(stdout as unknown as NodeJS.WriteStream)
     ink?.setAltScreenActive(true)
@@ -1869,10 +1869,27 @@ test("Claude thinking rows show Thought for xxs and expand on click", async () =
     const row = lines.findIndex((line) => line.includes("Thought for 3s"))
     expect(ink?.dispatchClick(lines[row]!.indexOf("Thought for 3s"), row)).toBe(true)
     const expanded = await waitForScreen(stdout, (screen) => screen.includes("THINKING_BODY_SHOULD_STAY_HIDDEN"))
-    expect(expanded).toContain("Thinking")
+    expect(expanded).toContain("∴ THINKING_BODY_SHOULD_STAY_HIDDEN")
+    expect(expanded).not.toContain("Thinking…")
+    instance.rerender(view("transcript"))
+    await Bun.sleep(80)
+    const detail = await waitForScreen(stdout, screen => screen.includes("∴ THINKING_BODY_SHOULD_STAY_HIDDEN"))
+    const detailLines = detail.split("\n")
+    const detailRow = detailLines.findIndex(line => line.includes("∴"))
+    const column = detailLines[detailRow]!.indexOf("THINKING_BODY")
+    const display = ink as unknown as { frontFrame: Frame }
+    const initialStyle = cellAt(display.frontFrame.screen, column, detailRow)?.styleId
+    ink?.dispatchHover(column, detailRow)
+    await Bun.sleep(80)
+    expect(cellAt(display.frontFrame.screen, column, detailRow)?.styleId).toBe(initialStyle)
+    expect(ink?.dispatchClick(column, detailRow)).toBe(false)
+    await Bun.sleep(80)
+    expect(await waitForScreen(stdout, screen => screen.includes("∴ THINKING_BODY_SHOULD_STAY_HIDDEN"))).toBe(detail)
+    instance.rerender(view("prompt"))
+    await Bun.sleep(80)
     const expandedLines = expanded.split("\n")
-    const expandedRow = expandedLines.findIndex((line) => line.includes("Thinking"))
-    expect(ink?.dispatchClick(expandedLines[expandedRow]!.indexOf("Thinking"), expandedRow)).toBe(true)
+    const expandedRow = expandedLines.findIndex((line) => line.includes("∴"))
+    expect(ink?.dispatchClick(expandedLines[expandedRow]!.indexOf("∴"), expandedRow)).toBe(true)
     const recollapsed = await waitForScreen(stdout, (screen) => screen.includes("Thought for 3s") && !screen.includes("THINKING_BODY_SHOULD_STAY_HIDDEN"))
     expect(recollapsed).toContain("Thought for 3s")
   } finally {
@@ -2285,7 +2302,7 @@ test("an AP-sized projected image Read group stays nonblank through expansion, s
     frameEvents.length = 0
     const wheel = initWheelAccel(false, 1)
     for (let index = 0; index < 180; index++) {
-      if (scrollRef.current) scrollUp(scrollRef.current, computeWheelStep(wheel, -1, index * 10))
+      if (scrollRef.current) scrollWheelBy(scrollRef.current, -computeWheelStep(wheel, -1, index * 10))
     }
     const blankSamples: number[] = []
     for (let waited = 0; waited < 2_000; waited += 20) {
@@ -2403,7 +2420,7 @@ test("a 600-message CCB transcript stays nonblank during burst scrolling", async
 
     const wheel = initWheelAccel(false, 1)
     for (let index = 0; index < 300; index++) {
-      if (scrollRef.current) scrollUp(scrollRef.current, computeWheelStep(wheel, -1, index * 10))
+      if (scrollRef.current) scrollWheelBy(scrollRef.current, -computeWheelStep(wheel, -1, index * 10))
     }
     let earliestVisible = 599
     const blankSamples: number[] = []

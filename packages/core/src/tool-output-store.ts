@@ -1,9 +1,9 @@
 export * as ToolOutputStore from "./tool-output-store"
 
 import path from "path"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { constants } from "node:fs"
-import { mkdir, open, unlink } from "node:fs/promises"
+import { mkdir, open, rename, unlink, writeFile } from "node:fs/promises"
 import { Context, Duration, Effect, Layer, Option, Schedule, Schema, Semaphore } from "effect"
 import { Config } from "./config"
 import { FSUtil } from "./fs-util"
@@ -70,6 +70,11 @@ export class StorageError extends Schema.TaggedErrorClass<StorageError>()("ToolO
 export type Error = StorageError
 
 export interface Interface {
+  readonly taskFile?: (sessionID: string, taskID: string) => {
+    readonly path: string
+    readonly prepare: Effect.Effect<void, Error>
+    readonly complete: (text: string) => Effect.Effect<void, Error>
+  }
   readonly limits: () => Effect.Effect<{ readonly maxLines: number; readonly maxBytes: number }>
   readonly persist: (input: PersistInput) => Effect.Effect<PersistedResult, Error>
   readonly read?: (filepath: string) => Effect.Effect<string, Error>
@@ -373,7 +378,31 @@ const layer = Layer.effect(
         },
         catch: (cause) => new StorageError({ operation: "read", cause }),
       })
-    return Service.of({ limits, persist, capture, read, bound, cleanup })
+    const taskFile = (sessionID: string, taskID: string) => {
+      const key = createHash("sha256").update(JSON.stringify([sessionID, taskID])).digest("hex")
+      const file = path.join(directory, `tool_${key}.txt`)
+      return {
+        path: file,
+        // A very short job can finish before its launch response is delivered.
+        // Preparing the path must never truncate an already committed result.
+        prepare: Effect.tryPromise(async () => {
+          await mkdir(directory, { recursive: true })
+          const handle = await open(file, constants.O_CREAT | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0), 0o600)
+          await handle.close()
+        }).pipe(Effect.mapError((cause) => new StorageError({ operation: "write", cause }))),
+        complete: (text: string) => Effect.tryPromise(async () => {
+          await mkdir(directory, { recursive: true })
+          const temp = path.join(directory, `tool_${randomUUID()}.tmp`)
+          try {
+            await writeFile(temp, text, { flag: "wx", mode: 0o600 })
+            await rename(temp, file)
+          } finally {
+            await unlink(temp).catch(error => { if (error.code !== "ENOENT") throw error })
+          }
+        }).pipe(Effect.mapError((cause) => new StorageError({ operation: "write", cause }))),
+      }
+    }
+    return Service.of({ limits, persist, capture, read, bound, cleanup, taskFile })
   }),
 )
 

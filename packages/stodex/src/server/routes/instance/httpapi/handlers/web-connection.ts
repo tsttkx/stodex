@@ -114,12 +114,12 @@ export const webConnectionHandlers = HttpApiBuilder.group(RootHttpApi, "webConne
             ancestry.push(yield* sessions.get(current.parentID!))
           }
           const target = ancestry.at(-1)!
-          const binding = WebSessionHost.owner(target)
+          const placement = yield* sessions.webHostPlacement(target.id)
+          const binding = placement.id
           if (binding === owner) {
             if (binding !== target.id) yield* Effect.promise(() => SessionHost.share(SessionV2.ID.make(owner)))
             return { connection: null }
           }
-          const placement = binding === target.id ? target : yield* sessions.get(SessionV2.ID.make(binding))
           const connection = yield* hosts.ensure({ sessionID: placement.id, directory: placement.location.directory })
           if (binding !== target.id) yield* Effect.promise(() => SessionHost.share(placement.id))
           return { connection: { url: connection.url, authorization: connection.headers.Authorization! } }

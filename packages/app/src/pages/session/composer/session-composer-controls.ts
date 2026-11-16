@@ -1,4 +1,4 @@
-import { webDirectoryStatus } from "@/utils/web-directory-status"
+import { webDirectoryAllowsChat, webDirectoryStatus } from "@/utils/web-directory-status"
 import { base64Encode } from "@stodex-ai/core/util/encode"
 import { createQuery } from "@tanstack/solid-query"
 import { useLocation, useNavigate, useSearchParams } from "@solidjs/router"
@@ -36,7 +36,9 @@ export function createPromptInputController(input: {
   const sdk = useSDK()
   const platform = usePlatform()
   const directoryReady = () =>
-    platform.platform !== "web" || webDirectoryStatus(sync().data.path, sdk().directory) === "available"
+    platform.platform !== "web" || (input.sessionID()
+      ? webDirectoryAllowsChat(sync().data.path, sdk().directory)
+      : webDirectoryStatus(sync().data.path, sdk().directory) === "available")
   const view = layout.view(input.sessionKey)
   const agentsQuery = createQuery(() => ({
     ...input.queryOptions.agents(pathKey(sdk().directory)),

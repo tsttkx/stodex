@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { Dialog } from "@stodex-ai/ui/dialog"
 import { List } from "@stodex-ai/ui/list"
 import { Switch } from "@stodex-ai/ui/switch"
@@ -54,6 +55,7 @@ export const DialogManageModels: Component = () => {
       }
     >
       <List
+        loadingMessage={<WebLoading />}
         class="px-3"
         search={{ placeholder: language.t("dialog.model.search.placeholder"), autofocus: true }}
         emptyMessage={language.t("dialog.model.empty")}
@@ -200,8 +202,7 @@ export const DialogManageModelsV2: Component = () => {
               when={!list.grouped.loading}
               fallback={
                 <div class="settings-v2-models-status">
-                  {language.t("common.loading")}
-                  {language.t("common.loading.ellipsis")}
+                  <WebLoading fill />
                 </div>
               }
             >

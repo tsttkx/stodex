@@ -1,5 +1,6 @@
 import { describe, expect } from "bun:test"
 import path from "node:path"
+import { mkdir, rmdir, stat } from "node:fs/promises"
 import { Effect, Fiber } from "effect"
 import { SessionSchema } from "@stodex-ai/core/session/schema"
 import { SessionHost } from "../../src/cli/session-host"
@@ -32,6 +33,47 @@ function cleanup(hosts: ReturnType<typeof SessionHost.manager>, sessionID: Sessi
 }
 
 describe("independent Session hosts (real CLI processes)", () => {
+  cliIt.live("Web can continue the same conversation after its project directory is deleted", ({ home, llm }) =>
+    Effect.gen(function* () {
+      const stateDirectory = path.join(home, "deleted-project-hosts")
+      const directory = path.join(home, "deleted-project")
+      const source = SessionSchema.ID.create()
+      const target = SessionSchema.ID.create()
+      const hosts = SessionHost.manager({ stateDirectory, env: isolatedEnv(home, JSON.stringify(testProviderConfig(llm.url))) })
+      yield* Effect.addFinalizer(() => Effect.all([cleanup(hosts, source, stateDirectory), cleanup(hosts, target, stateDirectory)]))
+      yield* Effect.promise(() => mkdir(directory))
+      const a = yield* hosts.ensure({ sessionID: source, directory: home })
+      const model = { providerID: "test", id: "test-model" }
+      yield* llm.pushMatch(hit => Array.isArray(hit.body.tools) && hit.body.tools.length > 0,
+        reply().text("DELETED_PROJECT_CHAT_CONTINUES").stop())
+      yield* Effect.promise(async () => {
+        const headers = { ...a.headers, Origin: a.url, "Content-Type": "application/json" }
+        const created = await fetch(`${a.url}/api/session`, {
+          method: "POST", headers, body: JSON.stringify({ id: target, location: { directory }, model }),
+        })
+        expect(created.ok).toBe(true)
+        // The test owns this empty directory; no recursive removal or user data.
+        expect(path.dirname(directory)).toBe(home)
+        await rmdir(directory)
+        const catalog = await fetch(`${a.url}/config/providers?directory=${encodeURIComponent(directory)}`, { headers: a.headers })
+        expect(catalog.ok).toBe(true)
+        expect(await catalog.json()).toHaveProperty("providers")
+        const admitted = await fetch(`${a.url}/web/session/${target}/submit`, {
+          method: "POST", headers,
+          body: JSON.stringify({ id: "msg_deleted_project_chat", prompt: { text: "Continue our conversation without using files", execution: { interactive: true } }, model, agent: "general" }),
+        })
+        expect(admitted.ok).toBe(true)
+      })
+      yield* pollWithTimeout(Effect.promise(async () => {
+        const response = await fetch(`${a.url}/api/session/${target}/message?limit=10&order=desc`, { headers: a.headers })
+        return JSON.stringify(await response.json()).includes("DELETED_PROJECT_CHAT_CONTINUES") ? true : undefined
+      }), "Deleted project conversation did not reply", "90 seconds")
+      const saved = yield* Effect.promise(async () => (await fetch(`${a.url}/api/session/${target}`, { headers: a.headers })).json())
+      expect(saved.data.location.directory).toBe(directory)
+      expect(yield* Effect.promise(() => stat(directory).then(() => true, () => false))).toBe(false)
+      expect((yield* llm.hits).filter(hit => Array.isArray(hit.body.tools) && hit.body.tools.length > 0)).toHaveLength(1)
+    }), 180_000)
+
   for (const kind of ["recycled", "exited"] as const) {
     cliIt.live(`Web reconnect replaces a ${kind} PID registration without signalling an unrelated process`, ({ home, llm }) =>
       Effect.gen(function* () {
@@ -184,7 +226,7 @@ describe("independent Session hosts (real CLI processes)", () => {
 
   for (const background of [false, true])
     cliIt.live(
-      `terminal leases preserve the shared provider and last exit respects background=${background}`,
+      `terminal leases preserve a live provider through completion and respect background=${background}`,
       ({ home, llm }) =>
         Effect.gen(function* () {
           const sessionID = SessionSchema.ID.create()
@@ -268,11 +310,8 @@ describe("independent Session hosts (real CLI processes)", () => {
           expect((yield* Effect.promise(() => SessionHost.attachment(sessionID, { stateDirectory }))).attached).toBe(
             false,
           )
-          if (!background) {
-            expect(yield* hosts.list()).toEqual([])
-            expect(() => process.kill(host.pid, 0)).toThrow()
-            return
-          }
+          // Last-client retirement is conditional on an idle runtime. A live
+          // provider must settle before an unretained foreground host retires.
           expect((yield* hosts.ensure({ sessionID, directory: home })).pid).toBe(host.pid)
           gate.resolve()
           yield* pollWithTimeout(
@@ -289,6 +328,17 @@ describe("independent Session hosts (real CLI processes)", () => {
           expect(
             (yield* llm.hits).filter((hit) => Array.isArray(hit.body.tools) && hit.body.tools.length > 0),
           ).toHaveLength(1)
+          if (!background) {
+            yield* pollWithTimeout(
+              hosts.stopIfUnattached(sessionID, host.hostID).pipe(
+                Effect.flatMap(() => hosts.list()),
+                Effect.map((list) => list.length === 0 ? true : undefined),
+              ),
+              "Completed foreground host did not retire",
+              "15 seconds",
+            )
+            expect(() => process.kill(host.pid, 0)).toThrow()
+          }
         }),
       150_000,
     )

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'url';
 import { ModalContext } from '../context/modalContext.js';
 import { PromptOverlayProvider, usePromptOverlay, usePromptOverlayDialog } from '../context/promptOverlayContext.js';
 import { useTerminalSize } from '../hooks/useTerminalSize.js';
-import { ScrollBox, type ScrollBoxHandle } from '@anthropic/ink';
+import { ScrollBox, type DOMElement, type ScrollBoxHandle } from '@anthropic/ink';
 import instances from '../ink/instances.js';
 import { Box, Text } from '../ink.js';
 import type { Message } from '../types/message.js';
@@ -37,6 +37,7 @@ export const ScrollChromeContext = createContext<{
 type Props = {
   /** An expanded task list can share the space above the editor with the live status. */
   expandedBottom?: boolean;
+  preserveFooterHeight?: boolean;
   /** Workflow agent pages own an alternate screen even when the host prompt is inline. */
   forceFullscreen?: boolean;
   /** Content that scrolls (messages, tool output) */
@@ -278,7 +279,8 @@ export function computeUnseenDivider(messages: readonly Message[], dividerIndex:
  * so nothing can accidentally render outside it.
  */
 export function FullscreenLayout(t0: Props): React.ReactNode {
-  const $ = c(48) as unknown[] & {
+  const footer = useRef<DOMElement | null>(null);
+  const $ = c(49) as unknown[] & {
   2: (listener: () => void) => () => void;
   0: ({ setStickyPrompt: React.Dispatch<React.SetStateAction<StickyPrompt | null>>; }) | typeof MEMO_CACHE_SENTINEL;
   5: (() => boolean);
@@ -439,11 +441,15 @@ export function FullscreenLayout(t0: Props): React.ReactNode {
     }
     let t17;
     const footerLimit = t0.expandedBottom ? Math.max(1, terminalRows - MODAL_TRANSCRIPT_PEEK) : "50%";
-    if ($[31] !== bottom || $[47] !== footerLimit) {
-      t17 = <Box flexDirection="column" flexShrink={0} width="100%" maxHeight={footerLimit}>{t15}{t16}<Box flexDirection="column" width="100%" flexGrow={1} overflowY="hidden">{bottom}</Box></Box>;
+    // Modal dialogs paint over the footer. Preserve the underlying viewport
+    // while its input handlers are unmounted.
+    const footerHeight = t0.preserveFooterHeight ? footer.current?.yogaNode?.getComputedHeight() : undefined;
+    if ($[31] !== bottom || $[47] !== footerLimit || $[48] !== footerHeight) {
+      t17 = <Box ref={footer} flexDirection="column" flexShrink={0} width="100%" height={footerHeight} maxHeight={footerLimit}>{t15}{t16}<Box flexDirection="column" width="100%" flexGrow={1} overflowY="hidden">{bottom}</Box></Box>;
       $[31] = bottom;
       $[32] = t17;
       $[47] = footerLimit;
+      $[48] = footerHeight;
     } else {
       t17 = $[32];
     }

@@ -384,6 +384,9 @@ describe("BashTool", () => {
             onProgress: () => Effect.void,
           })
           const task = settled.output?.structured as { task_id: string; outputFile: string }
+          const notice = settled.output?.content[0]
+          expect(notice?.type === "text" && notice.text).toContain(task.outputFile)
+          expect(notice?.type === "text" && notice.text).toContain("Use Read")
           yield* Effect.gen(function* () {
             while (true) {
               const output = yield* Effect.promise(async () => {
@@ -797,7 +800,7 @@ describe("BashTool", () => {
               expect(taskID).toEqual(expect.any(String))
               expect(settled.output?.content[0]).toMatchObject({
                 type: "text",
-                text: expect.stringContaining(`Use TaskOutput with task_id '${taskID}'`),
+                text: expect.stringContaining("You will be notified when it completes"),
               })
               expect(progress).toEqual([])
             }),

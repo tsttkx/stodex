@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { createEffect, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useDialogContext } from "@kobalte/core/dialog"
@@ -119,7 +120,7 @@ export function DialogWebTag(props: {
                 />
               </label>
               <Button type="submit" disabled={state.busy}>
-                {language.t(state.busy ? "common.loading" : "web.tag.save")}
+                {state.busy ? <WebLoading /> : language.t("web.tag.save")}
               </Button>
             </form>
           }
@@ -127,7 +128,7 @@ export function DialogWebTag(props: {
           <p>{language.t("web.tag.removeDescription")}</p>
           <div class="flex gap-2">
             <Button disabled={state.busy} onClick={() => void apply(true)}>
-              {language.t(state.busy ? "common.loading" : "web.tag.remove")}
+              {state.busy ? <WebLoading /> : language.t("web.tag.remove")}
             </Button>
             <Button variant="secondary" disabled={state.busy} onClick={() => modal.close()}>
               {language.t("web.tag.keep")}

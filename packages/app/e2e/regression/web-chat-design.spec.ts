@@ -443,6 +443,9 @@ test("narration stays visible and edits open inline diffs or the matching review
   await expect(command.locator(".web-shell-title")).toHaveText("Shell")
   await expect(command.locator(".web-shell-exit")).toHaveText("Exit code 0")
   await expect(command.locator('[data-slot="bash-copy"]')).toBeVisible()
+  const copyBounds = (await command.locator('[data-slot="bash-copy"]').boundingBox())!
+  const outputBounds = (await command.locator('[data-slot="bash-scroll"]').boundingBox())!
+  expect(copyBounds.y + copyBounds.height).toBeLessThanOrEqual(outputBounds.y + 1)
   await command.locator('[data-slot="bash-copy"] button').click()
   await expect(command.locator('[data-slot="bash-copy"] button')).toHaveAttribute("aria-label", "Copied")
   await page.screenshot({ path: ".tmp/edit-layout-shell.png" })

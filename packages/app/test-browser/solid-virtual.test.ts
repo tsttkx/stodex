@@ -61,6 +61,26 @@ test("logical scroll offset includes pending measurement adjustments", () => {
   })
 })
 
+test("remeasuring multiple older replies keeps the reading row mounted before the DOM scroll event", () => {
+  createRoot((dispose) => {
+    const virtualizer = createVirtualizer<HTMLDivElement, HTMLDivElement>({
+      count: 90,
+      getScrollElement: () => null,
+      estimateSize: () => 60,
+      initialOffset: 3000,
+      initialRect: { width: 800, height: 600 },
+      overscan: 0,
+    })
+    virtualizer.shouldAdjustScrollPositionOnItemSizeChange = item => item.index < virtualizer.range!.startIndex
+    expect(virtualizer.getVirtualItems()[0]?.index).toBe(50)
+    for (const [index, height] of [[40, 2400], [44, 24], [48, 1900]]) {
+      virtualizer.resizeItem(index, height)
+      expect(virtualizer.getVirtualItems()[0]?.index).toBe(50)
+    }
+    dispose()
+  })
+})
+
 test("stale pinned indexes do not produce missing virtual items after count shrinks", () => {
   createRoot((dispose) => {
     const [count, setCount] = createSignal(2)

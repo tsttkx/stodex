@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useQueryClient } from "@tanstack/solid-query"
@@ -161,7 +162,7 @@ export function RenameSession(props: {
             {language.t("common.cancel")}
           </Button>
           <Button type="submit" disabled={state.busy || !state.title.trim()}>
-            {language.t(state.busy ? "common.loading" : "common.save")}
+            {state.busy ? <WebLoading /> : language.t("common.save")}
           </Button>
         </div>
       </form>

@@ -8,7 +8,6 @@ import { formatContextTokens } from "@/utils/web-context-format"
 import "./skills.css"
 
 const modes = ["on", "name-only", "user-only", "off"] as const
-const icons = { on: "✔", "name-only": "●", "user-only": "○", off: "✘" }
 
 // Ported from src-ink/skills-panel: search, selection, sorting and serialized mode cycling.
 export function SettingsSkills(props: {
@@ -43,7 +42,7 @@ export function SettingsSkills(props: {
     const query = state.query.trim().toLocaleLowerCase()
     return items()
       .filter((item) =>
-        `${item.skill.name} ${item.skill.description ?? ""} ${item.source}`.toLocaleLowerCase().includes(query),
+        `${item.skill.name} ${item.skill.description ?? ""} ${item.source} ${language.t(`web.skills.source.${item.source}`)}`.toLocaleLowerCase().includes(query),
       )
       .toSorted(
         (a, b) => (state.sort === "tokens" ? b.tokens - a.tokens : 0) || a.skill.name.localeCompare(b.skill.name),
@@ -155,19 +154,17 @@ export function SettingsSkills(props: {
                     data-skill-name={name}
                     data-mode={mode()}
                     data-selected={selected()?.skill.name === name}
-                    aria-label={`${name}: ${mode()}`}
+                    aria-label={`${name}: ${language.t(`web.skills.mode.${mode()}`)}`}
                     aria-busy={!!state.pending[name]}
                     title={item().skill.location}
                     onFocus={() => setState("selected", name)}
                     onClick={() => cycle(item().skill)}
                   >
-                    <span class="web-settings-skills-mode">
-                      <span aria-hidden="true">{icons[mode()]}</span> {mode()}
-                    </span>
                     <span class="web-settings-skills-name">{name}</span>
                     <span class="web-settings-skills-meta">
-                      {item().source} · ~{formatContextTokens(item().tokens)} tok
+                      {language.t(`web.skills.source.${item().source}`)} · {language.t("web.skills.tokens", { count: formatContextTokens(item().tokens) })}
                     </span>
+                    <span class="web-settings-skills-mode">{language.t(`web.skills.mode.${mode()}`)}</span>
                   </button>
                 )
               }}

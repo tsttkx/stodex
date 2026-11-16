@@ -93,7 +93,7 @@ for (const size of [
         .locator('[data-action="prompt-model"] .web-model-name')
         .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
     ).toBe(true)
-    await expect(composer.locator('[data-action="prompt-model-variant"]')).toHaveText("高")
+    await expect(composer.locator('[data-action="prompt-model-variant"]')).toHaveText("high")
     await page.screenshot({ path: info.outputPath("composer.png"), animations: "disabled" })
     await composer.locator(".prompt-attachment-remove").click()
     await expect(composer.locator('[data-component="prompt-attachment"]')).toHaveCount(0)
@@ -106,20 +106,20 @@ test("effort slider uses real levels, persists selection, resets to model defaul
 }, info) => {
   await setup(page)
   const trigger = page.locator('[data-action="prompt-model-variant"]')
-  await expect(trigger).toHaveText("高")
+  await expect(trigger).toHaveText("high")
   await trigger.click()
   const slider = page.getByRole("slider", { name: "选择推理强度" })
   await expect(slider).toHaveAttribute("max", "3")
-  await expect(slider).toHaveAttribute("aria-valuetext", "高")
+  await expect(slider).toHaveAttribute("aria-valuetext", "high")
   await slider.press("End")
-  await expect(trigger).toHaveText("极高")
+  await expect(trigger).toHaveText("xhigh")
   await page.screenshot({ path: info.outputPath("effort.png"), animations: "disabled" })
   await slider.press("Escape")
   await page.reload()
-  await expect(trigger).toHaveText("极高")
+  await expect(trigger).toHaveText("xhigh")
   await trigger.click()
   await page.getByRole("button", { name: "恢复模型默认强度" }).click()
-  await expect(slider).toHaveAttribute("aria-valuetext", "高")
+  await expect(slider).toHaveAttribute("aria-valuetext", "high")
   await page.locator(".web-effort-heading h2").click()
   await page.screenshot({ path: info.outputPath("effort-default.png"), animations: "disabled" })
   await page.locator(".web-effort-model").click()
@@ -128,7 +128,7 @@ test("effort slider uses real levels, persists selection, resets to model defaul
   await page.locator('.web-composer-model-menu [data-option-key="stodex:claude-opus-4-6"]').hover()
   await expect(page.locator(".web-composer-model-menu")).toBeVisible()
   await page.locator('.web-composer-model-menu [data-option-key="stodex:claude-opus-4-6"]').click()
-  await expect(trigger).toHaveText("高")
+  await expect(trigger).toHaveText("high")
 })
 
 test.describe("compact composer usage tooltip", () => {
@@ -140,7 +140,7 @@ test.describe("compact composer usage tooltip", () => {
     await ring.hover()
     const tooltip = page.locator(".web-composer-context-tooltip")
     await expect(tooltip).toContainText("5% 已用")
-    await expect(tooltip).toContainText("已用 52k 标记，共 1m")
+    await expect(tooltip).toContainText("已用 52k token，共 1m")
     const ringBounds = (await ring.boundingBox())!
     const center = ringBounds.x + ringBounds.width / 2
     const centers = await tooltip.locator(":scope > div > div").evaluateAll((rows) =>

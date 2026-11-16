@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { createEffect, createMemo, For, onCleanup, onMount, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import type { ConfigPermissionSourceGetResponse, PermissionActionConfig, PermissionSavedInfo } from "@stodex-ai/sdk/v2"
@@ -268,7 +269,9 @@ export function DialogWebPermissions(props: { sdk: DirectorySDK; server: ServerS
           <p role="alert">{state.error}</p>
         </Show>
         <Show when={state.loading}>
-          <p role="status">{language.t("common.loading")}</p>
+          <p>
+            <WebLoading fill />
+          </p>
         </Show>
         <Show when={!state.loading && !state.data}>
           <button onClick={() => void reload()}>{language.t("common.refresh")}</button>

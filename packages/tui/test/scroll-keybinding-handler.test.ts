@@ -24,3 +24,12 @@ test("the Claude scroll speed setting gives three rows per ordinary wheel tick",
     else process.env.CLAUDE_CODE_SCROLL_SPEED = previous
   }
 })
+
+test("Windows Terminal wheel packets keep their reported distance regardless of batching", () => {
+  const wheel = initWheelAccel(false, 1, true)
+  for (const direction of [-1, 1, -1] as const) {
+    expect(Array.from({ length: 40 }, (_, i) => computeWheelStep(wheel, direction, i * 2))).toEqual(Array(40).fill(1))
+  }
+  const half = initWheelAccel(false, 0.5, true)
+  expect([1, 2, 3, 4].map(i => computeWheelStep(half, 1, i))).toEqual([0, 1, 0, 1])
+})

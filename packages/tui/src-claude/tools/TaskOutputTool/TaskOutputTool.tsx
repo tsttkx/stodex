@@ -3,6 +3,7 @@ const MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 import React from 'react';
 import { z } from 'zod/v4';
 import { FallbackToolUseErrorMessage } from '../../components/FallbackToolUseErrorMessage.js';
+import { renderToolUseTag } from './UI.js';
 import { FallbackToolUseRejectedMessage } from '../../components/FallbackToolUseRejectedMessage.js';
 import { MessageResponse } from '../../components/MessageResponse.js';
 import { Box, Text } from '../../ink.js';
@@ -316,12 +317,7 @@ export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool
     }
     return '';
   },
-  renderToolUseTag(input) {
-    if (!input.task_id) {
-      return null;
-    }
-    return <Text dimColor> {input.task_id}</Text>;
-  },
+  renderToolUseTag,
   renderToolUseProgressMessage(progressMessages) {
     const lastProgress = progressMessages[progressMessages.length - 1];
     const progressData = lastProgress?.data as {

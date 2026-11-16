@@ -69,12 +69,12 @@ export function createTimelineModel(input: {
     const id = input.sessionID()
     return id ? sync().session.history.loading(id) : false
   })
-  const loadOlder = async (options?: { before?: () => void; after?: (done: boolean) => void }) => {
+  const loadOlder = async (options?: { count?: number; before?: () => void; after?: (done: boolean) => void }) => {
     return loadOlderTimeline({
       sessionID: input.sessionID,
       more,
       loading,
-      loadMore: (sessionID) => sync().session.history.loadMore(sessionID),
+      loadMore: (sessionID) => sync().session.history.loadMore(sessionID, options?.count),
       before: options?.before,
       after: options?.after,
     })

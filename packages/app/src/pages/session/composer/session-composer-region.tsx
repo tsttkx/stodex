@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { Show, type JSX } from "solid-js"
 import { useLanguage } from "@/context/language"
 import { useSettings } from "@/context/settings"
@@ -109,7 +110,7 @@ export function SessionComposerRegion(props: {
                   class="w-full min-h-32 md:min-h-40 rounded-md border border-border-weak-base bg-background-base/50 px-4 py-3 text-text-weak whitespace-pre-wrap pointer-events-none"
                   style={{ "margin-top": `${-36 * controller.dockProgress()}px` }}
                 >
-                  {controller.handoffPrompt() || language.t("prompt.loading")}
+                  {controller.handoffPrompt() || <WebLoading label={language.t("prompt.loading")} />}
                 </div>
               </>
             }

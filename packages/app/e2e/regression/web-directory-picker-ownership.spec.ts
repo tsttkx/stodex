@@ -15,71 +15,48 @@ const available = session({
   directory: existing,
   title: "Existing history",
 })
-const otherServer = new URL(fixture.serverKey)
-otherServer.hostname = "127.0.0.2"
 const href = (id: string) => `/server/${base64Encode(fixture.serverKey)}/session/${id}`
 
-for (const entry of ["Home rail", "Home project"] as const) {
-  for (const action of [
-    "switch project",
-    "project round trip",
-    "switch server",
-    "server round trip",
-    "cancel",
-  ] as const) {
-    test(`${entry} directory picker ignores ${action} results without creating a draft`, async ({ page }) => {
+// The Web start page uses the shared sidebar, not the desktop Home project grid.
+for (const entry of ["saved session", "start page"] as const) {
+  for (const action of ["switch session", "session round trip", "cancel"] as const) {
+    test(`${entry} project picker ignores ${action} results without creating a draft`, async ({ page }) => {
       const state = await setup(page)
-      await page.locator(".web-brand").click()
-      const project = (name: string) => page.locator('[data-component="home-project-row"]').filter({ hasText: name })
-      const server = (url: string) =>
-        page
-          .getByRole("button")
-          .filter({ has: page.locator('[data-action="home-server-collapse"]') })
-          .filter({ hasText: new URL(url).host })
-      await expect(project("Removed picker project").first()).toHaveAttribute("aria-current", "page")
-      if (entry === "Home rail")
-        await page.locator(".web-sidebar-actions").getByRole("button", { name: "New session", exact: true }).click()
-      if (entry === "Home project") {
-        await project("Removed picker project").first().hover()
-        await project("Removed picker project")
-          .first()
-          .locator("..")
-          .locator('[data-action="home-project-new-session"]')
-          .click()
-      }
+      if (entry === "start page") await page.goto("/")
+      if (entry === "start page") await expect(page).toHaveURL(/\/new-session(?:\?|$)/)
+      const start = new URL(page.url()).pathname
+      const drafts = await page.evaluate(() =>
+        (JSON.parse(localStorage.getItem("stodex.window.browser.dat:tabs") ?? "[]") as { type: string }[])
+          .filter(tab => tab.type === "draft").length)
+      const projects = page.getByRole("button", { name: "Projects", exact: true })
+      if (await projects.getAttribute("aria-expanded") !== "true") await projects.click()
+      const project = page.locator('[data-component="web-history-directory"]').filter({ hasText: "Removed picker project" })
+      await expect(project).toHaveCount(1)
+      await project.hover()
+      await project.locator('[data-action="history-directory-new"]').click()
       try {
         await state.reached.promise
-        if (action === "switch project" || action === "project round trip") {
-          await project("Existing picker project").first().click()
-          await expect(project("Existing picker project").first()).toHaveAttribute("aria-current", "page")
+        if (action !== "cancel") {
+          const row = page.locator(`[data-action="history-session-select"][href="${href(available.id)}"]`)
+          await expandHistorySession(row)
+          await row.click()
+          await expect(page).toHaveURL(href(available.id))
         }
-        if (action === "project round trip") {
-          await project("Removed picker project").first().click()
-          await expect(project("Removed picker project").first()).toHaveAttribute("aria-current", "page")
+        if (action === "session round trip") {
+          const row = page.locator(`[data-action="history-session-select"][href="${href(saved.id)}"]`)
+          await expandHistorySession(row)
+          await row.click()
+          await expectSavedChat(page)
         }
-        if (action === "switch server" || action === "server round trip") {
-          await server(otherServer.origin).click()
-          await expect(page.locator('[data-component="home-project-row"][aria-current="page"]')).toHaveCount(0)
-        }
-        if (action === "server round trip") {
-          await server(fixture.serverKey).click()
-          await project("Removed picker project").first().click()
-          await expect(project("Removed picker project").first()).toHaveAttribute("aria-current", "page")
-        }
-        const response = page.waitForResponse(
-          (response) =>
-            new URL(response.url()).pathname === "/native/directory-picker" && response.request().method() === "POST",
+        const response = page.waitForResponse(response =>
+          new URL(response.url()).pathname === "/native/directory-picker" && response.request().method() === "POST",
         )
         state.gate.resolve(action === "cancel" ? null : [selected])
         await (await response).finished()
-        await expectNoDraft(page, "/")
+        await expectNoDraft(page, action === "cancel" ? start : href(action === "switch session" ? available.id : saved.id), drafts)
         expect(state.pickerCalls).toBe(1)
         expect(state.creates).toEqual([])
         expect(state.unavailableRuntimeRequests).toEqual([])
-        if (action === "switch server") await server(fixture.serverKey).click()
-        await expandHistorySession(page.locator(`[data-action="history-session-select"][href="${href(saved.id)}"]`))
-        await page.locator(`[data-action="history-session-select"][href="${href(saved.id)}"]`).click()
-        await expect(page.locator('[data-component="web-directory-unavailable"]')).toContainText(removed)
       } finally {
         state.gate.resolve(null)
       }
@@ -87,34 +64,7 @@ for (const entry of ["Home rail", "Home project"] as const) {
   }
 }
 
-test("session directory picker ignores a response after navigating away and back to the same session", async ({
-  page,
-}) => {
-  const state = await setup(page)
-  await page.locator(".web-sidebar-actions").getByRole("button", { name: "New session", exact: true }).click()
-  try {
-    await state.reached.promise
-    await expandHistorySession(page.locator(`[data-action="history-session-select"][href="${href(available.id)}"]`))
-    await page.locator(`[data-action="history-session-select"][href="${href(available.id)}"]`).click()
-    await expect(page).toHaveURL(href(available.id))
-    await expandHistorySession(page.locator(`[data-action="history-session-select"][href="${href(saved.id)}"]`))
-    await page.locator(`[data-action="history-session-select"][href="${href(saved.id)}"]`).click()
-    await expect(page.locator('[data-component="web-directory-unavailable"]')).toBeVisible()
-    const response = page.waitForResponse(
-      (response) =>
-        new URL(response.url()).pathname === "/native/directory-picker" && response.request().method() === "POST",
-    )
-    state.gate.resolve([selected])
-    await (await response).finished()
-    await expectNoDraft(page, href(saved.id))
-    expect(state.creates).toEqual([])
-    expect(state.unavailableRuntimeRequests).toEqual([])
-  } finally {
-    state.gate.resolve(null)
-  }
-})
-
-async function expectNoDraft(page: Page, pathname: string) {
+async function expectNoDraft(page: Page, pathname: string, drafts: number) {
   const frames = await page.evaluate(async () => {
     const frames: { pathname: string; drafts: number }[] = []
     for (let index = 0; index < 12; index++) {
@@ -124,7 +74,13 @@ async function expectNoDraft(page: Page, pathname: string) {
     }
     return frames
   })
-  expect(frames).toEqual(Array.from({ length: 12 }, () => ({ pathname, drafts: 0 })))
+  expect(frames).toEqual(Array.from({ length: 12 }, () => ({ pathname, drafts })))
+}
+
+async function expectSavedChat(page: Page) {
+  await expect(page.locator('[data-component="session-timeline"]')).toContainText("Saved history")
+  await expect(page.locator('[data-component="web-directory-unavailable"]')).toHaveCount(0)
+  await expect(page.locator('[data-component="prompt-input"]')).toHaveAttribute("contenteditable", "true")
 }
 
 async function setup(page: Page) {
@@ -190,21 +146,20 @@ async function setup(page: Page) {
     if (
       url.pathname === `/api/session/${saved.id}/runtime/open` ||
       (directory === removed &&
-        /^\/(provider|agent|mcp|lsp|file|find|pty|command|api\/reference)(\/|$)/.test(url.pathname))
+        /^\/(mcp|lsp|file|find|pty|command|api\/reference)(\/|$)/.test(url.pathname))
     )
       state.unavailableRuntimeRequests.push(`${request.method()} ${url.pathname}`)
   })
-  await page.addInitScript((other) => {
+  await page.addInitScript(() => {
     localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } }))
     localStorage.setItem("stodex.global.dat:language", JSON.stringify({ locale: "en" }))
-    localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [other] }))
-  }, otherServer.origin)
+  })
   await page.goto(href(available.id))
   await expect(page.locator('[data-component="session-timeline"]')).toContainText("Saved history")
   await expandHistorySession(page.locator(`[data-action="history-session-select"][href="${href(available.id)}"]`))
   await page.locator(`[data-action="history-session-select"][href="${href(available.id)}"]`).click()
   await expandHistorySession(page.locator(`[data-action="history-session-select"][href="${href(saved.id)}"]`))
   await page.locator(`[data-action="history-session-select"][href="${href(saved.id)}"]`).click()
-  await expect(page.locator('[data-component="web-directory-unavailable"]')).toBeVisible()
+  await expectSavedChat(page)
   return state
 }

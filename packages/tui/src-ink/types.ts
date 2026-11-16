@@ -67,6 +67,7 @@ export type TuiInput = {
     }>
     cancel: () => void
   }
+  claimAutoModeNotice?: () => boolean
   saveTheme?: (setting: ThemeSetting) => void
   saveSyntaxHighlightingDisabled?: (disabled: boolean) => void
   pluginHost?: unknown

@@ -1,13 +1,53 @@
 import { describe, expect, test } from "bun:test"
-import { knownFileLink, localFileLink, previewFileLink, previewImageSource, recordedFilePaths } from "./web-file-link"
+import {
+  knownFileLink,
+  localFileLink,
+  previewFileLink,
+  previewImageSource,
+  recordedFilePaths,
+  sourceFile,
+} from "./web-file-link"
 import type { ToolPart } from "@stodex-ai/sdk/v2"
 
+test("source files stay source while rendered documents retain their preview entry", () => {
+  for (const path of [
+    "counter.js",
+    "types.TS",
+    "styles.css",
+    "image.svg",
+    "service.py",
+    "package.json",
+    "rules.yaml",
+    "paper.tex",
+  ])
+    expect(sourceFile(path)).toBe(true)
+  for (const path of ["page.html", "page.HTM", "notes.md", "report.pdf", "picture.png", "output.txt"])
+    expect(sourceFile(path)).toBe(false)
+})
+
 test("legacy completed shell deliveries supply literal paths without evaluating expressions", () => {
-  const part: ToolPart = { id: "p", sessionID: "s", messageID: "m", callID: "c", type: "tool", tool: "bash", state: {
-    status: "completed", input: { command: `python convert.py 'C:\\Users\\PC\\Downloads\\试卷（模板版）.md'; cat '/Users/ts/Downloads/notes.md'; cat "$dir/secret.md"` },
-    output: "", title: "", metadata: {}, time: { start: 1, end: 2 },
-  } }
-  expect(recordedFilePaths([part])).toEqual(["C:\\Users\\PC\\Downloads\\试卷（模板版）.md", "/Users/ts/Downloads/notes.md"])
+  const part: ToolPart = {
+    id: "p",
+    sessionID: "s",
+    messageID: "m",
+    callID: "c",
+    type: "tool",
+    tool: "bash",
+    state: {
+      status: "completed",
+      input: {
+        command: `python convert.py 'C:\\Users\\PC\\Downloads\\试卷（模板版）.md'; cat '/Users/ts/Downloads/notes.md'; cat "$dir/secret.md"`,
+      },
+      output: "",
+      title: "",
+      metadata: {},
+      time: { start: 1, end: 2 },
+    },
+  }
+  expect(recordedFilePaths([part])).toEqual([
+    "C:\\Users\\PC\\Downloads\\试卷（模板版）.md",
+    "/Users/ts/Downloads/notes.md",
+  ])
   expect(recordedFilePaths([{ ...part, state: { status: "pending", input: part.state.input, raw: "" } }])).toEqual([])
 })
 
@@ -20,7 +60,9 @@ test("resolves recorded session documents outside the workspace without guessing
   expect(knownFileLink(name, [path, `D:/other/${name}`], "D:/project")).toBeUndefined()
   expect(knownFileLink(name, [], "D:/project")).toBeUndefined()
   expect(knownFileLink(name, [`C:/Users/../Downloads/${name}`], "D:/project")).toBeUndefined()
-  expect(knownFileLink("notes.md", ["/Users/ts/Downloads/notes.md"], "/Users/ts/project")).toBe("/Users/ts/Downloads/notes.md")
+  expect(knownFileLink("notes.md", ["/Users/ts/Downloads/notes.md"], "/Users/ts/project")).toBe(
+    "/Users/ts/Downloads/notes.md",
+  )
 })
 
 describe("message file targets", () => {

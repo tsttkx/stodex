@@ -1,4 +1,5 @@
-import { webDirectoryStatus } from "@/utils/web-directory-status"
+import { webDirectoryAllowsChat, webDirectoryStatus } from "@/utils/web-directory-status"
+import "./web-loading-ring.css"
 import { useFilteredList } from "@stodex-ai/ui/hooks"
 import { useSpring } from "@stodex-ai/ui/motion-spring"
 import {
@@ -232,7 +233,9 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const platform = usePlatform()
   const directoryReady = () =>
     !props.disabled &&
-    (platform.platform !== "web" || webDirectoryStatus(sync().data.path, sdk().directory) === "available")
+    (platform.platform !== "web" || (props.controls.session.id
+      ? webDirectoryAllowsChat(sync().data.path, sdk().directory)
+      : webDirectoryStatus(sync().data.path, sdk().directory) === "available"))
   const [lifetime, setLifetime] = createStore({ active: true })
   onCleanup(() => setLifetime("active", false))
   const tabs = () => props.controls.session.tabs
@@ -1398,11 +1401,9 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     if (catalogPending()) {
       event.preventDefault()
       showToast({
-        title: language.t(
-          !directoryReady() && webDirectoryStatus(sync().data.path, sdk().directory)
-            ? "web.directory.unavailable.title"
-            : "common.loading",
-        ),
+        title: !directoryReady() && webDirectoryStatus(sync().data.path, sdk().directory)
+          ? language.t("web.directory.unavailable.title")
+          : <span class="web-loading" role="status" aria-label={language.t("common.loading")}><span class="web-loading-ring" aria-hidden="true" /></span>,
       })
       return
     }

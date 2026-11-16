@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { createEffect, onCleanup, onMount, Show, useContext } from "solid-js"
 import { Portal } from "solid-js/web"
 import { createStore } from "solid-js/store"
@@ -215,7 +216,7 @@ export default function WebFileEditor(props: {
         </div>
       </Show>
       <Show when={!state.ready && !state.error}>
-        <div role="status">{language.t("common.loading")}</div>
+        <WebLoading fill />
       </Show>
       <div ref={host} data-slot="editor-host" />
       <div data-slot="editor-statusbar">

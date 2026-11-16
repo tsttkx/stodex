@@ -6,6 +6,11 @@ export function webDirectoryStatus(path: Path, directory: string) {
   return path.directoryStatus ?? "available"
 }
 
+export function webDirectoryAllowsChat(path: Path, directory: string) {
+  const status = webDirectoryStatus(path, directory)
+  return status === "available" || status === "missing"
+}
+
 function directoryIdentity(directory: string) {
   const key = pathKey(directory)
   return /^[a-z]:/i.test(key) || key.startsWith("//") ? key.toLowerCase() : key

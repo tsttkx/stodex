@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { AssistantMessage, Session } from "@stodex-ai/sdk/v2/client"
 import { aggregateStats, type WebStatsHistory } from "./web-stats"
+import { usageTrend } from "./web-usage-trend"
 
 const now = new Date(2026, 9, 7, 12).getTime()
 const session: Session = {
@@ -36,6 +37,23 @@ function message(
 }
 
 describe("Web CLI statistics aggregation", () => {
+  test("custom dates include both endpoints and preserve inactive days and weighted cache rates", () => {
+    const period = { start: "2026-10-02", end: "2026-10-05" }
+    const history = [{ session, messages: [message(1), message(2), message(5), message(6)] }]
+    const stats = aggregateStats(history, period, now)
+    expect(stats.modelUsage.luna).toMatchObject({ requests: 2, priced: 2, inputTokens: 200, outputTokens: 40 })
+    const daily = usageTrend(stats.hourlyUsage, period)
+    expect(daily.points.map((p) => p.input)).toEqual([100, 0, 0, 100])
+    expect(daily.points.map((p) => p.hit)).toEqual([10 / 115, undefined, undefined, 10 / 115])
+    const single = usageTrend(stats.hourlyUsage, { start: period.start, end: period.start })
+    expect(single.hourly).toBe(true)
+    expect(single.points[10]).toMatchObject({ input: 100, read: 10, priced: 1, cost: 0.25 })
+    const long = usageTrend(stats.hourlyUsage, { start: "2025-10-01", end: "2026-10-31" })
+    expect(long.monthly).toBe(true)
+    expect(long.points).toHaveLength(13)
+    expect(long.points.at(-1)).toMatchObject({ input: 200, read: 20 })
+  })
+
   test("7 days, 30 days and all use message dates when one session resumes later", () => {
     const history: WebStatsHistory = [{ session, messages: [message(-40), message(-10), message(1), message(7)] }]
     expect(aggregateStats(history, "7d", now)).toMatchObject({

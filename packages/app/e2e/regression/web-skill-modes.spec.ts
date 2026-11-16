@@ -104,6 +104,10 @@ async function setup(
       })
     },
   )
+  await page.addInitScript((server) => {
+    localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [server] }))
+    localStorage.setItem("stodex.global.dat:language", JSON.stringify({ locale: "en" }))
+  }, fixture.serverKey)
   await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${fixture.sourceID}`)
   return { state, gate, applied: applied.promise }
 }

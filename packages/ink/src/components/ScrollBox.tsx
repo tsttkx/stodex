@@ -164,7 +164,7 @@ function ScrollBox({
       },
       preserveScrollAnchor(el, offset) {
         const box = domRef.current
-        if (box?.stickyScroll === false && !box.pendingScrollDelta && !box.scrollAnchor) {
+        if (box?.stickyScroll === false && !box.scrollAnchor) {
           box.scrollAnchor = { el, offset, preserve: true }
         }
       },
@@ -172,8 +172,8 @@ function ScrollBox({
         const el = domRef.current
         if (!el) return
         el.stickyScroll = false
-        // Wheel input cancels any in-flight anchor seek — user override.
-        el.scrollAnchor = undefined
+        // Cancel explicit seeks. Layout compensation is applied before the wheel delta.
+        if (!el.scrollAnchor?.preserve) el.scrollAnchor = undefined
         // Accumulate in pendingScrollDelta; renderer drains it at a capped
         // rate so fast flicks show intermediate frames. Pure accumulator:
         // scroll-up followed by scroll-down naturally cancels.

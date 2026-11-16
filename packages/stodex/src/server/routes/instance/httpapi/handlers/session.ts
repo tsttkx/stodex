@@ -247,12 +247,22 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     }) {
       // Ordinary attachment confirms its effective mode and rules in the same
       // durable transaction. Other PATCH operations retain their full startup barrier.
-      if (ctx.payload.permissionMode === undefined || ctx.payload.title !== undefined ||
+      if ((ctx.payload.permissionMode === undefined && (!ctx.payload.turnRecap || ctx.payload.permission !== undefined)) || ctx.payload.title !== undefined ||
         ctx.payload.metadata !== undefined || ctx.payload.time !== undefined) {
         const directory = yield* InstanceState.directory
         yield* instances.load({ directory })
       }
       yield* requireSession(ctx.params.sessionID)
+      const recap = ctx.payload.turnRecap
+      if (recap) {
+        yield* updateMetadata(database, durableEvents, ctx.params.sessionID, metadata => {
+          const saved = metadata.turnRecaps
+          return { ...metadata, turnRecaps: {
+            ...(saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {}),
+            [recap.messageID]: recap.text,
+          } }
+        })
+      }
       if (ctx.payload.title !== undefined) {
         yield* session.setTitle({ sessionID: ctx.params.sessionID, title: ctx.payload.title })
       }

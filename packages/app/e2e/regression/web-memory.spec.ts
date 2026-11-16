@@ -177,16 +177,12 @@ async function setup(page: Page, locked = false) {
 }
 
 async function selectServerSession(page: Page, server: string) {
-  // The sidebar now lists one server's history, not tabs from every server.
-  // Use the real Home server picker while retaining the in-app memory drafts.
-  await page.locator(".web-brand").click()
-  await page
-    .getByRole("button")
-    .filter({ has: page.locator('[data-action="home-server-collapse"]') })
-    .filter({ hasText: new URL(server).host })
-    .click()
-  await page.locator('[data-component="home-session-row"]').filter({ hasText: session().title }).click()
+  // Exercise browser history across server routes without the retired desktop Home grid.
+  await page.evaluate((target) => window.history.pushState(null, "", target), href(sessionID, server))
+  await page.goBack()
+  await page.goForward()
   await expect(page).toHaveURL(href(sessionID, server))
+  await expect(page.locator('[data-component="prompt-input"]')).toBeVisible()
 }
 
 async function open(page: Page) {

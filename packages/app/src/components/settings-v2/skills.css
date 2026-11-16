@@ -37,9 +37,11 @@
   gap: 4px;
 }
 .web-settings-skills-list button {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "name mode" "meta mode";
   align-items: center;
-  gap: 12px;
+  gap: 2px 12px;
   min-width: 0;
   width: 100%;
   text-align: left;
@@ -56,35 +58,19 @@
   outline: 1px solid var(--border-active);
 }
 .web-settings-skills-mode {
-  width: 100px;
-  flex-shrink: 0;
-  font-variant-numeric: tabular-nums;
+  grid-area: mode;
+  color: var(--text-weak);
+  font-size: 13px;
 }
 .web-settings-skills-name {
+  grid-area: name;
   min-width: 0;
   overflow-wrap: anywhere;
 }
 .web-settings-skills-meta {
-  margin-left: auto;
-  text-align: right;
-  flex-shrink: 0;
+  grid-area: meta;
+  overflow-wrap: anywhere;
 }
-.web-settings-skills [data-mode="on"] .web-settings-skills-mode {
-  color: var(--text-success-base);
-}
-.web-settings-skills [data-mode="user-only"] .web-settings-skills-mode {
-  color: var(--text-warning-base);
-}
-.web-settings-skills [data-mode="off"] .web-settings-skills-mode,
 .web-settings-skills [role="alert"] {
   color: var(--text-critical-base);
-}
-@media (max-width: 640px) {
-  .web-settings-skills-list button {
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-  .web-settings-skills-meta {
-    margin-left: 106px;
-  }
 }

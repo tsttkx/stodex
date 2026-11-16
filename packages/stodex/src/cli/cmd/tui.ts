@@ -2,6 +2,7 @@ import { cmd } from "@/cli/cmd/cmd"
 import { Rpc } from "@/util/rpc"
 import { type rpc } from "../tui/worker"
 import path from "path"
+import { writeFileSync } from "node:fs"
 import { fileURLToPath } from "url"
 import { UI } from "@/cli/ui-output"
 import { errorMessage } from "@stodex-ai/tui/util/error"
@@ -251,7 +252,7 @@ export const TuiThreadCommand = cmd({
       })
       .option("auto", {
         type: "boolean",
-        describe: "auto-approve permissions that are not explicitly denied (dangerous!)",
+        describe: "start in Auto mode and review tool permissions automatically",
         default: false,
       })
       .option("yolo", {
@@ -495,6 +496,15 @@ export const TuiThreadCommand = cmd({
             events: transport.events,
             host: local?.host,
             startup,
+            claimAutoModeNotice: () => {
+              try {
+                writeFileSync(path.join(GlobalPaths.Path.state, "auto-mode-notice-seen"), "", { flag: "wx", mode: 0o600 })
+                return true
+              } catch {
+                // Concurrent terminals share the notice. Read-only state still permits startup.
+                return false
+              }
+            },
             saveTheme: (theme) => saveSetting({ theme }),
             saveSyntaxHighlightingDisabled: (disabled) => saveSetting({ syntax_highlighting_disabled: disabled }),
             args: {

@@ -1,8 +1,20 @@
 import { DataProvider } from "@stodex-ai/session-ui/context"
 import { showToast } from "@/utils/toast"
 import { base64Encode } from "@stodex-ai/core/util/encode"
-import { useLocation, useNavigate, useParams } from "@solidjs/router"
-import { type Accessor, createEffect, createMemo, createResource, onCleanup, type ParentProps, Show } from "solid-js"
+import { useLocation, useNavigate, useParams, useSearchParams } from "@solidjs/router"
+import {
+  type Accessor,
+  createEffect,
+  createMemo,
+  createResource,
+  lazy,
+  onCleanup,
+  type ParentProps,
+  Show,
+  Suspense,
+} from "solid-js"
+import { usePlatform } from "@/context/platform"
+import { WebSessionLoading } from "@/components/web-session-loading"
 import { useLanguage } from "@/context/language"
 import { LocalProvider } from "@/context/local"
 import { SDKProvider } from "@/context/sdk"
@@ -13,6 +25,8 @@ import type { ServerConnection } from "@/context/server"
 import { sessionHref } from "@/utils/session-route"
 import { useServerSync } from "@/context/server-sync"
 import { useSettings } from "@/context/settings"
+
+const AgentManager = lazy(() => import("@/components/dialog-web-agent-manager"))
 
 export function DirectoryDataProvider(
   props: ParentProps<{
@@ -27,6 +41,9 @@ export function DirectoryDataProvider(
   const sync = useSync()
   const serverSync = useServerSync()
   const settings = useSettings()
+  const platform = usePlatform()
+  const [query, setQuery] = useSearchParams<{ activity?: string }>()
+  const managing = () => platform.platform === "web" && query.activity === "agents"
   const directory = () => (typeof props.directory === "function" ? props.directory() : props.directory)
   const slug = createMemo(() => base64Encode(directory()))
   const href = (sessionID: string) => {
@@ -72,7 +89,20 @@ export function DirectoryDataProvider(
           onNavigateToSession={(sessionID: string) => navigate(href(sessionID))}
           onSessionHref={href}
         >
-          <LocalProvider>{props.children}</LocalProvider>
+          <LocalProvider>
+            <div
+              style={{ display: "contents", visibility: managing() ? "hidden" : undefined }}
+              inert={managing()}
+              aria-hidden={managing() ? "true" : undefined}
+            >
+              {props.children}
+            </div>
+            <Show when={managing()}>
+              <Suspense fallback={<WebSessionLoading />}>
+                <AgentManager onClose={() => setQuery({ activity: undefined }, { scroll: false, replace: true })} />
+              </Suspense>
+            </Show>
+          </LocalProvider>
         </DataProvider>
       )}
     </Show>

@@ -106,7 +106,7 @@ export interface ToastAction {
 }
 
 export interface ToastOptions {
-  title?: string
+  title?: JSX.Element
   description?: string
   icon?: IconProps["name"]
   variant?: ToastVariant

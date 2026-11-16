@@ -279,6 +279,18 @@ describe("Web current reasoning activity", () => {
     ).toBeUndefined()
   })
 
+  test("plain current activity uses its own first line without requiring a Markdown heading", () => {
+    const parts = [reasoning("current", "reason", "Checking the current files\nDetails stay in the transcript", 2)]
+    expect(rows([assistant("current", 2)], parts).find((row) => row._tag === "Thinking")?.reasoningHeading).toBe(
+      "Checking the current files",
+    )
+    expect(
+      rows([assistant("current", 2)], [reasoning("current", "reason", "  \n ", 2)]).find(
+        (row) => row._tag === "Thinking",
+      )?.reasoningHeading,
+    ).toBeUndefined()
+  })
+
   test("ending the current reasoning replaces the reconciled activity heading", () => {
     const messages = [assistant("current", 2)]
     const parts = [reasoning("current", "reason", "**Current work**", 2)]

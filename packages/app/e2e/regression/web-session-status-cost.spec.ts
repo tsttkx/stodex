@@ -45,7 +45,16 @@ for (const action of ["Enter", "Send"] as const) {
     await page.addInitScript(() =>
       localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } })),
     )
-    await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${fixture.sessions[0]!.id}`)
+    let usageReads = 0
+    await page.route("**/web/activity/usage", (route) => {
+      usageReads++
+      return route.fulfill({ json: [] })
+    })
+    const id = fixture.sessions[0]!.id
+    await Promise.all([
+      page.waitForResponse((response) => new URL(response.url()).pathname === `/api/session/${id}/runtime/open`),
+      page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${id}`),
+    ])
     const input = page.locator('[data-component="prompt-input"]')
     await expect(input).toBeVisible()
     const writes: string[] = []
@@ -56,7 +65,7 @@ for (const action of ["Enter", "Send"] as const) {
         directories.push(
           request.headers()["x-stodex-directory"]
             ? decodeURIComponent(request.headers()["x-stodex-directory"]!)
-            : new URL(request.url()).searchParams.get("directory") ?? "",
+            : (new URL(request.url()).searchParams.get("directory") ?? ""),
         )
     })
     await input.fill("/status")
@@ -64,6 +73,7 @@ for (const action of ["Enter", "Send"] as const) {
     if (action === "Send") await page.locator('[data-action="prompt-submit"]').click()
     const status = page.locator('[data-component="web-status"]')
     await expect(status).toBeVisible()
+    await expect(page.locator(".activity-calendar, .activity-kpis")).toHaveCount(0)
     await expect(status).toContainText("status-target-version")
     await expect(status).toContainText("Status target session")
     await expect(status).toContainText("status-provider/status-model")
@@ -71,6 +81,7 @@ for (const action of ["Enter", "Send"] as const) {
     await expect(status).toContainText("status-disabled-server")
     await expect(status).toContainText("disabled")
     await expect(status.getByRole("alert")).toBeVisible()
+    expect(usageReads).toBe(0)
     expect(directories).toEqual([fixture.directory])
     expect(writes).toEqual([])
     await page.keyboard.press("Escape")

@@ -45,6 +45,20 @@ const withStore = <A, E, R>(
 const it = testEffect(Layer.empty)
 
 describe("ToolOutputStore", () => {
+  it.live("publishes background results at the advertised path even if completion precedes prepare", () =>
+    withStore(({ store, fs }) => Effect.gen(function* () {
+      const first = store.taskFile!(sessionID, "same")
+      const other = store.taskFile!("ses_other", "same")
+      expect(first.path).not.toBe(other.path)
+      yield* first.prepare
+      expect(yield* fs.readFileString(first.path)).toBe("")
+      yield* Effect.all([first.complete("first result"), other.complete("other result")], { concurrency: 2 })
+      yield* first.prepare
+      expect(yield* fs.readFileString(store.taskFile!(sessionID, "same").path)).toBe("first result")
+      expect(yield* fs.readFileString(other.path)).toBe("other result")
+    })),
+  )
+
   it.live("keeps artifacts independent across ambiguous and repeated provider IDs", () =>
     withStore(({ store, fs }) =>
       Effect.gen(function* () {

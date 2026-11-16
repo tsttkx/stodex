@@ -172,6 +172,8 @@ import type {
   NativeDirectoryPickerAvailableResponses,
   NativeDirectoryPickerOpenErrors,
   NativeDirectoryPickerOpenResponses,
+  NativeFileOpenErrors,
+  NativeFileOpenResponses,
   OutputFormat,
   Part as Part2,
   PartDeleteErrors,
@@ -565,6 +567,8 @@ import type {
   WebSessionPlanResponses,
   WebSessionSavePlanErrors,
   WebSessionSavePlanResponses,
+  WebSessionUsageFactsErrors,
+  WebSessionUsageFactsResponses,
   WorkflowSavePayload,
   WorktreeCreateErrors,
   WorktreeCreateInput,
@@ -1884,6 +1888,41 @@ export class Global extends HeyApiClient {
   }
 }
 
+export class File extends HeyApiClient {
+  /**
+   * Open a local file in its default application or open its containing folder
+   */
+  public open<ThrowOnError extends boolean = false>(
+    parameters?: {
+      path?: string
+      action?: "open" | "reveal"
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "body", key: "path" },
+            { in: "body", key: "action" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<NativeFileOpenResponses, NativeFileOpenErrors, ThrowOnError>({
+      url: "/native/file/open",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+}
+
 export class DirectoryPicker extends HeyApiClient {
   /**
    * Check local system folder picker availability
@@ -1945,6 +1984,11 @@ export class Native extends HeyApiClient {
       url: "/native/browser",
       ...options,
     })
+  }
+
+  private _file?: File
+  get file(): File {
+    return (this._file ??= new File({ client: this.client }))
   }
 
   private _directoryPicker?: DirectoryPicker
@@ -2761,7 +2805,7 @@ export class Find extends HeyApiClient {
   }
 }
 
-export class File extends HeyApiClient {
+export class File2 extends HeyApiClient {
   /**
    * List files
    *
@@ -5093,6 +5137,10 @@ export class Session3 extends HeyApiClient {
       }
       permission?: PermissionRuleset
       permissionMode?: "default" | "acceptEdits" | "auto" | "dontAsk" | "bypassPermissions" | "plan"
+      turnRecap?: {
+        messageID: string
+        text: string
+      }
       time?: {
         archived?: number
       }
@@ -5111,6 +5159,7 @@ export class Session3 extends HeyApiClient {
             { in: "body", key: "metadata" },
             { in: "body", key: "permission" },
             { in: "body", key: "permissionMode" },
+            { in: "body", key: "turnRecap" },
             { in: "body", key: "time" },
           ],
         },
@@ -6703,6 +6752,17 @@ export class WebInsights extends HeyApiClient {
 }
 
 export class WebSession extends HeyApiClient {
+  /**
+   * Read recorded usage from root conversations without returning their contents
+   */
+  public usageFacts<ThrowOnError extends boolean = false>(options?: Options<never, ThrowOnError>) {
+    return (options?.client ?? this.client).get<
+      WebSessionUsageFactsResponses,
+      WebSessionUsageFactsErrors,
+      ThrowOnError
+    >({ url: "/web/activity/usage", ...options })
+  }
+
   /**
    * Read the same context report as the CLI without creating a session
    */
@@ -9890,9 +9950,9 @@ export class StodexClient extends HeyApiClient {
     return (this._find ??= new Find({ client: this.client }))
   }
 
-  private _file?: File
-  get file(): File {
-    return (this._file ??= new File({ client: this.client }))
+  private _file?: File2
+  get file(): File2 {
+    return (this._file ??= new File2({ client: this.client }))
   }
 
   private _instance?: Instance

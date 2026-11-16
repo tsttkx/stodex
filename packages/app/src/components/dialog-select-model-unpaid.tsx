@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { Button } from "@stodex-ai/ui/button"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { Dialog } from "@stodex-ai/ui/dialog"
@@ -47,6 +48,7 @@ export const DialogSelectModelUnpaid: Component<{ model?: ModelState }> = (props
       <div class="flex flex-col gap-3 px-2.5" onKeyDown={handleKeyDown}>
         <div class="text-14-medium text-text-base px-2.5">{language.t("dialog.model.unpaid.freeModels.title")}</div>
         <List
+          loadingMessage={<WebLoading />}
           class="px-3 [&_[data-slot=list-scroll]]:overflow-visible"
           ref={(ref) => (listRef = ref)}
           items={model.list}
@@ -92,6 +94,7 @@ export const DialogSelectModelUnpaid: Component<{ model?: ModelState }> = (props
             <div class="px-2 text-14-medium text-text-base">{language.t("dialog.model.unpaid.addMore.title")}</div>
             <div class="w-full">
               <List
+                loadingMessage={<WebLoading />}
                 class="w-full px-3"
                 key={(p) => p.id}
                 items={providers.popular}

@@ -126,7 +126,9 @@ describe("Web MCP CLI adapter", () => {
   )
 
   test("preserves CLI action/target syntax, including names with spaces and panel fallbacks", () => {
-    expect(parseWebMcpArgs(" enable ")).toEqual({ action: "enable", target: "all" })
+    expect(parseWebMcpArgs(" enable ")).toEqual({ action: "enable", all: true })
+    expect(parseWebMcpArgs("disable all")).toEqual({ action: "disable", all: true })
+    expect(parseWebMcpArgs("reconnect all")).toEqual({ action: "reconnect", target: "all" })
     expect(parseWebMcpArgs("disable Server With Spaces")).toEqual({ action: "disable", target: "Server With Spaces" })
     expect(parseWebMcpArgs("reconnect alpha")).toEqual({ action: "reconnect", target: "alpha" })
     for (const value of [
@@ -157,7 +159,7 @@ describe("Web MCP CLI adapter", () => {
 
   test("all excludes IDE, skips matching states and reports unknown/case-mismatched names without writes", async () => {
     using data = await fixture()
-    const result = await runWebMcpAction(data.client, { action: "disable", target: "all" })
+    const result = await runWebMcpAction(data.client, { action: "disable", all: true })
     expect(result.message).toBe("Disabled 1 MCP server(s)")
     expect(data.writes.map((item) => item.name)).toEqual(["beta"])
     expect(data.statuses.ide?.status).toBe("connected")
@@ -170,7 +172,7 @@ describe("Web MCP CLI adapter", () => {
     "project approval/configuration gates prevent all mutations: %j",
     async (options) => {
       using data = await fixture(options)
-      const result = await runWebMcpAction(data.client, { action: "enable", target: "all" })
+      const result = await runWebMcpAction(data.client, { action: "enable", all: true })
       expect(result.project.pending.length + result.project.errors.length).toBe(1)
       expect(data.writes).toEqual([])
       expect(data.statuses.alpha?.status).toBe("disabled")
@@ -180,7 +182,7 @@ describe("Web MCP CLI adapter", () => {
   test("partial failures retain real successful state and report the failed server", async () => {
     using data = await fixture({ fail: "beta" })
     data.statuses.alpha = { status: "connected" }
-    const result = await runWebMcpAction(data.client, { action: "disable", target: "all" })
+    const result = await runWebMcpAction(data.client, { action: "disable", all: true })
     expect(result.error).toContain("beta: Configuration is read-only")
     expect(result.statuses.alpha?.status).toBe("disabled")
     expect(result.statuses.beta?.status).toBe("connected")

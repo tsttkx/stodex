@@ -310,7 +310,12 @@ test("a real model failure remains visible separately from the thinking summary"
     }),
   ])
   await expect(page.locator(".assistant-process-header")).toContainText("Thought")
-  await expect(page.locator(".error-card")).toHaveText("Provider request failed after retries")
+  const alert = page.getByRole("alert").filter({ hasText: "Provider request failed after retries" })
+  await expect(alert).toHaveCSS("border-top-width", "0px")
+  const icon = (await alert.locator("svg").boundingBox())!
+  const text = (await alert.locator("span").boundingBox())!
+  expect(text.x - icon.x - icon.width).toBeCloseTo(8, 0)
+  expect(Math.abs(text.y - icon.y)).toBeLessThan(4)
   await page.reload()
   await expect(page.locator(".error-card")).toHaveText("Provider request failed after retries")
 })

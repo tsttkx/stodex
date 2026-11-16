@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { Button } from "@stodex-ai/ui/button"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { Dialog } from "@stodex-ai/ui/dialog"
@@ -561,6 +562,7 @@ export function ServerConnectionList(props: { controller: ReturnType<typeof useS
   return (
     <div class="flex flex-1 min-h-0 flex-col gap-4">
       <List
+        loadingMessage={<WebLoading />}
         class="flex-1 min-h-0 [&_[data-slot=list-search-wrapper]]:w-full [&_[data-slot=list-scroll]]:flex-1 [&_[data-slot=list-scroll]]:overflow-y-auto [&_[data-slot=list-items]]:bg-surface-base [&_[data-slot=list-items]]:rounded-md [&_[data-slot=list-item]]:min-h-14 [&_[data-slot=list-item]]:p-3 [&_[data-slot=list-item]]:!bg-transparent"
         search={{
           placeholder: language.t("dialog.server.search.placeholder"),

@@ -1,4 +1,5 @@
 export * as MCPInstructionsAdapter from "./instructions-adapter"
+import { randomUUID } from "node:crypto"
 import type { Interface as InstanceStoreInterface } from "@/project/instance-store"
 import { Project } from "@/project/project"
 import { makeLocationNode } from "@stodex-ai/core/effect/app-node"
@@ -517,15 +518,20 @@ export const toolsNode = (input: AdapterInput) =>
                           )
                             return yield* run
                           const completed = yield* Deferred.make<CallToolResult, ToolFailure>()
+                          const file = outputStore.taskFile?.(toolContext.sessionID, randomUUID())
                           const job = yield* jobs.start({
                             type: "mcp",
                             title: `${source.server ?? "MCP"}: ${source.def.name}`,
-                            metadata: { sessionID: toolContext.sessionID, background: false },
+                            metadata: { sessionID: toolContext.sessionID, background: false, outputFile: file?.path },
                             onPromote: Effect.sync(() => {
                               background = true
-                            }),
-                            onComplete: (info) =>
-                              info.metadata?.background === true ? toolContext.onBackgroundTask!(info) : Effect.void,
+                            }).pipe(Effect.andThen(file?.prepare.pipe(Effect.orDie) ?? Effect.void)),
+                            onComplete: (info) => {
+                              if (info.metadata?.background !== true) return Effect.void
+                              const failure = info.error || (info.status === "cancelled" ? "Task was cancelled" : undefined)
+                              const write = file && failure ? file.complete(failure).pipe(Effect.ignore) : Effect.void
+                              return write.pipe(Effect.andThen(toolContext.onBackgroundTask!(info)))
+                            },
                             run: run.pipe(
                               Effect.onExit((exit) => Deferred.done(completed, exit)),
                               Effect.flatMap((output) =>
@@ -533,6 +539,11 @@ export const toolsNode = (input: AdapterInput) =>
                                   ? Effect.succeed({ output: "", failed: output.isError === true })
                                   : Effect.gen(function* () {
                                       const content = JSON.stringify(output)
+                                      if (file) {
+                                        yield* file.complete(content)
+                                        return { output: Buffer.byteLength(content) <= ToolOutputStore.MAX_BYTES ? content : `Full output: ${file.path}`,
+                                          outputFile: file.path, failed: output.isError === true }
+                                      }
                                       const persisted = yield* outputStore.persist({
                                         sessionID: toolContext.sessionID,
                                         toolCallID: toolContext.toolCallID,
@@ -563,7 +574,7 @@ export const toolsNode = (input: AdapterInput) =>
                               content: [
                                 {
                                   type: "text" as const,
-                                  text: `MCP tool running in background with ID: ${job.id}. You will be notified when it completes. Use TaskOutput with task_id '${job.id}' to check the result.`,
+                                  text: `MCP tool running in background with ID: ${job.id}. You will be notified when it completes.${file ? ` Read the result from ${file.path}.` : ""}`,
                                 },
                               ],
                               task_id: job.id,

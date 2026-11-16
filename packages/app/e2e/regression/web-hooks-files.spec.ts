@@ -133,7 +133,8 @@ test("Files closes while its older page is pending and does not reopen on a late
   await open(page, "files")
   const panel = page.locator('[data-component="web-files"]')
   await expect.poll(() => state.olderRequests).toBeGreaterThan(0)
-  await expect(panel.getByRole("status")).toHaveText("Loading")
+  await expect(panel.locator('[data-component="web-loading"] .web-loading-ring')).toBeVisible()
+  await expect(panel.getByText("Loading", { exact: true })).toHaveCount(0)
   await page.keyboard.press("Escape")
   await expect(panel).toHaveCount(0)
   gate.resolve()
@@ -209,9 +210,10 @@ async function setup(page: Page) {
       return route.fulfill({ status: 400, json: { message: "Unexpected model command" } })
     },
   )
-  await page.addInitScript(() =>
-    localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } })),
-  )
+  await page.addInitScript((server) => {
+    localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [server] }))
+    localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } }))
+  }, fixture.serverKey)
   await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`)
   await expect(page.locator('[data-component="prompt-input"]')).toBeVisible()
   // Install the inventory pages after the initial timeline fetch, so only the

@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { For, Show, createEffect, createMemo, on, onCleanup, onMount } from "solid-js"
 import { createStore } from "solid-js/store"
 import { makeEventListener } from "@solid-primitives/event-listener"
@@ -248,12 +249,13 @@ export function TerminalPanelV2(props: { stacked?: boolean; workbench?: boolean;
                   </For>
                   <div class="flex-1" />
                   <div class="text-text-weak pr-2">
-                    {language.t("common.loading")}
-                    {language.t("common.loading.ellipsis")}
+                    <WebLoading fill />
                   </div>
                 </div>
               </Show>
-              <div class="flex-1 flex items-center justify-center text-text-weak">{language.t("terminal.loading")}</div>
+              <div class="flex-1 flex items-center justify-center text-text-weak">
+                <WebLoading label={language.t("terminal.loading")} />
+              </div>
             </div>
           }
         >

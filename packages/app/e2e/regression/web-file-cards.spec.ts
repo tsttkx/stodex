@@ -112,6 +112,30 @@ for (const width of [1440, 390])
     await page.screenshot({ path: info.outputPath(`file-lists-${width}.png`) })
   })
 
+for (const width of [1440, 390])
+  test(`mixed delivery list keeps cards and inline links without bullets at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 980 })
+    await setup(page, false, 2, false, [
+      "交付入口：",
+      "- [完整交付索引](./docs/notes.txt)\n- [九页技术报告 PDF](./docs/report.pdf)\n- [实际架构与工作流](./docs/architecture.md)\n- [简历表述](./docs/resume.md) · [面试问答](./docs/interview.md)\n- [公开框架源码候选 ZIP](./src.zip)\n- [最终验收记录](./docs/acceptance.md)",
+      "普通列表：",
+      "- [单独一份文件](./docs/notes.txt)\n- 附带说明的 [链接](./docs/notes.txt)",
+    ].join("\n\n"), 6)
+    const lists = page.locator('[data-component="markdown"] ul')
+    const delivery = lists.filter({ hasText: "九页技术报告 PDF" })
+    await expect(delivery.locator(':scope > li')).toHaveCount(6)
+    await expect(delivery.locator('[data-component="web-file-card"]')).toHaveCount(5)
+    await expect(delivery.getByRole("button", { name: "打开方式" })).toHaveCount(5)
+    const pair = delivery.locator("li").nth(3)
+    await expect(pair.locator('[data-component="web-file-link"]')).toHaveCount(2)
+    await expect(pair).toHaveText("简历表述 · 面试问答")
+    for (const row of await delivery.locator(':scope > li').all()) await expect(row).toHaveCSS("list-style-type", "none")
+    const prose = lists.filter({ hasText: "附带说明" })
+    for (const row of await prose.locator(':scope > li').all()) await expect(row).toHaveCSS("list-style-type", "disc")
+    await delivery.getByRole("button", { name: "打开方式" }).first().click()
+    await expect(page.getByRole("menuitem").first()).toBeVisible()
+  })
+
 test("file cards match the reference, open text once, download original bytes and report missing files", async ({
   page,
 }) => {
@@ -241,11 +265,16 @@ test("composer controls stay separate and operable with a file sidebar and at mo
   const composer = page.locator('[data-component="session-composer"]')
   const variant = composer.locator('[data-action="prompt-model-variant"]')
   await variant.click()
-  await page.getByRole("menuitemradio", { name: "medium", exact: true }).click()
+  const effort = page.getByRole("slider", { name: "选择推理强度" })
+  await effort.press("Home")
+  await expect(effort).toHaveAttribute("aria-valuetext", "medium")
+  await effort.press("Escape")
   await expect(variant).toHaveText("medium")
   await expect.poll(async () => (await composer.boundingBox())!.width).toBeLessThan(340)
   await expectComposerControlsInside(page)
   await composer.locator('[data-action="prompt-model"]').click()
+  await expect(page.locator(".web-effort-popover")).toBeVisible()
+  await page.locator(".web-effort-model").click()
   await expect(page.getByRole("menu")).toBeVisible()
   await page.keyboard.press("Escape")
   await composer.locator('[data-action="prompt-permission"]').click()
@@ -269,11 +298,8 @@ test("composer controls stay separate and operable with a file sidebar and at mo
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 844 })
     await expectComposerControlsInside(page)
-    await variant.press("Enter")
-    await expect(page.getByRole("menuitemradio", { name: "medium", exact: true })).toHaveAttribute(
-      "aria-checked",
-      "true",
-    )
+    await composer.locator('[data-action="prompt-model"]').press("Enter")
+    await expect(effort).toHaveAttribute("aria-valuetext", "medium")
     await page.keyboard.press("Escape")
   }
 })
@@ -289,7 +315,8 @@ async function expectComposerControlsInside(page: Page) {
           ...button.getBoundingClientRect().toJSON(),
         })),
     }))
-    expect(boxes.buttons.length).toBeGreaterThanOrEqual(6)
+    // Model and effort share one control in the requested compact composer.
+    expect(boxes.buttons.length).toBeGreaterThanOrEqual(5)
     for (const [index, box] of boxes.buttons.entries()) {
       expect(box.left, box.name).toBeGreaterThanOrEqual(boxes.outer.left)
       expect(box.right, box.name).toBeLessThanOrEqual(boxes.outer.right)

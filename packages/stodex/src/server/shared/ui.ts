@@ -59,8 +59,15 @@ function notFound() {
 function embeddedUIResponse(file: string, body: Uint8Array) {
   const mime = FSUtil.mimeType(file)
   const headers = new Headers({ "content-type": mime })
+  if (["stodex-html-preview.html", "stodex-html-preview.js"].includes(path.basename(file)))
+    headers.set("cache-control", "no-store")
   if (mime.startsWith("text/html")) {
-    headers.set("content-security-policy", cspForHtml(new TextDecoder().decode(body)))
+    headers.set("content-security-policy", path.basename(file) === "stodex-html-preview.html"
+      ? "default-src 'none'; script-src 'unsafe-inline' http: https: data: blob:; style-src 'unsafe-inline' http: https: data:; img-src http: https: data: blob:; font-src http: https: data:; media-src http: https: data: blob:; connect-src http: https: data:; frame-src 'self' http: https: about:; base-uri 'none'; form-action 'none'"
+      : cspForHtml(new TextDecoder().decode(body)))
+    if (path.basename(file) === "stodex-html-preview.html") {
+      headers.set("x-stodex-html-preview", "isolated-document")
+    }
   }
   return HttpServerResponse.raw(body, { headers })
 }

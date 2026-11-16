@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import "@pierre/trees/web-components"
 import { FileTree } from "@pierre/trees"
 import { Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle } from "@stodex-ai/ui/v2/dialog-v2"
@@ -369,7 +370,9 @@ export function DialogSelectDirectoryV2(props: DialogSelectDirectoryV2Props) {
           }}
         >
           <Show when={loading()}>
-            <div class="directory-picker-v2-state">{language.t("common.loading")}</div>
+            <div class="directory-picker-v2-state">
+              <WebLoading fill />
+            </div>
           </Show>
           <Show when={!loading() && error()}>
             <div class="directory-picker-v2-state">{language.t("dialog.directory.readError")}</div>

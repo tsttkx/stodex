@@ -1,7 +1,39 @@
 import type { Session, SessionV2Info, StodexClient } from "@stodex-ai/sdk/v2/client"
 
-// The legacy list cursor contains only updated time and can skip ties. Native
-// listing reads the same table with a (created time, ID) cursor, including archives.
+// New Web hosts expose a lightweight list with an (updated time, ID) cursor.
+// Older hosts only include a timestamp. Use the native tuple cursor for those hosts.
+export async function loadCompactStatsSessions(
+  server: Parameters<typeof loadWebStatsSessions>[0],
+  signal: AbortSignal,
+) {
+  const sessions = new Map<string, Session>()
+  let cursor: { cursor: number; cursorID: string } | undefined
+  do {
+    const page = await server.client.experimental.session.list(
+      { roots: true, archived: true, hasConversation: "true", limit: 100, ...cursor },
+      { throwOnError: false, signal },
+    )
+    signal.throwIfAborted()
+    if (page.response.status === 404 || (page.response.ok && !Array.isArray(page.data))) break
+    if (!page.response.ok) throw page.error ?? new Error(page.response.statusText)
+    for (const session of page.data ?? []) if (!session.parentID) sessions.set(session.id, session)
+    const time = page.response.headers.get("x-next-cursor")
+    if (time === null) return [...sessions.values()]
+    const cursorID = page.response.headers.get("x-next-cursor-id")
+    if (!cursorID) break
+    const updated = Number(time)
+    if (
+      !Number.isFinite(updated) ||
+      (cursor && (updated > cursor.cursor || (updated === cursor.cursor && cursorID >= cursor.cursorID)))
+    ) {
+      throw new Error("Session history cursor did not advance")
+    }
+    cursor = { cursor: updated, cursorID }
+  } while (!signal.aborted)
+  signal.throwIfAborted()
+  return loadWebStatsSessions(server, signal)
+}
+
 export async function loadWebStatsSessions(
   server: { client: StodexClient; ensureDirSdkContext: (directory: string) => { client: StodexClient } },
   signal: AbortSignal,

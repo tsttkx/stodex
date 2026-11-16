@@ -1,4 +1,5 @@
 import { useCommand, type CommandOption } from "@/context/command"
+import { useSearchParams } from "@solidjs/router"
 import { useLanguage } from "@/context/language"
 import { useLocal } from "@/context/local"
 import { useSettings } from "@/context/settings"
@@ -36,6 +37,9 @@ export const useComposerCommands = (options?: { onOpenWorkflows?: () => void }) 
   const sessionOwnership = createSessionOwnership(sessionKey)
   const modelCommand = withCategory(language.t("command.category.model"))
   const agentCommand = withCategory(language.t("command.category.agent"))
+
+  const [query, setQuery] = useSearchParams<{ activity?: string }>()
+  const manageAgents = () => setQuery({ activity: "agents" }, { scroll: false, replace: !!query.activity })
 
   const chooseModel = async () => {
     const owner = sessionOwnership.capture()
@@ -79,6 +83,16 @@ export const useComposerCommands = (options?: { onOpenWorkflows?: () => void }) 
     }),
     ...(platform.platform === "web"
       ? [
+          ...["agents", "agent"].map((slash) =>
+            agentCommand({
+              id: slash === "agents" ? "web.agents.manager" : "web.agents.manager.alias",
+              title: language.t("web.agents.manager.title"),
+              description: language.t("web.agents.manager.command"),
+              slash,
+              hidden: slash === "agent",
+              onSelect: manageAgents,
+            }),
+          ),
           modelCommand({
             id: "model.choose.alias",
             title: language.t("command.model.choose"),
@@ -100,7 +114,7 @@ export const useComposerCommands = (options?: { onOpenWorkflows?: () => void }) 
       title: language.t("command.agent.cycle"),
       description: language.t("command.agent.cycle.description"),
       keybind: "mod+.",
-      slash: "agent",
+      slash: platform.platform === "web" ? undefined : "agent",
       disabled: !settings.visibility.customAgents(),
       onSelect: () => local.agent.move(1),
     }),

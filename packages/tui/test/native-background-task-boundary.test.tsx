@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { instances, KeybindingSetup, parseBindings, renderSync, ThemeProvider } from "@anthropic/ink"
 import { PassThrough } from "node:stream"
 import React from "react"
+import figures from "figures"
 import stripAnsi from "strip-ansi"
 import { BackgroundTasksDialog } from "../src-claude/components/tasks/BackgroundTasksDialog"
 import { AppStoreContext, getDefaultAppState } from "../src-claude/state/AppState"
@@ -81,7 +82,7 @@ describe.each([
     try {
       await frame(harness, "Backgroundtasks")
       harness.stdin.write("\u001b[B")
-      await frame(harness, "❯first-shell")
+      await frame(harness, figures.pointer + "first-shell")
       harness.stdin.write("\r")
       await frame(harness, "Shelldetails")
       harness.stdin.write("\u001b[D")

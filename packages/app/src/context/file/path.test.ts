@@ -1,7 +1,15 @@
 import { describe, expect, test } from "bun:test"
-import { createPathHelpers, stripQueryAndHash, unquoteGitPath, encodeFilePath } from "./path"
+import { createPathHelpers, stripQueryAndHash, unquoteGitPath, encodeFilePath, relativeFilePath } from "./path"
 
 describe("file path helpers", () => {
+  test("copies paths relative to the workspace only when they share a filesystem root", () => {
+    expect(relativeFilePath("D:/Project", "d:/Other/报告.md")).toBe("../Other/报告.md")
+    expect(relativeFilePath("D:/Project", "C:/Other/report.md")).toBeUndefined()
+    expect(relativeFilePath("//server/share/work", "//SERVER/share/docs/a.txt")).toBe("../docs/a.txt")
+    expect(relativeFilePath("//server/share/work", "//server/archive/a.txt")).toBeUndefined()
+    expect(relativeFilePath("/Users/ts/project", "/Users/ts/Downloads/report.pdf")).toBe("../Downloads/report.pdf")
+    expect(relativeFilePath("/work", "docs/demo.html")).toBe("docs/demo.html")
+  })
   test("preserves external document identities across tab round trips", () => {
     for (const [root, external] of [["D:/project", "C:/Users/PC/Downloads/notes.md"], ["/Users/ts/project", "/Users/ts/Downloads/notes.md"]]) {
       const path = createPathHelpers(() => root!)

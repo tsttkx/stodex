@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { createEffect, onCleanup, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useDialogContext } from "@kobalte/core/dialog"
@@ -132,7 +133,7 @@ export function DialogWebCreateProject(props: {
             class="!rounded-lg !bg-[#191b1c] !text-white disabled:!opacity-40"
             disabled={state.busy || !state.directory || !state.name.trim()}
           >
-            {language.t(state.busy ? "common.loading" : "web.project.create")}
+            {state.busy ? <WebLoading /> : language.t("web.project.create")}
           </Button>
         </div>
       </form>

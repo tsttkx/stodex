@@ -18,6 +18,7 @@ import { showToast } from "@/utils/toast"
 import { DiffChanges } from "@stodex-ai/ui/diff-changes"
 import { WebSessionCardIcon } from "@/components/web-session-card-icon"
 import { WebSubagentIcon } from "@/components/web-subagent-icon"
+import { WebAgentActivityLine } from "@/components/web-agent-activity-line"
 import { webActivityKind, webAgentActivity } from "@/utils/web-activity"
 import { webToolFiles, webToolFileKey, webToolAttachments, webReadImages } from "./web-tool-files"
 import { webSearchResults } from "./web-search-results"
@@ -84,6 +85,7 @@ export function WebImageActivity(props: {
 
 // Compact activity summaries keep tool detail separate from visible narration.
 export function WebProcessGroup(props: {
+  onOpenAgent?: (id: string) => void
   directory: string
   groups: PartGroup[]
   images?: boolean
@@ -122,6 +124,17 @@ export function WebProcessGroup(props: {
       ? tools().findLast((part) => part.state.status === "running" || part.state.status === "pending")
       : undefined,
   )
+  const activeLabel = createMemo(() => {
+    const tool = activeTool()
+    if (tool) {
+      const description = tool.state.input.description
+      return typeof description === "string" && description.trim() ? description.trim() : toolSummary(tool, language)
+    }
+    const reasoning = parts().findLast(part => part.type === "reasoning")
+    return reasoning?.type === "reasoning" && reasoning.text.trim()
+      ? reasoning.text.trim().split(/\r?\n/)[0].replace(/^\s*(?:#{1,6}\s+|\*\*|__)/, "").replace(/(?:\*\*|__)\s*$/, "")
+      : language.t("web.thinking.active")
+  })
   const summary = createMemo(() => {
     if (agents().length)
       return ["started", "completed"]
@@ -165,6 +178,8 @@ export function WebProcessGroup(props: {
         if (category === "edits")
           return language.t(count === 1 ? "web.activity.editSingle" : "web.activity.edits", { count })
         if (category === "browser") return language.t("web.activity.browser")
+        if (/^task[_-]?output$/i.test(category))
+          return language.t("web.activity.taskOutput") + (count > 1 ? ` ×${count}` : "")
         return language.t("web.activity.tool.done", {
           tool: getToolInfo(category).title,
           detail: count > 1 ? ` ×${count}` : "",
@@ -200,21 +215,18 @@ export function WebProcessGroup(props: {
 
   return (
     <Switch>
+      <Match when={props.onOpenAgent && agents().length > 0 && agents().length === tools().length}>
+        <For each={["started", "completed"] as const}>{status => {
+          const group = () => agents().filter(agent => agent.status === status)
+          const label = () => language.t(status === "started" ? "web.activity.agentsStarted" : "web.activity.agentsCompleted", { names: "\uFFFC" }).split("\uFFFC")
+          return <Show when={group().length}><WebAgentActivityLine agents={group()} prefix={label()[0]} suffix={label()[1] ?? ""} onOpen={props.onOpenAgent!} /></Show>
+        }}</For>
+      </Match>
       <Match when={props.images}>
         <WebImageActivity images={parts().flatMap(webReadImages)} open={!!props.open} onOpenChange={props.onOpenChange} />
       </Match>
       <Match when={tools().length === 1 && parts().length === 1 && webToolFiles(tools()[0]).length > 0}>
         {props.render(props.groups[0])}
-      </Match>
-      <Match when={props.busy && parts().length > 0 && parts().every((part) => part.type === "tool" && part.tool === "bash")}>
-        <div class="web-live-command-list" data-active="true">
-          <For each={props.groups}>{(group) => props.render(group)}</For>
-          <Show when={!activeTool()}>
-            <div class="web-live-command-thinking" role="status">
-              <TextShimmer text={language.t("web.thinking.active")} />
-            </div>
-          </Show>
-        </div>
       </Match>
       <Match when={true}>
         <section class="assistant-process" data-active={props.busy}>
@@ -232,7 +244,7 @@ export function WebProcessGroup(props: {
             <Show
               when={agents().length}
               fallback={
-                <Show when={activeTool() ?? (!props.busy ? tools()[0] : undefined)}>
+                  <Show when={!props.busy ? tools()[0] : undefined}>
                   {(tool) => (
                     <WebSessionCardIcon
                       kind={
@@ -244,17 +256,17 @@ export function WebProcessGroup(props: {
               }
             >
               <span class="web-activity-agents">
-                <For each={agents()}>{(agent) => <WebSubagentIcon seed={agent.id} />}</For>
+                <For each={agents()}>{(agent) => <WebSubagentIcon seed={agent.name} />}</For>
               </span>
             </Show>
             <span class="assistant-process-title">
               <Show when={props.busy && !agents().length} fallback={summary() || language.t("web.thinking.done")}>
                 <TextShimmer
-                  text={activeTool() ? toolSummary(activeTool()!, language) : language.t("web.thinking.active")}
+                  text={activeLabel()}
                 />
               </Show>
             </span>
-            <Show when={!tools().length && seconds() > 0}>
+            <Show when={!props.busy && !tools().length && seconds() > 0}>
               <span class="assistant-process-meta">· {language.t("web.thinking.seconds", { count: seconds() })}</span>
             </Show>
             <DisclosureChevron />
@@ -284,11 +296,13 @@ export function WebThinkingStep(props: {
   const language = useLanguage()
   const id = createUniqueId()
   const reveal = createDisclosureReveal()
+  const text = createMemo(() => props.text.replace(/[`*_#>]+/g, "").replace(/\s+/g, " ").trim())
   return (
     <div class="assistant-process-thinking">
       <button
         type="button"
         class="assistant-process-step-label"
+        aria-label={`${language.t(props.note ? "web.thinking.note" : "web.thinking.label")} ${text()}`}
         aria-expanded={props.open}
         aria-controls={id}
         onClick={(event) => {
@@ -296,16 +310,9 @@ export function WebThinkingStep(props: {
           reveal(event.currentTarget)
         }}
       >
-        <span class="assistant-process-step-tag">
-          {language.t(props.note ? "web.thinking.note" : "web.thinking.label")}
-        </span>
+        <WebSessionCardIcon kind="thinking" />
+        <span class="assistant-process-step-preview">{text()}</span>
         <DisclosureChevron />
-        <span class="assistant-process-step-preview">
-          {props.text
-            .replace(/[`*_#>]+/g, "")
-            .replace(/\s+/g, " ")
-            .trim()}
-        </span>
       </button>
       <Show when={props.open}>
         <div id={id} class="assistant-process-message">
@@ -426,7 +433,13 @@ export function WebContextGroup(props: {
                           </button>
                         )}
                       </Show>
-                      <Show when={part.state.status === "completed" && part.state.metadata.type === "text-page"}>
+                      <Show when={
+                        part.state.status === "completed" &&
+                        part.state.metadata.type === "text-page" &&
+                        (Number(part.state.metadata.offset) > 1 ||
+                          part.state.metadata.truncated === true ||
+                          typeof part.state.metadata.next === "number")
+                      }>
                         <div class="web-read-pagination" data-component="tool-output-metadata">
                           <Show
                             when={part.state.status === "completed" && typeof part.state.metadata.offset === "number"}
@@ -528,7 +541,7 @@ export function WebToolStep(props: {
               }}
             >
               <Show when={webAgentActivity(props.part)} fallback={<WebActivityIcon tool={props.part.tool} />}>
-                {(agent) => <WebSubagentIcon seed={agent().id} />}
+                {(agent) => <WebSubagentIcon seed={agent().name} />}
               </Show>
               <span>{title()}</span>
               <DisclosureChevron />
@@ -818,6 +831,7 @@ function toolSummary(part: ToolPart, language: ReturnType<typeof useLanguage>, f
     return language.t(agent.status === "started" ? "web.activity.agentsStarted" : "web.activity.agentsCompleted", {
       names: agent.name,
     })
+  if (/^task[_-]?output$/i.test(part.tool)) return language.t("web.activity.taskOutput")
   if (part.tool === "bash") {
     const detail = typeof input.command === "string" && input.command.trim() ? input.command : description || info.title
     if (state.status === "completed") {

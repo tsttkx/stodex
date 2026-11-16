@@ -12,7 +12,7 @@ export function render(input: {
   status?: Status
   summary: string
   toolUseID?: string
-  outputFile: string
+  outputFile?: string
   result?: string
   event?: string
   usage?: {
@@ -25,7 +25,7 @@ export function render(input: {
     "<task-notification>",
     `<task-id>${escape(input.taskID)}</task-id>`,
     ...(input.toolUseID ? [`<tool-use-id>${escape(input.toolUseID)}</tool-use-id>`] : []),
-    `<output-file>${escape(input.outputFile)}</output-file>`,
+    ...(input.outputFile && !input.outputFile.startsWith("task:") ? [`<output-file>${escape(input.outputFile)}</output-file>`] : []),
     ...(input.status ? [`<status>${input.status}</status>`] : []),
     `<summary>${escape(input.summary)}</summary>`,
     ...(input.result ? [`<result>${escape(input.result)}</result>`] : []),

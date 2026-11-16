@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { createVirtualizer } from "@tanstack/solid-virtual"
 import {
   batch,
@@ -215,7 +216,8 @@ export function WebReviewPanel(props: ReviewPanelV2Props) {
   let body: HTMLDivElement | undefined
   const treeMin = () => Math.min(160, state.bodyWidth * 0.4)
   const treeMax = () => Math.max(treeMin(), state.bodyWidth - Math.min(240, state.bodyWidth * 0.5))
-  const treeWidth = () => Math.min(treeMax(), Math.max(treeMin(), state.treeWidth ?? Math.min(380, state.bodyWidth * 0.4)))
+  const treeWidth = () =>
+    Math.min(treeMax(), Math.max(treeMin(), state.treeWidth ?? Math.min(380, state.bodyWidth * 0.4)))
   let treeFilter: HTMLInputElement | undefined
   let searchFilter: HTMLInputElement | undefined
   const diffStyle = () => (state.diffStyle === "auto" ? (state.wide ? "split" : "unified") : state.diffStyle)
@@ -343,7 +345,9 @@ export function WebReviewPanel(props: ReviewPanelV2Props) {
                     <DropdownMenu.Portal>
                       <DropdownMenu.SubContent class="web-review-commits">
                         <Show when={state.historyLoading}>
-                          <p role="status">{language.t("common.loading")}</p>
+                          <p>
+                            <WebLoading fill />
+                          </p>
                         </Show>
                         <For each={state.commits}>
                           {(commit) => (
@@ -501,7 +505,14 @@ export function WebReviewPanel(props: ReviewPanelV2Props) {
       </Show>
       <div class="web-review-body" ref={body}>
         <div ref={scroller} class="web-review-files" data-scrollable>
-          <Show when={ready()} fallback={<p role="status">{language.t("common.loading")}</p>}>
+          <Show
+            when={ready()}
+            fallback={
+              <p>
+                <WebLoading fill />
+              </p>
+            }
+          >
             <Show when={virtual()}>
               <div aria-hidden="true" style={{ height: `${items()[0]?.start ?? 0}px` }} />
             </Show>
@@ -610,7 +621,12 @@ export function WebReviewPanel(props: ReviewPanelV2Props) {
           </Show>
         </div>
         <Show when={state.tree}>
-          <aside id={treeID} class="web-review-tree" aria-label={language.t("web.review.fileTree")} style={{ "flex-basis": `${treeWidth()}px` }}>
+          <aside
+            id={treeID}
+            class="web-review-tree"
+            aria-label={language.t("web.review.fileTree")}
+            style={{ "flex-basis": `${treeWidth()}px` }}
+          >
             <WebResizeHandle
               label={language.t("web.review.fileTree")}
               edge="start"
@@ -683,7 +699,14 @@ export function WebReviewPanel(props: ReviewPanelV2Props) {
             </button>
             <ScrollView class="web-review-tree-files">
               <Show when={!state.treeCollapsed}>
-                <Show when={ready()} fallback={<p role="status">{language.t("common.loading")}</p>}>
+                <Show
+                  when={ready()}
+                  fallback={
+                    <p>
+                      <WebLoading fill />
+                    </p>
+                  }
+                >
                   <FileTreeV2
                     allowed={visible().map((diff) => diff.file)}
                     active={active()}
@@ -749,7 +772,14 @@ function WebReviewFile(props: ReviewPanelV2Props & { diff: RenderDiff; overflow:
     if (result?.source === props.diff && result.version === props.diffVersion) return result.value
   }
   return (
-    <Show when={!loaded.loading} fallback={<p role="status">{language.t("common.loading")}</p>}>
+    <Show
+      when={!loaded.loading}
+      fallback={
+        <p>
+          <WebLoading fill />
+        </p>
+      }
+    >
       <Show
         when={diff()}
         fallback={

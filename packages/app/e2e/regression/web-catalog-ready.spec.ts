@@ -49,7 +49,8 @@ for (const held of ["agent", "provider"] as const) {
         await expect(send).toBeDisabled()
         if (action === "Enter") {
           await editor.press("Enter")
-          await expect(page.getByText("Loading", { exact: true })).toBeVisible()
+          await expect(page.locator('.web-loading .web-loading-ring').first()).toBeVisible()
+          await expect(page.getByText("Loading", { exact: true })).toHaveCount(0)
         }
         await expect(editor).toHaveText(text)
         await expect(page.getByText("Select an agent and model", { exact: true })).toHaveCount(0)

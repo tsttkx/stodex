@@ -146,7 +146,7 @@ export type SpawnResult =
       readonly agentId: string
       readonly description: string
       readonly prompt: string
-      /** Stodex uses TaskOutput rather than Claude's disk output file. */
+      /** True when Read can open the background result file. */
       readonly outputFile: string
       readonly canReadOutputFile?: boolean
       readonly worktree?: {

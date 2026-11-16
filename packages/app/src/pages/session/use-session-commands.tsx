@@ -962,21 +962,6 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
 
   command.register("session", () =>
     [
-      ...(platform.platform === "web"
-        ? [
-            sessionCommand({
-              id: "web.agents.manager",
-              title: language.t("web.agents.manager.title"),
-              description: language.t("web.agents.manager.command"),
-              slash: "agents",
-              onSelect: () =>
-                void openDialog(
-                  () => import("@/components/dialog-web-agent-manager"),
-                  (mod) => dialog.show(() => <mod.DialogWebAgentManager />),
-                ),
-            }),
-          ]
-        : []),
       ...sessionCmds(),
       ...shareCmds(),
       ...fileCmds(),

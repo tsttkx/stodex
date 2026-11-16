@@ -1,3 +1,4 @@
+import { webSessionPlacement } from "./web-host-placement"
 export * as AgentView from "./agent-view"
 
 import { Context, DateTime, Effect, Layer, RcMap, Schema } from "effect"
@@ -153,9 +154,7 @@ const layer = Layer.effect(
         Effect.mapError((error) => new Error({ message: `Background session is unavailable: ${String(error)}` })),
       )
     const connection = (session: SessionSchema.Info) => Effect.gen(function* () {
-      const owner = WebSessionHost.owner(session)
-      const placement = owner === session.id ? session : yield* store.get(SessionSchema.ID.make(owner))
-      if (!placement) return yield* new Error({ message: "The Web session's host conversation is unavailable" })
+      const placement = yield* webSessionPlacement(session, { store, database, events }).pipe(Effect.mapError(failure))
       return yield* hosts.ensure({ sessionID: placement.id, directory: placement.location.directory }).pipe(Effect.mapError(failure))
     })
     const admit = (host: AgentHost.Connection, sessionID: string, messageID: string, text: string) => {
@@ -327,7 +326,8 @@ const layer = Layer.effect(
     })
     const background = Effect.fn("AgentView.background")(function* (sessionID: SessionSchema.ID) {
       const session = yield* get(sessionID)
-      if (WebSessionHost.owner(session) !== session.id)
+      const placement = yield* webSessionPlacement(session, { store, database, events }).pipe(Effect.mapError(failure))
+      if (placement.id !== session.id)
         return yield* new Error({ message: "A shared Web conversation cannot detach its host process" })
       if (process.env.STODEX_HOST_SESSION_ID && process.env.STODEX_HOST_SESSION_ID !== sessionID) {
         // The board can restore an existing root without opening its runtime or

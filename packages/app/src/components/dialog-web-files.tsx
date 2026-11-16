@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { createEffect, For, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Dialog } from "@stodex-ai/ui/dialog"
@@ -38,7 +39,9 @@ export function DialogWebFiles(props: { sdk: DirectorySDK; sessionID?: string; c
     <Dialog title={language.t("web.files.title")}>
       <div data-component="web-files" class="p-4 space-y-3 max-h-[70vh] overflow-y-auto text-14-regular">
         <Show when={state.loading}>
-          <p role="status">{language.t("common.loading")}</p>
+          <p>
+            <WebLoading fill />
+          </p>
         </Show>
         <Show when={state.error}>
           <p role="alert">{state.error}</p>

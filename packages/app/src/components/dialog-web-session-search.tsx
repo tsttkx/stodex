@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { createEffect, createMemo, For, onCleanup, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useInfiniteQuery } from "@tanstack/solid-query"
@@ -91,7 +92,9 @@ export function DialogWebSessionSearch(props: { connection: ServerConnection.Any
         </label>
         <div ref={results} class="web-chat-search-results" aria-busy={history.isFetching}>
           <Show when={history.isLoading || state.query !== state.text.trim()}>
-            <p role="status">{language.t("common.loading")}</p>
+            <p>
+              <WebLoading fill />
+            </p>
           </Show>
           <Show when={state.query === state.text.trim()}>
             <For each={sessions()}>
@@ -140,7 +143,7 @@ export function DialogWebSessionSearch(props: { connection: ServerConnection.Any
           </Show>
           <Show when={state.query === state.text.trim() && history.hasNextPage}>
             <button type="button" disabled={history.isFetchingNextPage} onClick={() => void history.fetchNextPage()}>
-              {language.t(history.isFetchingNextPage ? "common.loading" : "common.loadMore")}
+              {history.isFetchingNextPage ? <WebLoading /> : language.t("common.loadMore")}
             </button>
           </Show>
         </div>

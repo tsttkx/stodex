@@ -54,7 +54,7 @@ export const make = Effect.gen(function* () {
           if (shell)
             return yield* Effect.fail(
               new Tool.Failure({
-                message: `Task ${shell.taskID} has no live execution owner in this process. No process was stopped; use TaskOutput to read saved output. Completion and exit status are unknown.`,
+                message: `Task ${shell.taskID} has no live execution owner in this process. No process was stopped.${shell.outputFile ? ` Read the saved output at ${shell.outputFile}.` : ''} Completion and exit status are unknown.`,
               }),
             )
           if (!saved || saved.source.parentSessionID !== context.sessionID)

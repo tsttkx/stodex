@@ -1,13 +1,16 @@
+import { WebLoading } from "@/components/web-loading"
 import { createEffect, createMemo, For, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import type { Agent, AgentConfig } from "@stodex-ai/sdk/v2"
-import { Dialog } from "@stodex-ai/ui/dialog"
-import { useDialog } from "@stodex-ai/ui/context/dialog"
+import { useQueryClient } from "@tanstack/solid-query"
+import { Icon } from "@stodex-ai/ui/icon"
 import { useSDK } from "@/context/sdk"
 import { useSync } from "@/context/sync"
 import { useLocal } from "@/context/local"
 import { useLanguage } from "@/context/language"
 import { normalizeAgentList } from "@/context/global-sync/utils"
+import { loadAgentsQuery } from "@/context/global-sync/bootstrap"
+import { pathKey } from "@/utils/path-key"
 import "./dialog-web-agent-manager.css"
 
 // Same definitions and navigation as the CLI AgentsPanel, backed by the directory SDK.
@@ -22,17 +25,40 @@ const displayNames: Record<string, string> = {
   plan: "Plan",
 }
 const displayName = (agent: Agent) => (Object.hasOwn(displayNames, agent.name) ? displayNames[agent.name] : agent.name)
-type Page = "list" | "menu" | "model" | "definition" | "name" | "description" | "prompt" | "create-model" | "memory"
+type Page =
+  | "list"
+  | "menu"
+  | "model"
+  | "definition"
+  | "edit"
+  | "name"
+  | "description"
+  | "prompt"
+  | "create-model"
+  | "memory"
 
-export function DialogWebAgentManager() {
+const roleIcons = {
+  general: "brain",
+  title: "terminal",
+  summary: "code-lines",
+  compaction: "sliders",
+  explore: "magnifying-glass",
+  plan: "checklist",
+  worker: "code",
+  reviewer: "review",
+  architect: "branch",
+} as const
+
+export default function WebAgentManager(props: { onClose: () => void }) {
   const sdk = useSDK()()
   const sync = useSync()()
+  const queries = useQueryClient()
   const local = useLocal()
   const language = useLanguage()
-  const dialog = useDialog()
   const [state, setState] = createStore({
     page: "list" as Page,
     selected: "",
+    catalog: [] as Agent[],
     loading: true,
     saving: false,
     error: "",
@@ -55,12 +81,14 @@ export function DialogWebAgentManager() {
               (button) => button.dataset.agentName === state.selected,
             )
           : undefined
-      const target = restored ?? content?.querySelector<HTMLElement>("input, textarea, button:not(:disabled)")
+      const target =
+        restored ??
+        content?.querySelector<HTMLElement>(".web-agent-manager-content :is(input,textarea,button:not(:disabled))")
       ;(target ?? content)?.focus()
     })
   })
   onCleanup(() => setState("alive", false))
-  const agents = createMemo(() => sync.data.agent.filter((agent) => !["main", "build"].includes(agent.name)))
+  const agents = createMemo(() => state.catalog.filter((agent) => !["main", "build"].includes(agent.name)))
   const selected = createMemo(() => agents().find((agent) => agent.name === state.selected))
   const models = () => local.model.list()
   const label = (agent: Agent) => {
@@ -73,7 +101,11 @@ export function DialogWebAgentManager() {
   }
   const refresh = async () => {
     const result = await sdk.client.app.agents({}, { throwOnError: true })
-    sync.set("agent", normalizeAgentList(result.data))
+    const catalog = normalizeAgentList(result.data)
+    // Directory bootstrap reads this cache again after a project config change.
+    queries.setQueryData(loadAgentsQuery(sdk.scope, pathKey(sdk.directory), sdk.client).queryKey, catalog)
+    sync.set("agent", catalog)
+    if (state.alive) setState("catalog", catalog)
   }
   onMount(() => {
     void refresh()
@@ -87,8 +119,8 @@ export function DialogWebAgentManager() {
   const go = (page: Page) => setState({ page, error: "", query: "" })
   const back = () => {
     if (state.saving) return
-    if (state.page === "list") return dialog.close()
-    if (["model", "definition"].includes(state.page)) return go("menu")
+    if (state.page === "list") return props.onClose()
+    if (["model", "definition", "edit"].includes(state.page)) return go("menu")
     if (state.page === "memory") return go("create-model")
     if (state.page === "create-model") return go("prompt")
     if (state.page === "prompt") return go("description")
@@ -152,7 +184,7 @@ export function DialogWebAgentManager() {
   const title = () =>
     state.page === "list"
       ? language.t("web.agents.manager.title")
-      : ["menu", "model", "definition"].includes(state.page)
+      : ["menu", "model", "definition", "edit"].includes(state.page)
         ? selected()
           ? displayName(selected()!)
           : state.selected
@@ -165,19 +197,35 @@ export function DialogWebAgentManager() {
       page === "name" &&
       (!/^[a-zA-Z0-9_-]+$/.test(state.name.trim()) ||
         ["main", "build"].includes(state.name.trim().toLowerCase()) ||
-        sync.data.agent.some((agent) => agent.name.toLowerCase() === state.name.trim().toLowerCase()))
+        state.catalog.some((agent) => agent.name.toLowerCase() === state.name.trim().toLowerCase()))
     ) {
       return setState("error", language.t("web.agents.manager.invalidName"))
     }
     go(page === "name" ? "description" : page === "description" ? "prompt" : "create-model")
   }
   return (
-    <Dialog title={title()}>
+    <section
+      class="agent-manager-page"
+      aria-label={language.t("web.agents.manager.title")}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return
+        event.preventDefault()
+        event.stopPropagation()
+        back()
+      }}
+    >
+      <header class="agent-page-toolbar">
+        <button disabled={state.saving} onClick={props.onClose}>
+          <span aria-hidden="true">‹</span>
+          {language.t("web.activity.back")}
+        </button>
+      </header>
       <div
         ref={content}
         tabindex={-1}
         class="web-agent-manager"
         data-component="web-agent-manager"
+        data-page={state.page}
         data-kb-top-layer
         onKeyDown={(event) => {
           if ((event.key === "ArrowDown" || event.key === "ArrowUp") && event.target instanceof HTMLButtonElement) {
@@ -196,16 +244,25 @@ export function DialogWebAgentManager() {
           back()
         }}
       >
-        <p class="web-agent-manager-directory">{sdk.directory}</p>
+        <header class="agent-page-heading">
+          <h1>{title()}</h1>
+          <p class="web-agent-manager-directory" title={sdk.directory}>
+            <Icon name="folder" size="small" />
+            {sdk.directory}
+          </p>
+        </header>
         <Show when={state.error}>
           <p role="alert">{state.error}</p>
         </Show>
         <Show when={state.loading}>
-          <p role="status">{language.t("common.loading")}</p>
+          <p>
+            <WebLoading fill />
+          </p>
         </Show>
         <div class="web-agent-manager-content" aria-busy={state.saving}>
           <Show when={state.page === "list"}>
             <button
+              class="web-agent-manager-primary"
               autofocus
               disabled={state.loading}
               onClick={() => {
@@ -213,30 +270,50 @@ export function DialogWebAgentManager() {
                 go("name")
               }}
             >
+              <Icon name="plus-small" size="small" />
               {language.t("web.agents.manager.create")}
             </button>
             <Show when={!state.loading && !groups()[0].items.length}>
-              <p>{language.t("web.agents.manager.empty")}</p>
+              <p class="web-agent-manager-empty">{language.t("web.agents.manager.empty")}</p>
             </Show>
             <For each={groups()}>
               {(group) => (
                 <Show when={group.items.length}>
                   <section>
                     <h3>{group.title}</h3>
-                    <For each={group.items}>
-                      {(agent) => (
-                        <button
-                          data-agent-name={agent.name}
-                          onClick={() => {
-                            setState("selected", agent.name)
-                            go("menu")
-                          }}
-                        >
-                          <span>{displayName(agent)}</span>
-                          <span class="web-agent-manager-model">{label(agent)}</span>
-                        </button>
-                      )}
-                    </For>
+                    <div class="agent-card-grid">
+                      <For each={group.items}>
+                        {(agent) => (
+                          <button
+                            data-agent-name={agent.name}
+                            onClick={() => {
+                              setState("selected", agent.name)
+                              go("menu")
+                            }}
+                          >
+                            <span class="web-agent-manager-initial" aria-hidden="true">
+                              <Icon
+                                name={
+                                  roleIcons[agent.name as keyof typeof roleIcons] ??
+                                  (staticNames.includes(agent.name) ? "branch" : "brain")
+                                }
+                                size="normal"
+                              />
+                            </span>
+                            <span class="web-agent-manager-summary">
+                              <strong>{displayName(agent)}</strong>
+                              <Show when={agent.description}>
+                                <small title={agent.description}>{agent.description}</small>
+                              </Show>
+                            </span>
+                            <span class="web-agent-manager-model">{label(agent)}</span>
+                            <span class="agent-card-open" aria-hidden="true">
+                              <Icon name="chevron-right" size="small" />
+                            </span>
+                          </button>
+                        )}
+                      </For>
+                    </div>
                   </section>
                 </Show>
               )}
@@ -245,13 +322,56 @@ export function DialogWebAgentManager() {
           <Show when={state.page === "menu" && selected()}>
             {(agent) => (
               <>
+                <Show when={agent().description}>
+                  <p>{agent().description}</p>
+                </Show>
                 <p>
                   {language.t("web.agents.manager.current")}: {label(agent())}
                 </p>
                 <button onClick={() => go("model")}>{language.t("web.agents.manager.editModel")}</button>
                 <button onClick={() => go("definition")}>{language.t("web.agents.manager.definition")}</button>
+                <Show when={!agent().native && !staticNames.includes(agent().name)}>
+                  <button
+                    onClick={() => {
+                      setState({ description: agent().description ?? "", prompt: agent().prompt ?? "" })
+                      go("edit")
+                    }}
+                  >
+                    {language.t("web.agents.manager.editDefinition")}
+                  </button>
+                </Show>
               </>
             )}
+          </Show>
+          <Show when={state.page === "edit" && selected()}>
+            <form
+              onSubmit={(event) => {
+                event.preventDefault()
+                if (!state.description.trim() || !state.prompt.trim())
+                  return setState("error", language.t("web.agents.manager.required"))
+                void save(state.selected, { description: state.description.trim(), prompt: state.prompt.trim() })
+              }}
+            >
+              <label for="agent-edit-use">{language.t("web.agents.manager.description")}</label>
+              <textarea
+                id="agent-edit-use"
+                rows={2}
+                value={state.description}
+                disabled={state.saving}
+                onInput={(event) => setState("description", event.currentTarget.value)}
+              />
+              <label for="agent-edit-prompt">{language.t("web.agents.manager.prompt")}</label>
+              <textarea
+                id="agent-edit-prompt"
+                rows={6}
+                value={state.prompt}
+                disabled={state.saving}
+                onInput={(event) => setState("prompt", event.currentTarget.value)}
+              />
+              <button class="web-agent-manager-primary" disabled={state.saving} type="submit">
+                {language.t("common.save")}
+              </button>
+            </form>
           </Show>
           <Show when={state.page === "definition" && selected()}>
             {(agent) => (
@@ -302,7 +422,9 @@ export function DialogWebAgentManager() {
                   onInput={(event) => setState("prompt", event.currentTarget.value)}
                 />
               </Show>
-              <button type="submit">{language.t("web.agents.manager.continue")}</button>
+              <button class="web-agent-manager-primary" type="submit">
+                {language.t("web.agents.manager.continue")}
+              </button>
             </form>
           </Show>
           <Show when={state.page === "model" || state.page === "create-model"}>
@@ -353,6 +475,6 @@ export function DialogWebAgentManager() {
           </button>
         </Show>
       </div>
-    </Dialog>
+    </section>
   )
 }

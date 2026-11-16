@@ -72,6 +72,13 @@ async function setup(page: Page) {
     sessions: [current, archived],
     pageMessages: () => ({ items: [] }),
   })
+  // Exercise older servers that offer neither the usage projection nor a compact,
+  // tie-safe history index. The current-server path has its own test below.
+  await page.route("**/web/activity/usage", (route) => route.fulfill({ status: 404, json: {} }))
+  await page.route(
+    (url) => url.pathname === "/experimental/session" && url.searchParams.get("archived") === "true",
+    (route) => route.fulfill({ status: 404, json: {} }),
+  )
   await page.route(
     (url) => url.pathname === "/api/session",
     async (route) => {
@@ -166,8 +173,12 @@ async function setup(page: Page) {
   await page.addInitScript(() =>
     localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } })),
   )
-  await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`)
+  await Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname === `/api/session/${sessionID}/runtime/open`),
+    page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`),
+  ])
   await expect(page.locator('[data-component="prompt-input"]')).toBeVisible()
+  state.writes.length = 0
   return state
 }
 
@@ -179,6 +190,227 @@ async function open(page: Page) {
   await expect(dialog).toBeVisible()
   return dialog
 }
+
+test("the usage rail opens the recorded calendar and its mobile and keyboard views", async ({ page }, testInfo) => {
+  const state = await setup(page)
+  const created = Date.now() - 60_000
+  const fact = {
+    sessionID,
+    created,
+    role: "assistant",
+    model: "calendar-model",
+    input: 100,
+    output: 20,
+    cacheRead: 3,
+    cacheWrite: 1,
+    cost: 0.1,
+    tools: 2,
+  }
+  await page.route("**/web/activity/usage", (route) => route.fulfill({ json: [fact] }))
+  await page.locator('[data-action="activity-usage"]').click()
+  const stats = page.locator('[data-component="web-stats"]')
+  const active = stats.locator('.calendar-cell[data-level="4"]').first()
+  await expect(stats.locator(".activity-kpis dd").first()).toHaveText("120")
+  await page.setViewportSize({ width: 1920, height: 1080 })
+  expect(await page.locator(".usage-dashboard").evaluate((el) => el.clientWidth)).toBeLessThanOrEqual(1000)
+  expect(await active.evaluate((el) => el.getBoundingClientRect().width)).toBeLessThan(17)
+  await expect(page.locator(".activity-page h1")).toHaveText("Usage")
+  await expect(page.getByRole("button", { name: "Runtime status" })).toHaveCount(0)
+  const tip = page.locator('.calendar-tooltip[role="tooltip"]')
+  await active.hover()
+  expect(await tip.locator(":scope > div").allTextContents()).toEqual([
+    new Intl.DateTimeFormat("en-US", { dateStyle: "long" }).format(created),
+    expect.stringContaining("120 tokens · 1"),
+  ])
+  await expect(active).not.toHaveAttribute("title")
+  const cellBox = (await active.boundingBox())!
+  const tipBox = (await tip.boundingBox())!
+  expect(tipBox.y + tipBox.height).toBeLessThanOrEqual(cellBox.y)
+  await page.screenshot({ path: testInfo.outputPath("token-activity-tooltip.png") })
+  const empty = stats.locator('.calendar-cell[data-level="0"]:enabled').last()
+  await empty.hover()
+  expect(await tip.allTextContents()).toEqual([expect.stringContaining("0 tokens · 0")])
+  await stats.locator("h2").first().hover()
+  expect(await tip.count()).toBe(0)
+  await active.click()
+  await expect(stats.locator(".calendar-detail")).toContainText("calendar-model")
+  await active.press("ArrowLeft")
+  await expect(active).not.toBeFocused()
+  await expect(tip).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(tip).toHaveCount(0)
+  await expect(stats).toBeVisible()
+  await stats.getByRole("button", { name: "Weekly", exact: true }).click()
+  expect(await stats.locator(".calendar-cell").count()).toBeLessThan(55)
+  await stats.locator(".calendar-cell").first().hover()
+  await expect(tip).toBeVisible()
+  await stats.getByRole("button", { name: "Cumulative", exact: true }).click()
+  expect(await stats.locator(".calendar-cell").count()).toBeGreaterThan(360)
+  await page.setViewportSize({ width: 390, height: 844 })
+  const strip = stats.locator(".calendar-strip")
+  expect(await strip.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true)
+  await active.hover()
+  const mobileTip = (await tip.boundingBox())!
+  expect(mobileTip.x).toBeGreaterThanOrEqual(0)
+  expect(mobileTip.x + mobileTip.width).toBeLessThanOrEqual(390)
+  await stats.locator("h2").first().hover()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  await page.keyboard.press("Escape")
+  await expect(stats).toHaveCount(0)
+  expect(state.lists).toEqual([])
+  await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}?activity=status`)
+  await expect(stats.locator(".activity-kpis")).toBeVisible()
+  await expect(page.locator('[data-component="web-status"]')).toHaveCount(0)
+})
+
+test("trend and model breakdown have independent full-width layouts", async ({ page }, testInfo) => {
+  await setup(page)
+  const names = ["gpt-6-astra", "deepseek-flash", "gpt-6.1-sol", "gpt-5.6-luna", "deepseek-v4.1-flash",
+    "gpt-5.6-terra", "archive/model-with-a-long-unbroken-deployment-identifier", "research"]
+  await page.route("**/web/activity/usage", route => route.fulfill({
+    json: Array.from({ length: 90 }, (_, day) => ({
+      sessionID, role: "assistant", model: names[day % names.length], tools: 0,
+      created: new Date(2025, 7, 14 + day, 12).getTime(),
+      input: 4000 * (day % 12 + 1), output: 2000, cacheRead: 11500 * (day % 17), cacheWrite: 100, cost: day / 100,
+    })),
+  }))
+  await page.locator('[data-action="activity-usage"]').click()
+  const chart = page.locator(".usage-plot")
+  const trend = page.locator(".usage-chart").filter({ has: chart })
+  const models = page.locator(".usage-models")
+  const table = models.locator(".usage-model-table")
+  await expect(table.locator("tbody button")).toHaveCount(names.length)
+  for (const width of [1920, 980, 390]) {
+    await page.setViewportSize({ width, height: 900 })
+    await chart.scrollIntoViewIfNeeded()
+    const panel = (await trend.boundingBox())!
+    const next = (await models.boundingBox())!
+    expect(next.y).toBeGreaterThan(panel.y + panel.height)
+    expect(next.width).toBeCloseTo(panel.width, 0)
+    if (width === 1920) {
+      expect((await chart.boundingBox())!.width).toBeGreaterThan(700)
+      expect(await trend.locator(".usage-legend > span").evaluateAll(items =>
+        new Set(items.map(el => Math.round(el.getBoundingClientRect().top))).size)).toBe(1)
+      await trend.screenshot({ path: testInfo.outputPath("trend.png") })
+      await models.screenshot({ path: testInfo.outputPath("models.png") })
+    }
+    await table.scrollIntoViewIfNeeded()
+    expect(await table.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)).toBe(true)
+    expect(await table.locator("th").last().evaluate(el => el.getBoundingClientRect().right <=
+      el.closest(".usage-chart")!.getBoundingClientRect().right)).toBe(true)
+  }
+  const model = table.getByRole("button", { name: names[6], exact: true })
+  await model.click()
+  await expect(model).toHaveAttribute("aria-expanded", "true")
+})
+
+test("a custom period filters both usage charts and preserves the recorded model breakdown", async ({ page }) => {
+  await setup(page)
+  const fact = {
+    sessionID,
+    role: "assistant",
+    model: "luna",
+    input: 2_000_000,
+    output: 500,
+    cacheRead: 250,
+    cacheWrite: 50,
+    cost: 1,
+    tools: 0,
+  }
+  await page.route("**/web/activity/usage", (route) =>
+    route.fulfill({
+      json: [
+        { ...fact, created: new Date(2025, 7, 14, 10).getTime() },
+        { ...fact, model: "astra", input: 1000, cost: 4, created: new Date(2025, 10, 12, 11).getTime() },
+      ],
+    }),
+  )
+  await page.locator('[data-action="activity-usage"]').click()
+  const stats = page.locator('[data-component="web-stats"]')
+  const distribution = stats.getByRole("region", { name: "Model distribution" })
+  const hitLine = stats.getByRole("slider").locator("path[stroke-dasharray]")
+  expect((await hitLine.getAttribute("d"))?.match(/M/g)).toHaveLength(1)
+  expect(await hitLine.getAttribute("d")).toContain("L")
+  await expect(distribution.locator("tbody button")).toHaveText(["luna", "astra"])
+  await distribution.getByRole("button", { name: "By recorded cost" }).click()
+  await expect(distribution.locator("tbody button")).toHaveText(["astra", "luna"])
+  await stats.getByRole("button", { name: "Custom range" }).click()
+  await stats.getByLabel("Start date").fill("2025-11-12")
+  await expect(distribution.locator("tbody button")).toHaveText(["astra"])
+  const plot = stats.getByRole("slider", { name: "Token usage trend" })
+  await plot.focus()
+  await plot.press("End")
+  await expect(plot).toHaveAttribute("aria-valuenow", "23")
+  await stats.getByLabel("End date").fill("2025-11-11")
+  await expect(stats.getByRole("status")).toContainText("end date")
+  await stats.getByLabel("Start date").fill("2025-11-11")
+  await expect(stats.getByText("No usage recorded in this period", { exact: true })).toHaveCount(2)
+})
+
+test("the task rail keeps server background sessions distinct from conversation tasks", async ({ page }) => {
+  await setup(page)
+  let stopped = false
+  const shell = `/api/session/${sessionID}/shell`
+  await page.route(
+    (url) => url.pathname === shell,
+    (route) =>
+      route.fulfill({
+        json: {
+          data: [
+            {
+              id: "term-check",
+              command: "bun test",
+              description: "Run checks",
+              startTime: Date.now() - 15000,
+              status: stopped ? "stopped" : "running",
+            },
+          ],
+        },
+      }),
+  )
+  await page.route(
+    (url) => url.pathname === shell + "/term-check/output",
+    (route) => route.fulfill({ json: { content: "3 checks passed" } }),
+  )
+  await page.route(
+    (url) => url.pathname === shell + "/term-check/stop",
+    (route) => {
+      stopped = true
+      return route.fulfill({ json: {} })
+    },
+  )
+  await page.route("**/api/agent-view", (route) =>
+    route.fulfill({
+      json: {
+        data: [
+          {
+            sessionID,
+            title: "Index an example",
+            directory: "/example",
+            status: "working",
+            createdAt: Date.now() - 62000,
+            updatedAt: Date.now(),
+          },
+        ],
+      },
+    }),
+  )
+  await page.locator('[data-action="activity-tasks"]').click()
+  const tasks = page.locator(".activity-page")
+  await expect(tasks.getByText("Index an example")).toBeVisible()
+  await tasks.getByRole("searchbox").fill("absent")
+  await expect(tasks.getByText("Index an example")).toHaveCount(0)
+  await tasks.getByRole("searchbox").fill("")
+  await tasks.getByRole("button", { name: "This conversation" }).click()
+  await expect(tasks.getByRole("button", { name: "This conversation" })).toHaveAttribute("aria-pressed", "true")
+  await expect(tasks.getByText("Index an example")).toHaveCount(0)
+  await tasks.getByRole("button", { name: /Run checks/ }).click()
+  await expect(tasks.locator("pre")).toHaveText("3 checks passed")
+  await tasks.getByRole("button", { name: "Stop", exact: true }).click()
+  await expect.poll(() => stopped).toBe(true)
+  await page.keyboard.press("Escape")
+  await expect(page.locator('[data-component="prompt-input"]')).toBeVisible()
+})
 
 test("stats loads all archived root pages and merges native and legacy history across directories", async ({
   page,
@@ -204,9 +436,10 @@ test("stats loads all archived root pages and merges native and legacy history a
     await expect(metric("Messages")).toHaveText("6")
     await dialog.getByRole("button", { name: "All time", exact: true }).click()
     await expect(metric("Messages")).toHaveText("7")
-    await dialog.getByRole("button", { name: "Models", exact: true }).click()
     const luna = dialog.getByRole("row").filter({ has: page.getByRole("cell", { name: "luna", exact: true }) })
-    await expect(luna.getByRole("cell")).toHaveText(["luna", "40", "10", "3", "2", "$0.4000"])
+    await expect(luna.getByRole("cell")).toHaveText(["luna", "2", "50", "$0.4000"])
+    await luna.getByRole("button").click()
+    await expect(dialog.locator(".usage-model-detail dd")).toHaveText(["40", "10", "2", "3"])
     expect(state.lists).toEqual([
       { order: "desc", cursor: null, directory: null },
       { order: null, cursor: "tuple-created-id-next", directory: null },
@@ -243,7 +476,7 @@ test("stats fails visibly and can retry instead of rendering incomplete totals",
   await expect(dialog.locator("dl")).toHaveCount(0)
   state.fail = false
   await dialog.getByRole("button", { name: "Retry", exact: true }).click()
-  await expect(dialog.locator("dl")).toBeVisible()
+  await expect(dialog.locator("dl.activity-summary")).toBeVisible()
   await expect(dialog.getByRole("alert")).toHaveCount(0)
   expect(state.writes.filter((path) => !path.endsWith("/runtime/open"))).toEqual([])
 })
@@ -253,14 +486,13 @@ test("stats keeps the native projection when a later legacy page repeats the sam
   state.legacyDuplicateOlder = true
   const dialog = await open(page)
   await dialog.getByRole("button", { name: "All time", exact: true }).click()
-  await dialog.getByRole("button", { name: "Models", exact: true }).click()
   const luna = dialog.getByRole("row").filter({ has: page.getByRole("cell", { name: "luna", exact: true }) })
-  await expect(luna.getByRole("cell")).toHaveText(["luna", "40", "10", "3", "2", "$0.4000"])
+  await expect(luna.getByRole("cell")).toHaveText(["luna", "2", "50", "$0.4000"])
   const legacy = dialog
     .getByRole("row")
     .filter({ has: page.getByRole("cell", { name: "claude-opus-4-6", exact: true }) })
   // Only the archived legacy assistant counts; its stale native duplicate does not.
-  await expect(legacy.getByRole("cell")).toHaveText(["claude-opus-4-6", "100", "200", "0", "0", "$0.0100"])
+  await expect(legacy.getByRole("cell")).toHaveText(["claude-opus-4-6", "1", "300", "$0.0100"])
   expect(state.history.some((entry) => entry.before === "legacy-older")).toBe(true)
 })
 
@@ -272,10 +504,10 @@ test("one archived history failure prevents partial statistics and retries all h
   const dialog = await open(page)
   await expect(dialog.getByRole("alert")).toContainText("Archived history unavailable")
   await expect(dialog.locator("dl")).toHaveCount(0)
-  await expect(dialog.getByRole("button", { name: "Models", exact: true })).toHaveCount(0)
+  await expect(dialog.getByRole("region", { name: "Model distribution" })).toHaveCount(0)
   state.failHistory = false
   await dialog.getByRole("button", { name: "Retry", exact: true }).click()
-  await expect(dialog.locator("dl")).toBeVisible()
+  await expect(dialog.locator("dl.activity-summary")).toBeVisible()
   await expect(dialog.getByRole("alert")).toHaveCount(0)
 })
 
@@ -292,7 +524,7 @@ test("closing a pending stats read aborts the request and its late result cannot
     await expect.poll(() => state.failures.includes("/api/session")).toBe(true)
     state.hold = false
     const reopened = await open(page)
-    await expect(reopened.locator("dl")).toBeVisible()
+    await expect(reopened.locator("dl.activity-summary")).toBeVisible()
     await reopened.getByRole("button", { name: "All time", exact: true }).click()
     state.gate.resolve()
     await expect(reopened.getByRole("button", { name: "All time", exact: true })).toHaveAttribute(

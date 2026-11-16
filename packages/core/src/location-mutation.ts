@@ -2,7 +2,7 @@ export * as LocationMutation from "./location-mutation"
 
 import { makeLocationNode } from "./effect/app-node"
 import path from "path"
-import { Context, Effect, Layer, Schema } from "effect"
+import { Context, Duration, Effect, Layer, Schema } from "effect"
 import { FSUtil } from "./fs-util"
 import { Location } from "./location"
 
@@ -42,6 +42,8 @@ export const externalDirectoryPermission = (input: ExternalDirectoryAuthorizatio
 })
 
 export interface Target {
+  /** Existing canonical workspace boundary for creating internal parent directories. */
+  readonly workspaceRoot?: string
   /** Canonical existing path, or missing path below a canonical directory. */
   readonly canonical: string
   /** Permission resource: Location-relative for internal paths, canonical for external paths. */
@@ -81,7 +83,9 @@ const layer = Layer.effect(
   Effect.gen(function* () {
     const fs = yield* FSUtil.Service
     const location = yield* Location.Service
-    const locationRoot = yield* fs.realPath(location.directory)
+    // Conversation startup may outlive its workspace. Keep canonical mutation
+    // checks at the operation boundary rather than blocking the entire graph.
+    const [rootPath, invalidateRoot] = yield* Effect.cachedInvalidateWithTTL(fs.realPath(location.directory), Duration.infinity)
 
     function notFound<A>(effect: Effect.Effect<A, FSUtil.Error>) {
       return effect.pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(undefined)))
@@ -123,7 +127,13 @@ const layer = Layer.effect(
       const lexicallyInternal = FSUtil.contains(location.directory, absolute)
       if (relative && !lexicallyInternal) return yield* new PathError({ path: input.path, reason: "relative_escape" })
 
+      const locationRoot = yield* rootPath.pipe(Effect.tapError(() => invalidateRoot))
       const resolved = yield* resolvePath(absolute)
+      // A prospective path can resolve via the workspace's parent after deletion.
+      // Keep the original canonical boundary, but verify the workspace still exists.
+      const workspace = yield* fs.stat(location.directory)
+      if (workspace.type !== "Directory")
+        return yield* new PathError({ path: location.directory, reason: "non_directory_ancestor" })
       if (lexicallyInternal && !FSUtil.contains(locationRoot, resolved.canonical)) {
         return yield* new PathError({ path: input.path, reason: "location_escape" })
       }
@@ -136,6 +146,7 @@ const layer = Layer.effect(
         input.kind === "directory" && resolved.type === "Directory" ? resolved.canonical : resolved.directory
       const externalResource = slash(path.join(externalDirectory, "*"))
       return {
+        ...(!external && { workspaceRoot: locationRoot }),
         canonical: resolved.canonical,
         resource,
         externalDirectory: external

@@ -236,7 +236,7 @@ describe("createChildStoreManager", () => {
     }
   })
 
-  test("unavailable paths never enable workspace services or fall back to global providers", () => {
+  test("missing paths enable chat providers while unavailable paths keep all workspace services disabled", () => {
     const offset = querySingles.length
     const loads: string[] = []
     const dispose = createOwner((owner) => {
@@ -258,10 +258,12 @@ describe("createChildStoreManager", () => {
       paths.set("/missing", { ...store.path, directory: "/missing", directoryStatus: "missing" })
       setStore("status", "complete")
       manager.child("/missing", { bootstrap: false, mcp: true })
-      expect(querySingles.slice(offset + 1).every((query) => query().enabled === false)).toBe(true)
+      expect(querySingles.slice(offset + 1).filter((query) => query().enabled).map((query) => query().queryKey?.[1])).toEqual(["providers"])
       expect(store.provider.all.size).toBe(0)
       expect(store.provider.connected).toEqual([])
       expect(loads).toEqual([])
+      paths.set("/missing", { ...store.path, directory: "/missing", directoryStatus: "unavailable" })
+      expect(querySingles.slice(offset + 1).every((query) => query().enabled === false)).toBe(true)
     })
     paths.delete("/missing")
     dispose()

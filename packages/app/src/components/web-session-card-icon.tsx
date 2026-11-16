@@ -33,6 +33,7 @@ export function WebSessionCardIcon(props: {
     | "read"
     | "images"
     | "memory"
+    | "thinking"
 }) {
   const mask = createUniqueId()
   return (
@@ -65,7 +66,7 @@ export function WebSessionCardIcon(props: {
           <circle cx="7.8" cy="8.1" r=".65" />
           <path d="m2.5 12 2.6-2.8 3.6 4.1" />
         </Match>
-        <Match when={props.kind === "memory"}>
+        <Match when={props.kind === "memory" || props.kind === "thinking"}>
           <path d="M8 3.5C6.7 1.2 3.2 2 3.5 4.5 1 5 1 8 2.8 9c-1 2.2.7 4.2 2.8 3.6C6 14.4 8 14.4 8 12V3.5Zm0 0c1.3-2.3 4.8-1.5 4.5 1 2.5.5 2.5 3.5.7 4.5 1 2.2-.7 4.2-2.8 3.6C10 14.4 8 14.4 8 12M3.5 4.5l1.8.6M2.8 9l2-.5M12.5 4.5l-1.8.6M13.2 9l-2-.5" />
         </Match>
         <Match when={props.kind === "activity"}>

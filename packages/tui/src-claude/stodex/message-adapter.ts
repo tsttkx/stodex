@@ -26,7 +26,7 @@ import { ERROR_MESSAGE_USER_ABORT } from './ui-boundary.js'
 import { isInterruptedMessage } from '../../src-ink/messages/InterruptedByUser.js'
 import { presentationToolName } from './presentation-tools.js'
 import { normalizeWebSearchResult } from './web-search-result.js'
-import type { OrdinaryAgentMessage } from '../components/messages/UserTeammateMessage.js'
+import { ordinaryAgentMessage } from '@stodex-ai/schema/agent-message-display'
 
 export type ClaudeMessageAdapterResult = {
   messages: Message[]
@@ -213,7 +213,7 @@ function adaptBundle(source: MessageBundle): AdaptedBundle {
     } }]
   })
   const assistant = adaptAssistantBundle(completions.length ? { ...bundle, parts: bundle.parts.filter(part => !completions.some(item => item.part === part)) } : bundle, inProgressToolUseIDs, toolNames)
-  const messages = splitAssistantMessage(assistant.message)
+  const messages = assistant.messages
   const primary = messages[0] ?? attachments.messages[0] ?? assistant.progress[0] ?? completions[0]?.message
   return {
     messages: [...messages, ...assistant.results, ...assistant.progress, ...attachments.messages, ...completions.map(item => item.message)],
@@ -339,13 +339,14 @@ function adaptCompactionAttachment(attachment: Record<string, unknown>): Attachm
  * tool parts in one assistant message, so split only the render projection at
  * this boundary while keeping the durable bundle unchanged.
  */
-function splitAssistantMessage(message: AssistantMessage): AssistantMessage[] {
+function splitAssistantMessage(message: AssistantMessage, quietPolls: ReadonlySet<string>): AssistantMessage[] {
   if (message.message.content.length === 0) return []
   if (!message.message.content.some((content) => content.type === 'tool_use')) {
     return [message]
   }
   return message.message.content.map((content, index) => ({
     ...message,
+    ...(content.type === 'tool_use' && quietPolls.has(content.id) && { emptyTaskOutputPoll: true }),
     uuid: stableUUID(`${message.uuid}:content:${index}`),
     message: {
       ...message.message,
@@ -392,12 +393,13 @@ function adaptAssistantBundle(
   inProgressToolUseIDs: Set<string>,
   toolNames: Set<string>,
 ): {
-  message: AssistantMessage
+  messages: AssistantMessage[]
   results: Message[]
   progress: Message[]
 } {
   const content: ContentBlockParam[] = []
   const results: Message[] = []
+  const quietPolls = new Set<string>()
   const progress: Message[] = []
   const toolParts: PartTool[] = []
   // The compatibility API stores the summarizer's output as assistant text.
@@ -587,16 +589,23 @@ function adaptAssistantBundle(
       content: resultText || (failed ? 'Tool failed' : '(No output)'),
       ...(failed ? { is_error: true } : {}),
     }
+    const result = normalizeToolResult(part, resultOutput)
+    const quietPoll = !failed && presentationToolNameForPart(part) === 'TaskOutput' &&
+      isRecord(result) && (result.retrieval_status === 'timeout' || result.retrieval_status === 'not_ready') &&
+      isRecord(result.task) && result.task.task_type === 'local_bash' && result.task.status === 'running' &&
+      typeof result.task.output === 'string' && !result.task.output.trim() && !result.task.error && result.task.exitCode == null
+    if (quietPoll) quietPolls.add(toolID)
     results.push({
       type: 'user',
       uuid: stableUUID(`result:${bundle.info.id}:${part.id}`),
       timestamp: new Date(part.state.time.end).toISOString(),
-      toolUseResult: normalizeToolResult(part, resultOutput),
+      toolUseResult: result,
+      ...(quietPoll && { emptyTaskOutputPoll: true }),
       message: { role: 'user', content: [block] },
     } satisfies UserMessage)
   }
 
-  return { message, results, progress }
+  return { messages: splitAssistantMessage(message, quietPolls), results, progress }
 }
 
 /** Translate Stodex's model-facing tool arguments to Claude Code's UI schema. */
@@ -702,22 +711,6 @@ function assistantError(bundle: MessageBundle): string | undefined {
       : ERROR_MESSAGE_USER_ABORT
   }
   return message
-}
-
-function ordinaryAgentMessage(part: Extract<Part, { type: 'text' }>): OrdinaryAgentMessage | undefined {
-  const origin = part.metadata?.origin
-  if (part.metadata?.ordinaryTaskProgress !== true || !isRecord(origin) || origin.kind !== 'agent-message' ||
-    typeof origin.sessionID !== 'string' || !origin.sessionID || typeof origin.taskID !== 'string' || !origin.taskID) return
-  const envelope = part.text.trim().match(/^<agent-message>\s*([\s\S]*)\s*<\/agent-message>$/)
-  if (!envelope?.[1]) return
-  const parsed = Schema.decodeUnknownOption(Schema.UnknownFromJsonString)(envelope[1])
-  if (parsed._tag === 'None' || !isRecord(parsed.value)) return
-  const value = parsed.value
-  if (!isRecord(value.from) || value.from.agentId !== origin.sessionID || value.from.taskID !== origin.taskID ||
-    typeof value.from.name !== 'string' || !value.from.name.trim() ||
-    typeof value.message !== 'string' || !value.message.trim() ||
-    (value.summary !== undefined && typeof value.summary !== 'string')) return
-  return { name: value.from.name, message: value.message, ...(typeof value.summary === 'string' ? { summary: value.summary } : {}) }
 }
 
 function isInterruptedTool(part: PartTool) {

@@ -927,6 +927,10 @@ export function createServerSession(
   const sync = (sessionID: string, options?: { force?: boolean; messageLimit?: number }): Promise<void> =>
     untrack(() => {
       touch(sessionID)
+      // Status is independent of directory/model initialization. An existing
+      // runner must remain stoppable even before its first message is available.
+      if (requestsV2.enabled && data.message[sessionID] === undefined)
+        void refreshStatus(sessionID).catch(() => {})
       if (!options?.force) return syncHead(sessionID, options)
       const limit = Math.max(options.messageLimit ?? 0, meta.limit[sessionID] || initialMessagePageSize)
       const pending = forcedSync.get(sessionID)

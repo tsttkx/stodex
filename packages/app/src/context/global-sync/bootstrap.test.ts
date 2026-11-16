@@ -107,7 +107,7 @@ describe("bootstrapDirectory", () => {
   })
 
   for (const directoryStatus of ["missing", "not-directory", "unavailable"] as const) {
-    test(`keeps ${directoryStatus} historical workspaces readable without loading runtime services`, async () => {
+    test(`keeps ${directoryStatus} history and only loads the missing workspace chat catalog`, async () => {
       const [store, setStore] = directoryState()
       const requests: string[] = []
       const gate = Promise.withResolvers<void>()
@@ -123,6 +123,11 @@ describe("bootstrapDirectory", () => {
             const url = new URL(request.url)
             requests.push(url.pathname)
             if (url.pathname === "/session/status") return Response.json({})
+            if (directoryStatus === "missing") {
+              if (url.pathname === "/agent") return Response.json([{ name: "general", mode: "primary", permission: [], options: {} }])
+              if (url.pathname === "/config") return Response.json({ model: "test/test-model" })
+              if (url.pathname === "/provider") return Response.json({ all: [], connected: [], default: {} })
+            }
             expect(url.pathname).toBe("/path")
             expect(url.searchParams.get("directory")).toBe("/project")
             started.resolve()
@@ -155,12 +160,14 @@ describe("bootstrapDirectory", () => {
       gate.resolve()
       await loading
       expect(store.status).toBe("complete")
-      expect(requests).toEqual(["/path", "/session/status"])
+      expect(requests.toSorted()).toEqual((directoryStatus === "missing"
+        ? ["/path", "/session/status", "/agent", "/config", "/provider"]
+        : ["/path", "/session/status"]).toSorted())
       expect(queryClient.getQueryData(loadPathQuery(ServerScope.local, "/project", client).queryKey)).toMatchObject({
         directory: "/project",
         directoryStatus,
       })
-      expect(store.agent).toEqual([])
+      expect(store.agent).toEqual(directoryStatus === "missing" ? [{ name: "general", mode: "primary", permission: [], options: {} }] : [])
       expect(store.command).toEqual([])
       queryClient.clear()
     })
@@ -179,6 +186,9 @@ describe("bootstrapDirectory", () => {
           const url = new URL(request.url)
           requests.push(url.pathname)
           if (url.pathname === "/path") return Response.json({ ...store.path, directoryStatus: "missing" })
+          if (url.pathname === "/agent") return Response.json([])
+          if (url.pathname === "/config") return Response.json({})
+          if (url.pathname === "/provider") return Response.json({ all: [], connected: [], default: {} })
           if (url.pathname === "/session/status") return Response.json({ ses_busy: { type: "busy" } })
           if (url.pathname === "/session/ses_busy")
             return Response.json({
@@ -223,7 +233,7 @@ describe("bootstrapDirectory", () => {
     expect(requests).toContain("/session/status")
     expect(requests).toContain("/api/permission/request")
     expect(requests).toContain("/api/question/request")
-    expect(requests).not.toContain("/provider")
+    expect(requests).toContain("/provider")
     queryClient.clear()
   })
 

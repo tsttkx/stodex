@@ -14,10 +14,15 @@ test.beforeEach(async ({ page }) => {
       ...fixture.provider,
       all: fixture.provider.all.map((provider) => ({
         ...provider,
-        models: Object.fromEntries(Object.entries(provider.models).map(([id, model]) => [id, {
-          ...model,
-          cost: { input: 1, output: 1 },
-        }])),
+        models: Object.fromEntries(
+          Object.entries(provider.models).map(([id, model]) => [
+            id,
+            {
+              ...model,
+              cost: { input: 1, output: 1 },
+            },
+          ]),
+        ),
       })),
     },
     pageMessages: () => ({ items: [] }),
@@ -57,7 +62,7 @@ for (const inputMethod of ["fill", "keyboard"] as const) {
           : undefined
       try {
         await page.locator('[data-action="prompt-model"]').click()
-        await page.getByPlaceholder("Search models", { exact: true }).press("Escape")
+        await page.getByPlaceholder("Select model", { exact: true }).press("Escape")
         const exiting =
           closing === "still-animating"
             ? await page.locator('[data-component="menu-v2-content"][data-closed]').elementHandle()

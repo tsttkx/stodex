@@ -1,6 +1,8 @@
 import type { McpProjectResponse, McpStatus, StodexClient } from "@stodex-ai/sdk/v2/client"
 
-export type WebMcpAction = { action: "enable" | "disable" | "reconnect" | "authenticate"; target: string }
+export type WebMcpAction =
+  | { action: "enable" | "disable" | "reconnect" | "authenticate"; target: string }
+  | { action: "enable" | "disable"; all: true }
 export type WebMcpState = {
   project: McpProjectResponse
   statuses: Record<string, McpStatus>
@@ -11,7 +13,8 @@ export type WebMcpState = {
 export function parseWebMcpArgs(args?: string): WebMcpAction | undefined {
   const parts = args?.trim().split(/\s+/) ?? []
   if (parts[0] === "enable" || parts[0] === "disable") {
-    return { action: parts[0], target: parts.slice(1).join(" ") || "all" }
+    const target = parts.slice(1).join(" ")
+    return !target || target === "all" ? { action: parts[0], all: true } : { action: parts[0], target }
   }
   if (parts[0] === "reconnect" && parts[1]) return { action: "reconnect", target: parts.slice(1).join(" ") }
 }
@@ -38,7 +41,7 @@ export async function runWebMcpAction(
   requireCurrent()
   // setEnabled(true) also saves project approval. Always stop before this boundary.
   if (before.project.pending.length || before.project.errors.length) return before
-  const all = input.target === "all" && (input.action === "enable" || input.action === "disable")
+  const all = "all" in input
   const targets = Object.entries(before.statuses).filter(([name]) => name !== "ide" && (all || name === input.target))
   if (!targets.length && !all) return { ...before, error: `MCP server "${input.target}" not found` }
   const changed = targets.filter(([, status]) =>

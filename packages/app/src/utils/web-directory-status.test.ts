@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { Path } from "@stodex-ai/sdk/v2/client"
-import { webDirectoryStatus } from "./web-directory-status"
+import { webDirectoryAllowsChat, webDirectoryStatus } from "./web-directory-status"
 
 const path = (directory: string, directoryStatus?: Path["directoryStatus"]): Path => ({
   directory,
@@ -17,6 +17,14 @@ test("known unavailable directory states retain their distinct reason", () => {
   for (const status of ["missing", "not-directory", "unavailable"] as const) {
     expect(webDirectoryStatus(path("D:/work", status), "D:/work")).toBe(status)
   }
+})
+
+test("a deleted workspace keeps chat available without accepting a mismatched or inaccessible scope", () => {
+  expect(webDirectoryAllowsChat(path("D:/work", "missing"), "D:/work")).toBe(true)
+  expect(webDirectoryAllowsChat(path("D:/work", "available"), "D:/work")).toBe(true)
+  expect(webDirectoryAllowsChat(path("D:/work", "missing"), "D:/other")).toBe(false)
+  expect(webDirectoryAllowsChat(path("D:/work", "not-directory"), "D:/work")).toBe(false)
+  expect(webDirectoryAllowsChat(path("D:/work", "unavailable"), "D:/work")).toBe(false)
 })
 
 test("legacy path responses remain available only for the matching directory", () => {

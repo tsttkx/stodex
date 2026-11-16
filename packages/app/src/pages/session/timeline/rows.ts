@@ -32,6 +32,7 @@ export type TimelineRowMap = {
   Process: { userMessageID: string; groups: PartGroup[]; images?: boolean; previousAssistantPart: boolean }
   Retry: { userMessageID: string }
   DiffSummary: { userMessageID: string; diffs: SummaryDiff[] }
+  Recap: { userMessageID: string; messageID: string; text: string }
   Footer: { userMessageID: string; messageID: string; partID: string }
   Error: { userMessageID: string; text: string }
 }
@@ -87,9 +88,9 @@ export namespace Timeline {
             ),
           ]
         : group(assistantPartRefs).map((group) => ({ type: "part" as const, group }))
-    const agentNotice =
-      groupProcess && webAgentNotification(userMessage.id, webTaskNotification(userMessage, userParts))
-    if (previousUserMessage && !agentNotice) rows.push(new TimelineRow.TurnGap({ userMessageID: userMessage.id }))
+    const notification = groupProcess ? webTaskNotification(userMessage, userParts) : undefined
+    const agentNotice = webAgentNotification(userMessage.id, notification)
+    if (previousUserMessage && !notification) rows.push(new TimelineRow.TurnGap({ userMessageID: userMessage.id }))
 
     if (comments.length > 0)
       rows.push(
@@ -98,7 +99,7 @@ export namespace Timeline {
         }),
       )
 
-    if (!agentNotice || webAgentNotice(webTaskNotification(userMessage, userParts)))
+    if (!agentNotice || webAgentNotice(notification))
       rows.push(
         new TimelineRow.UserMessage({
           userMessageID: userMessage.id,
@@ -159,7 +160,7 @@ export namespace Timeline {
       // A busy turn may be executing tools or waiting for another provider step.
       // Completed reasoning belongs to the transcript, not its current activity label.
       const heading = groupProcess
-        ? reasoning && reasoningHeading(reasoning.text)
+        ? reasoning && (reasoningHeading(reasoning.text) || reasoning.text.trim().split(/\r?\n/)[0] || undefined)
         : assistantMessages
             .flatMap((message) => getMessageParts(message.id))
             .map((part) => (part.type === "reasoning" && part.text ? reasoningHeading(part.text) : undefined))

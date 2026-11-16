@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { createEffect, createMemo, For, onCleanup, onMount, Show } from "solid-js"
 import { useDialogContext } from "@kobalte/core/dialog"
 import { createStore } from "solid-js/store"
@@ -141,7 +142,11 @@ export function DialogSelectMcp(props: {
   return (
     <Dialog
       title={language.t("dialog.mcp.title")}
-      description={language.t("dialog.mcp.description", { enabled: enabledCount(), total: totalCount() })}
+      description={
+        web && !totalCount() && (state.loading || state.error)
+          ? undefined
+          : language.t("dialog.mcp.description", { enabled: enabledCount(), total: totalCount() })
+      }
     >
       <Show when={web}>
         <div class="px-5 py-2" data-component="web-mcp-command">
@@ -151,7 +156,9 @@ export function DialogSelectMcp(props: {
             </button>
           </Show>
           <Show when={state.loading}>
-            <p role="status">{language.t("common.loading")}</p>
+            <p class="flex items-center gap-2 py-3">
+              <WebLoading fill />
+            </p>
           </Show>
           <Show when={state.error}>
             <p role="alert">{state.error}</p>
@@ -194,8 +201,15 @@ export function DialogSelectMcp(props: {
           </Show>
         </div>
       </Show>
-      <Show when={!state.project.pending.length && !state.project.errors.length}>
+      <Show
+        when={
+          !state.project.pending.length &&
+          !state.project.errors.length &&
+          (!web || items().length > 0 || (!state.loading && !state.error))
+        }
+      >
         <List
+          loadingMessage={<WebLoading />}
           class="px-3"
           search={{ placeholder: language.t("common.search.placeholder"), autofocus: true }}
           emptyMessage={language.t("dialog.mcp.empty")}
@@ -236,13 +250,16 @@ export function DialogSelectMcp(props: {
                 </div>
                 <div onClick={(e) => e.stopPropagation()}>
                   <Switch
+                    hideLabel
                     checked={enabled()}
                     disabled={pending()}
                     onChange={() => {
                       if (pending()) return
                       toggle(i.name)
                     }}
-                  />
+                  >
+                    {i.name}
+                  </Switch>
                 </div>
               </div>
             )

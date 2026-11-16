@@ -6,7 +6,7 @@ import { mockStodexServer } from "../utils/mock-server"
 import { installSseTransport } from "../utils/sse-transport"
 
 async function setup(page: Page, fail = false) {
-  await installSseTransport(page, { server: fixture.serverKey })
+  const stream = await installSseTransport(page, { server: fixture.serverKey })
   await mockStodexServer(page, {
     directory: fixture.directory,
     project: fixture.project,
@@ -56,7 +56,7 @@ async function setup(page: Page, fail = false) {
           config.model && config.model !== "inherit"
             ? { providerID: config.model.split("/")[0], modelID: config.model.slice(config.model.indexOf("/") + 1) }
             : undefined
-        if (existing) Object.assign(existing, { model })
+        if (existing) Object.assign(existing, config, Object.hasOwn(config, "model") ? { model } : {})
         else
           agents.push({
             name,
@@ -73,7 +73,7 @@ async function setup(page: Page, fail = false) {
     },
   )
   await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${fixture.sourceID}`)
-  return { patches, directories }
+  return { patches, directories, stream }
 }
 
 async function open(page: Page) {
@@ -90,6 +90,8 @@ async function open(page: Page) {
 test("Web /agents shows definitions, separates Static Workflow and uses one Escape at the root", async ({ page }) => {
   await setup(page)
   const manager = await open(page)
+  await expect(page).toHaveURL(/activity=agents/)
+  await expect(page.getByRole("dialog")).toHaveCount(0)
   await expect(manager.getByRole("button").first()).toHaveText("Create new agent")
   await expect(manager).toContainText("No custom agents found")
   await expect(manager.locator('[data-agent-name="main"], [data-agent-name="build"]')).toHaveCount(0)
@@ -103,6 +105,7 @@ test("Web /agents shows definitions, separates Static Workflow and uses one Esca
   await expect(manager.getByRole("button", { name: "Edit Model", exact: true })).toBeVisible()
   await page.keyboard.press("Escape")
   await expect(manager.getByRole("button", { name: "Create new agent", exact: true })).toBeVisible()
+  await page.getByRole("button", { name: "Back to chat", exact: true }).focus()
   await page.keyboard.press("Escape")
   await expect(manager).toHaveCount(0)
 })
@@ -145,6 +148,13 @@ test("Web agent creation validates names and persists a subagent with its prompt
   await manager.getByRole("button", { name: "Inherit current model", exact: true }).click()
   await manager.getByRole("button", { name: /Project scope/ }).click()
   await expect(manager.getByRole("button", { name: "View Definition", exact: true })).toBeVisible()
+  await state.stream.waitForConnection()
+  await Promise.all([
+    page.waitForResponse(
+      (response) => new URL(response.url()).pathname === "/config" && response.request().method() === "GET",
+    ),
+    state.stream.send({ directory: fixture.directory, payload: { type: "server.instance.disposed", properties: {} } }),
+  ])
   expect(state.patches).toEqual([
     {
       agent: {
@@ -160,6 +170,31 @@ test("Web agent creation validates names and persists a subagent with its prompt
   await manager.getByRole("button", { name: "View Definition", exact: true }).click()
   await expect(manager).toContainText("Check correctness and report actionable defects.")
   await expect(manager).toContainText("project")
+  await page.keyboard.press("Escape")
+  await manager.getByRole("button", { name: "Edit definition", exact: true }).click()
+  const fields = manager.getByRole("textbox")
+  await expect(fields.first()).toHaveValue("Review code changes")
+  await expect(fields.last()).toHaveValue("Check correctness and report actionable defects.")
+  await fields.first().fill("Unsaved change")
+  await fields.last().press("Escape")
+  await manager.getByRole("button", { name: "Edit definition", exact: true }).click()
+  await expect(fields.first()).toHaveValue("Review code changes")
+  await fields.first().fill("Review UI accessibility")
+  await fields.last().fill("Check keyboard navigation and focus order.")
+  await manager.getByRole("button", { name: "Save", exact: true }).click()
+  await expect(manager.getByRole("button", { name: "View Definition", exact: true })).toBeVisible()
+  expect(state.patches.at(-1)).toEqual({
+    agent: {
+      "code-reviewer": { description: "Review UI accessibility", prompt: "Check keyboard navigation and focus order." },
+    },
+  })
+  await page.keyboard.press("Escape")
+  await page.keyboard.press("Escape")
+  await page.locator('.web-rail [data-action="agent-manager"]').click()
+  await manager.locator('[data-agent-name="code-reviewer"]').click()
+  await manager.getByRole("button", { name: "View Definition", exact: true }).click()
+  await expect(manager).toContainText("Check keyboard navigation and focus order.")
+  await expect(manager).toContainText("project")
 })
 
 test("Web failed agent model persistence leaves the confirmed definition unchanged", async ({ page }) => {
@@ -172,4 +207,43 @@ test("Web failed agent model persistence leaves the confirmed definition unchang
   await manager.getByRole("button", { name: "Back", exact: true }).click()
   await expect(manager).toContainText("inherit current model")
   expect(state.patches).toHaveLength(1)
+})
+
+test("The rail and singular slash command open the project manager without submitting a prompt", async ({ page }) => {
+  await setup(page)
+  const prompts: string[] = []
+  page.on("request", (request) => {
+    if (request.method() === "POST" && /\/(prompt|prompt_async|command)$/.test(new URL(request.url()).pathname))
+      prompts.push(request.url())
+  })
+  const manager = page.locator('[data-component="web-agent-manager"]')
+  const editor = page.locator('[data-component="prompt-input"]')
+  await page.locator('.web-rail [data-action="agent-manager"]').click()
+  await expect(manager.locator('[data-agent-name="general"]')).toBeVisible()
+  await page.keyboard.press("Escape")
+  for (const action of ["Enter", "Send"]) {
+    await editor.fill("/agent")
+    await expect(page.locator('[data-slash-id="web.agents.manager"]')).toBeVisible()
+    if (action === "Send") await page.locator('[data-action="prompt-submit"]').click()
+    if (action === "Enter") await editor.press("Enter")
+    await expect(manager.locator('[data-agent-name="general"]')).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(editor).toHaveText("")
+  }
+  expect(prompts).toEqual([])
+})
+
+test("The mobile drawer opens a scrollable manager that fits the viewport", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 720 })
+  await setup(page)
+  await page.getByRole("banner").getByRole("button", { name: /menu/i }).click()
+  await page.locator('.web-rail [data-action="agent-manager"]').click()
+  const manager = page.locator('[data-component="web-agent-manager"]')
+  await expect(manager.locator('[data-agent-name="general"]')).toBeVisible()
+  const bounds = await manager.boundingBox()
+  expect(bounds?.x).toBeGreaterThanOrEqual(0)
+  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(390)
+  const reviewer = manager.locator('[data-agent-name="reviewer"]')
+  await reviewer.click()
+  await expect(manager.getByRole("button", { name: "View Definition", exact: true })).toBeVisible()
 })

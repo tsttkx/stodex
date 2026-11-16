@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { createResource, onCleanup, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Dialog } from "@stodex-ai/ui/dialog"
@@ -60,13 +61,21 @@ export function DialogWebRewind(props: {
         <Show when={state.error || messages.error}>
           <p role="alert">{state.error || formatServerError(messages.error, language.t)}</p>
         </Show>
-        <Show when={!messages.loading} fallback={<p role="status">{language.t("common.loading")}</p>}>
+        <Show
+          when={!messages.loading}
+          fallback={
+            <p>
+              <WebLoading fill />
+            </p>
+          }
+        >
           <Show
             when={state.selected}
             fallback={
               <>
                 <p>{language.t("web.rewind.select")}</p>
                 <List
+                  loadingMessage={<WebLoading />}
                   search={{ placeholder: language.t("common.search.placeholder"), autofocus: true }}
                   items={() => (messages.error ? [] : (messages() ?? []))}
                   key={(item) => item.id}
@@ -106,7 +115,7 @@ export function DialogWebRewind(props: {
                     disabled={state.busy}
                     onClick={() => void restore()}
                   >
-                    {state.busy ? language.t("common.loading") : language.t("web.rewind.restore")}
+                    {state.busy ? <WebLoading /> : language.t("web.rewind.restore")}
                   </Button>
                   <Button variant="secondary" disabled={state.busy} onClick={back}>
                     {language.t("common.goBack")}

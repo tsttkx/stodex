@@ -34,6 +34,95 @@ async function setup(page: Page) {
 }
 const href = `/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`
 
+for (const colorScheme of ["light", "dark"] as const)
+  test(`Web status symbols and task states use neutral line icons in ${colorScheme} mode`, async ({ page, context }, info) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"])
+    await page.setViewportSize({ width: 1050, height: 1050 })
+    await page.emulateMedia({ colorScheme })
+    await setup(page)
+    const answer = "⚠️ Check the command result.\n\n✅ The frontend is ready.\n\n🔴 The backend stopped.\n\nInline literal `⚠️ code sample`.\n\n```text\n✅ Original output\n```"
+    const messages: SessionMessage[] = [
+      user,
+      { type: "assistant", id: "msg_neutral_answer", agent: "general",
+        model: { providerID: "stodex", id: "test" }, time: { created: 2, completed: 3 }, finish: "stop",
+        content: [{ id: "txt_neutral", type: "text", text: answer }] },
+      ...["failed", "warning", "completed"].map((status, i): SessionMessage => ({
+        type: "user", id: `msg_monitor_neutral_${i}`, time: { created: 4 + i },
+        text: `<task-notification><task-id>job_neutral_${i}</task-id><status>${status}</status><summary>Command ${i}</summary><result>Actual ${status} result</result></task-notification>`,
+      })),
+    ]
+    await page.route(url => url.pathname === `/api/session/${sessionID}/message`, route => route.fulfill({
+      json: { data: messages.toReversed(), cursor: {} },
+    }))
+    await page.goto(href)
+    const markdown = page.locator('[data-timeline-part-id="txt_neutral"] [data-component="markdown"]')
+    const symbols = markdown.locator('[data-web-status-symbol]')
+    await expect(symbols).toHaveCount(3)
+    await expect(markdown.locator("pre code")).toHaveText("✅ Original output\n")
+    await expect(markdown.locator("code").filter({ hasText: "⚠️ code sample" })).toHaveText("⚠️ code sample")
+    const notices = page.locator('[data-component="web-task-notification"]')
+    await expect(notices).toHaveCount(3)
+    const neutral = await notices.first().evaluate(el => getComputedStyle(el).color)
+    for (const node of await notices.locator('[data-slot="notification-state"], [data-slot="notification-status"]').all())
+      await expect(node).toHaveCSS("color", neutral)
+    for (const symbol of await symbols.all()) {
+      await expect(symbol).toHaveCSS("color", neutral)
+      await expect(symbol.locator("svg")).toHaveAttribute("fill", "none")
+      await expect(symbol.locator("span")).toHaveAttribute("hidden", "")
+    }
+    await notices.first().getByRole("button", { name: "Command 0" }).click()
+    await expect(notices.first().locator('[data-slot="notification-detail"]')).toHaveText("Actual failed result")
+    const footer = page.locator(".web-response-footer").first()
+    await footer.hover()
+    await footer.getByRole("button", { name: "Copy response", exact: true }).click()
+    await expect.poll(() => page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\r\n/g, "\n"))).toBe(answer)
+    await page.screenshot({ path: info.outputPath(`neutral-status-${colorScheme}.png`) })
+  })
+
+test("a background command receipt continues the Web activity without a second prompt gap", async ({ page }) => {
+  await setup(page)
+  const id = "msg_task_notification_job_api"
+  const receipt: SessionMessage = {
+    type: "user", id, time: { created: 5 },
+    text: '<task-notification><task-id>job_api</task-id><status>failed</status><summary>Background task "Start local API" failed (exit code 1)</summary><result>Command failed with exit code 1</result></task-notification>',
+  }
+  await page.route(url => url.pathname === `/api/session/${sessionID}/message`, route => route.fulfill({ json: {
+    data: [receipt, { type: "assistant", id: "msg_launch_shell", agent: "general",
+      model: { providerID: "stodex", id: "test" }, time: { created: 2, completed: 4 }, finish: "tool-calls",
+      content: [{ type: "text", id: "txt_launch", text: "Starting the API." }] }, user], cursor: {},
+  } }))
+  await page.goto(href)
+  const row = page.locator('[data-component="web-task-notification"][data-shell]')
+  await expect(row.locator('[data-slot="notification-summary"]')).toHaveText("Start local API")
+  await expect(row.locator('[data-slot="notification-state"]')).toContainText("1")
+  await expect(page.locator(`[data-timeline-key="turn-gap:${id}"]`)).toHaveCount(0)
+  await expect(page.locator(`[data-timeline-key="footer:${user.id}"]`)).toHaveCount(0)
+  await row.getByRole("button", { name: "Start local API" }).click()
+  await expect(row.locator('[data-slot="notification-detail"]')).toHaveText("Command failed with exit code 1")
+})
+
+test("agent progress renders with its sender and keeps a human copy in its own bubble", async ({ page }) => {
+  await setup(page)
+  const from = { agentId: "ses_child", taskID: "task_public", name: "Implement public evaluation experiments" }
+  const body = "Public framework inspected; implementing 48 frozen cases."
+  const text = `<agent-message>\n${JSON.stringify({ from, message: body })}\n</agent-message>`
+  const messages: SessionMessage[] = [
+    user,
+    { id: "msg_progress", type: "user", text, time: { created: 2 }, metadata: {
+      ordinaryTaskProgress: true, origin: { kind: "agent-message", sessionID: from.agentId, taskID: from.taskID },
+    } },
+    { id: "msg_paste", type: "user", text, time: { created: 3 } },
+  ]
+  await page.route(url => url.pathname === `/api/session/${sessionID}/message`,
+    route => route.fulfill({ json: { data: [...messages].reverse(), cursor: {} } }))
+  await page.goto(href)
+  const notice = page.locator('[data-component="web-task-notification"][data-agent="true"]')
+  await expect(notice.locator('[data-action="open-activity-agent"]')).toHaveText(from.name)
+  await expect(notice.locator('[data-slot="notification-detail"]')).toHaveCount(0)
+  await expect(page.locator('[data-component="user-message"]')).toHaveCount(2)
+  await expect(page.locator('[data-message-id="msg_paste"] [data-slot="user-message-text"]')).toHaveText(text)
+})
+
 async function publishWorkflow(page: Page) {
   // A launch tool/notification is not an authoritative run. The Workflow card
   // uses its execution API; fixture data must provide that separate boundary.
@@ -100,10 +189,10 @@ for (const width of [390, 1280]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
     expect(
       await notice.locator('[data-slot="notification-state"]').evaluate((element) => getComputedStyle(element).color),
-    ).not.toBe(await notice.evaluate((element) => getComputedStyle(element).color))
+    ).toBe(await notice.evaluate((element) => getComputedStyle(element).color))
     expect(
       await notice
-        .locator('[data-slot="notification-status"] [data-component="icon"]')
+        .locator('[data-slot="notification-status"] svg')
         .evaluate((element) => getComputedStyle(element).color),
     ).toBe(
       await notice.locator('[data-slot="notification-state"]').evaluate((element) => getComputedStyle(element).color),
@@ -314,10 +403,7 @@ for (const width of [1280, 390]) {
     await expect(toggle).toHaveAttribute("aria-expanded", "false")
     await expect(detail).toBeHidden()
     await expect(notice.locator('[data-slot="notification-state"]')).toHaveText("Failed")
-    await expect(notice.locator('[data-slot="notification-status"] svg use')).toHaveAttribute(
-      "href",
-      "#stodex-icon-circle-x",
-    )
+    await expect(notice.locator('[data-slot="notification-status"] svg[data-notification-status-icon]')).toHaveAttribute("fill", "none")
     await expect(page.locator('[data-status="future-state"] [data-slot="notification-state"]')).toHaveText("unknown")
     await expect(page.locator('[data-component="assistant-avatar"]')).toHaveCount(0)
     await expect(page.locator('[data-component="user-message"]')).toHaveCount(1)
@@ -459,7 +545,7 @@ test("removed agent activity UI does not bring orchestration tools back into the
   await expect(main.locator('[data-tool-part-id="activity_4"]')).toHaveCount(0)
   await main.locator(".assistant-process-header").click()
   await expect(main.locator('[data-tool-part-id="activity_6"]')).toBeVisible()
-  await expect(main).toContainText("bash operation")
+  await expect(main.locator('[data-tool-part-id="activity_6"]')).toContainText("echo ordinary")
   await page.locator('[data-action="subagents-menu"]').click()
   await expect(page.locator('[data-component="web-agent-activity"]')).toHaveCount(0)
   await expect(page.locator('[data-action="workflows-toggle"]')).toBeVisible()

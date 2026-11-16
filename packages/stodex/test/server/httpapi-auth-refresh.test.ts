@@ -27,6 +27,7 @@ import { globalHandlers } from "../../src/server/routes/instance/httpapi/handler
 import { webConnectionHandlers } from "../../src/server/routes/instance/httpapi/handlers/web-connection"
 import { nativeHandlers } from "../../src/server/routes/instance/httpapi/handlers/native"
 import { NativeDirectoryPicker } from "../../src/server/native-directory-picker"
+import { NativeFileActions } from "../../src/server/native-file-actions"
 import { authorizationLayer } from "../../src/server/routes/instance/httpapi/middleware/authorization"
 import { schemaErrorLayer } from "../../src/server/routes/instance/httpapi/middleware/schema-error"
 import { awaitWithTimeout, testEffect } from "../lib/effect"
@@ -35,6 +36,7 @@ const apiLayer = HttpRouter.serve(
   HttpApiBuilder.layer(RootHttpApi).pipe(
     Layer.provide([controlHandlers, controlPlaneHandlers, globalHandlers, nativeHandlers, webConnectionHandlers]),
     Layer.provide(NativeDirectoryPicker.layer),
+    Layer.provide(NativeFileActions.layer),
     // These control-plane fixtures do not submit Web prompts.
     Layer.provide(AppNodeBuilder.build(Database.node)),
     Layer.provide(Layer.mock(EventV2.Service)({})),

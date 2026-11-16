@@ -208,6 +208,7 @@ type Props = {
   streamingThinking?: StreamingThinking | null;
   /** Streaming text preview (rendered as last item so transition to final message is positionally seamless) */
   streamingText?: string | null;
+  streamingTranscriptRows?: readonly RenderableMessage[];
   /** When true, only show Brief tool output (hide everything else) */
   isBriefOnly?: boolean;
   /** Fullscreen-mode "─── N new ───" divider. Renders before the first
@@ -334,6 +335,7 @@ const MessagesImpl = ({
   hidePastThinking = false,
   streamingThinking,
   streamingText,
+  streamingTranscriptRows,
   isBriefOnly = false,
   unseenDivider,
   scrollRef,
@@ -477,7 +479,8 @@ const MessagesImpl = ({
     // null (hook_success, hook_additional_context, hook_cancelled, etc.)
     // BEFORE counting/slicing so they don't inflate the "N messages"
     // count in ctrl-o or consume slots in the 200-message render cap.
-    .filter(msg_3 => !isNullRenderingAttachment(msg_3)).filter(_ => shouldShowUserMessage(_, isTranscriptMode)), syntheticStreamingToolUseMessages);
+    .filter(msg_3 => !isNullRenderingAttachment(msg_3)).filter(msg =>
+      shouldShowUserMessage(msg, isTranscriptMode) && (isTranscriptMode || msg.emptyTaskOutputPoll !== true)), syntheticStreamingToolUseMessages);
     // Three-tier filtering. Transcript mode (ctrl+o screen) is truly unfiltered.
     // Brief-only: SendUserMessage + user input only. Default: drop redundant
     // assistant text in turns where SendUserMessage was called (the model's
@@ -512,8 +515,9 @@ const MessagesImpl = ({
     // post-grouping array so each chunk gets correct tool-call grouping.
     const capApplies = !virtualScrollRuntimeGate && !disableRenderCap;
     const sliceStart = capApplies ? computeSliceStart(collapsed_0, sliceAnchorRef) : 0;
-    return renderRange ? collapsed_0.slice(renderRange[0], renderRange[1]) : sliceStart > 0 ? collapsed_0.slice(sliceStart) : collapsed_0;
-  }, [collapsed_0, renderRange, virtualScrollRuntimeGate, disableRenderCap]);
+    const rows = streamingTranscriptRows?.length ? [...collapsed_0, ...streamingTranscriptRows] : collapsed_0;
+    return renderRange ? rows.slice(renderRange[0], renderRange[1]) : sliceStart > 0 ? rows.slice(sliceStart) : rows;
+  }, [collapsed_0, renderRange, virtualScrollRuntimeGate, disableRenderCap, streamingTranscriptRows]);
   const streamingToolUseIDs = useMemo(() => new Set(streamingToolUses.map(__0 => __0.contentBlock.id)), [streamingToolUses]);
 
   // Divider insertion point: first renderableMessage whose uuid shares the
@@ -540,8 +544,10 @@ const MessagesImpl = ({
       return next;
     });
   }, []);
-  const isItemExpanded = useCallback((msg_5: RenderableMessage) => expandedKeys.size > 0 && expandedKeys.has(expandKey(msg_5)), [expandedKeys]);
-  const isItemClickable = useCallback((msg_6: RenderableMessage): boolean => msg_6.type === 'collapsed_read_search' || isThinkingMessage(msg_6), []);
+  const isItemClickable = useCallback((msg: RenderableMessage) =>
+    msg.type === 'collapsed_read_search' || (!isTranscriptMode && isThinkingMessage(msg)), [isTranscriptMode]);
+  const isItemExpanded = useCallback((msg: RenderableMessage) =>
+    expandedKeys.size > 0 && isItemClickable(msg) && expandedKeys.has(expandKey(msg)), [expandedKeys, isItemClickable]);
   const canAnimate = (!toolJSX || !!toolJSX.shouldContinueAnimation) && !toolUseConfirmQueue.length && !isMessageSelectorVisible;
   const hasToolsInProgress = inProgressToolUseIDs.size > 0;
 
@@ -571,6 +577,11 @@ const MessagesImpl = ({
         (index === renderableMessages.length - 1 && Boolean(streamingText) &&
           msg_8.thinkingDurationMs !== undefined && msg_8.messages.every(isThinkingMessage)));
     const k_0 = messageKey(msg_8);
+    if (msg_8.type === 'assistant' && msg_8.liveTranscriptPart === true) {
+      const block = msg_8.message.content[0];
+      if (block?.type === 'text') return <StreamingReply key={k_0} text={block.text} />;
+      if (block?.type === 'thinking') return <Box key={k_0} marginTop={1}><AssistantThinkingMessage param={block} streaming addMargin={false} isTranscriptMode verbose /></Box>;
+    }
     const row = <MessageRow key={k_0} message={msg_8} isUserContinuation={isUserContinuation} hasContentAfter={hasContentAfter} tools={tools} commands={commands} verbose={verbose || isItemExpanded(msg_8) || cursor?.expanded === true && index === selectedIdx} inProgressToolUseIDs={inProgressToolUseIDs} streamingToolUseIDs={streamingToolUseIDs} screen={screen} canAnimate={canAnimate} onOpenRateLimitOptions={onOpenRateLimitOptions} lastThinkingBlockId={lastThinkingBlockId} latestBashOutputUUID={latestBashOutputUUID} columns={columns} isLoading={isLoading} lookups={lookups_0} />;
 
     // Per-row Provider — only 2 rows re-render on selection change.
@@ -598,6 +609,7 @@ const MessagesImpl = ({
   // component hooks mutate shared state → main root accumulates updates).
   const searchTextCache = useRef(new WeakMap<RenderableMessage, string>());
   const extractSearchText = useCallback((msg_9: RenderableMessage): string => {
+    if (isThinkingMessage(msg_9) && (!isTranscriptMode || (lastThinkingBlockId && lastThinkingBlockId !== `${msg_9.uuid}:0`))) return '';
     const cached = searchTextCache.current.get(msg_9);
     if (cached !== undefined) return cached;
     let text_0 = renderableSearchText(msg_9);
@@ -623,7 +635,7 @@ const MessagesImpl = ({
     const lowered = text_0.toLowerCase();
     searchTextCache.current.set(msg_9, lowered);
     return lowered;
-  }, [tools, lookups_0]);
+  }, [tools, lookups_0, isTranscriptMode, lastThinkingBlockId]);
   return <>
       {/* Logo */}
       {!hideLogo && !(renderRange && renderRange[0] > 0) && <LogoHeader agentDefinitions={agentDefinitions} />}

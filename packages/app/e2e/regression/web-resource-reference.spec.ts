@@ -52,7 +52,7 @@ async function setup(page: Page, plainFiles = false, external: false | "summary"
             "prt_resource_links",
             plainFiles
               ? "已重新压缩并生成：\n\n- `已审核-三级模拟卷（模板版）.md`：416KB，29 张图。\n- `missing.md` 和 `same.md` 不应生成错误链接。\n\n保留 `int` 和 `obj.value`。\n\n```text\n已审核-三级模拟卷（模板版）.md\n```" + (external ? `\n\n完整路径：\`${externalPath.replaceAll("/", "\\")}\`` : "")
-              : "已调整完成：\n\n- [详细题解](./docs/notes.md)：保留正文说明。\n- [PDF 题面](./docs/report.pdf)：范围已修改。\n- [`题解.md`](./docs/notes.md)：416KB。\n\n请[点击这里完成验证](https://www.npmjs.com/package/stodex-ai)，完成后告诉我。",
+              : "已调整完成：\n\n- [详细题解](./docs/notes.md)：保留正文说明。\n- [PDF 题面](./docs/report.pdf)：范围已修改。\n- [`题解.md`](./docs/notes.md)：416KB。\n\n请[点击这里完成验证](https://www.npmjs.com/package/stodex-ai)，完成后告诉我。\n\n| 目录 | 说明 |\n| --- | --- |\n| [nct_media](D:/project/nct_media) | 图片目录 |\n| [nct_review_text3](./nct_review_text3) | 文本目录 |",
           ),
         ]),
         userMessage([{ id: "prt_next_user", type: "text", text: "继续调整文件" }], {
@@ -87,6 +87,32 @@ async function setup(page: Page, plainFiles = false, external: false | "summary"
 }
 
 test.use({ viewport: { width: 1440, height: 1000 } })
+
+test("local directory targets without an open action stay plain text while files remain interactive", async ({ page }) => {
+  await setup(page)
+  for (const name of ["nct_media", "nct_review_text3"]) {
+    const cell = page.getByRole("cell", { name, exact: true })
+    await expect(cell).toBeVisible()
+    await expect(cell.locator("a, button, [role=button]")).toHaveCount(0)
+    await expect(cell).not.toHaveCSS("cursor", "pointer")
+    await expect(cell).not.toHaveCSS("color", "rgb(36, 91, 196)")
+  }
+  await page.getByRole("button", { name: "详细题解", exact: true }).click()
+  await expect(page.getByRole("tabpanel", { name: "notes.md" })).toContainText("真实预览内容")
+})
+
+test("inline code stays in the prose without gray chips and fenced code retains its panel", async ({ page }) => {
+  await setup(page, true)
+  for (const name of ["int", "obj.value", "missing.md", "same.md"]) {
+    const code = page.locator('[data-component="markdown"] :not(pre) > code').filter({ hasText: new RegExp(`^${name.replaceAll(".", "\\.")}$`) })
+    await expect(code).toHaveCount(1)
+    await expect(code).toHaveCSS("background-color", "rgba(0, 0, 0, 0)")
+    await expect(code).toHaveCSS("padding", "0px")
+    await expect(code).toHaveCSS("border-radius", "0px")
+  }
+  await expect(page.locator('[data-component="markdown-code"]')).toBeVisible()
+  await expect(page.locator('[data-component="markdown-code"]')).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)")
+})
 
 for (const source of ["summary", "shell"] as const) test(`recorded Downloads document resolves from ${source} when project search cannot find it`, async ({ page }) => {
   await setup(page, true, source)
@@ -197,6 +223,7 @@ test("blue resource links show reference previews and remain actionable", async 
   await target.close()
   await page.mouse.move(5, 5)
   await expect(popup).toBeHidden()
+  await page.keyboard.press("Tab")
   await web.focus()
   await expect(popup).toBeVisible()
   await local.focus()

@@ -4,7 +4,7 @@ import React, { type RefObject } from 'react'
 import type { JumpHandle } from '../src-claude/components/VirtualMessageList.js'
 import { computeUnseenDivider } from '../src-claude/components/FullscreenLayout.js'
 import type { MessageActionsNav as ClaudeMessageActionsNav, MessageActionsState as ClaudeMessageActionsState } from '../src-claude/components/messageActions.js'
-import type { Message } from '../src-claude/types/message.js'
+import type { AssistantMessage, Message } from '../src-claude/types/message.js'
 import { Messages as ClaudeMessages } from '../src-claude/stodex/runtime.js'
 import { adaptMessageBundles, liveTranscriptPrefixEnd, stablePrefix, stableUUID } from '../src-claude/stodex/message-adapter.js'
 import { presentationToolsFor } from '../src-claude/stodex/presentation-tools.js'
@@ -33,6 +33,8 @@ const emptyToolUseConfirmQueue: React.ComponentProps<typeof ClaudeMessages>['too
 
 export type TranscriptLocalOutput = {
   id: number
+  recap?: boolean
+  contextEstimate?: { providerID: string; modelID: string; limit: number; tokens: number }
   sessionID?: string
   afterMessageID?: string | null
   order?: number
@@ -176,16 +178,16 @@ export const Transcript = React.memo(function Transcript({
   }, [messages, liveBundle, streamingParts, prefix])
   const preview = React.useMemo(() => {
     const parts = [...(streamingParts ?? [])].filter(([key]) => !prefixKeys.has(key))
-    const latest = currentScreen === 'transcript'
-      ? parts.findLastIndex(([key, part]) => key.startsWith('reasoning:') && !part.redacted && !part.unverified && part.text.length > 0)
-      : -1
-    const text = (items: typeof parts) => items.filter(([key]) => key.startsWith('text:')).map(([, part]) => part.text).join('\n\n')
-    if (latest < 0) return { text: text(parts), thinking: null }
-    return {
-      text: text(parts.slice(0, latest)),
-      thinking: { thinking: parts[latest]![1].text, isStreaming: true, followingText: text(parts.slice(latest + 1)) },
-    }
-  }, [currentScreen, streamingParts, prefixKeys])
+    if (currentScreen !== 'transcript') return { text: parts.filter(([key]) => key.startsWith('text:')).map(([, part]) => part.text).join('\n\n') }
+    const rows = parts.flatMap(([key, part]): AssistantMessage[] => {
+      if (!part.text || part.redacted || part.unverified) return []
+      return [{ type: 'assistant', uuid: stableUUID(`preview:${target}:${liveMessageID}:${key}`),
+        timestamp: new Date(liveBundle?.info.time.created ?? 0).toISOString(), liveTranscriptPart: true,
+        message: { role: 'assistant', content: [key.startsWith('reasoning:')
+          ? { type: 'thinking', thinking: part.text, signature: '' } : { type: 'text', text: part.text }] } }]
+    })
+    return { rows }
+  }, [currentScreen, streamingParts, prefixKeys, target, liveMessageID, liveBundle])
   const claudeAppState = React.useMemo(
     () => ({
       isBriefOnly: false,
@@ -383,7 +385,7 @@ export const Transcript = React.memo(function Transcript({
           // removes the hint row and moves the transcript on every tool turn.
           isLoading={loading}
           streamingText={loading ? preview.text : null}
-          streamingThinking={loading ? preview.thinking : null}
+          streamingTranscriptRows={loading ? preview.rows : undefined}
           showAllInTranscript={showAllInTranscript}
           unseenDivider={unseenDivider}
           scrollRef={scrollRef}

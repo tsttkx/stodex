@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import type { ProviderAuthAuthorization, ProviderAuthMethod } from "@stodex-ai/sdk/v2/client"
 import { Button } from "@stodex-ai/ui/button"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
@@ -6,7 +7,6 @@ import { Icon } from "@stodex-ai/ui/icon"
 import { IconButton } from "@stodex-ai/ui/icon-button"
 import { List, type ListRef } from "@stodex-ai/ui/list"
 import { ProviderIcon } from "@stodex-ai/ui/provider-icon"
-import { Spinner } from "@stodex-ai/ui/spinner"
 import { Tag } from "@stodex-ai/ui/tag"
 import { TextField } from "@stodex-ai/ui/text-field"
 import { showToast } from "@/utils/toast"
@@ -59,12 +59,12 @@ export const DialogConnectProvider: Component<{
 
   return (
     <Dialog
-      class="h-full"
+      class="h-full settings-provider-dialog"
       transition
-      title={
-        <Show when={controller.selected()} fallback={language.t("command.provider.connect")}>
+      title={<span classList={{ "sr-only": !!controller.selected() }}>{language.t("command.provider.connect")}</span>}
+      leadingAction={
+        <Show when={controller.selected()}>
           <IconButton
-            tabIndex={-1}
             icon="arrow-left"
             variant="ghost"
             onClick={() => back.current()}
@@ -111,6 +111,7 @@ function ProviderPicker(props: { directory?: Accessor<string | undefined>; onSel
 
   return (
     <List
+      loadingMessage={<WebLoading />}
       class="px-3"
       search={{ placeholder: language.t("dialog.provider.search.placeholder"), autofocus: true }}
       emptyMessage={language.t("dialog.provider.empty")}
@@ -444,6 +445,7 @@ function ProviderConnection(props: {
               <div class="text-14-regular text-text-base">{select()?.message}</div>
               <div>
                 <List
+                  loadingMessage={<WebLoading />}
                   class="px-3"
                   items={select()?.options ?? []}
                   key={(x) => x.value}
@@ -526,6 +528,7 @@ function ProviderConnection(props: {
         </div>
         <div>
           <List
+            loadingMessage={<WebLoading />}
             class="px-3"
             ref={(ref) => {
               listRef = ref
@@ -730,7 +733,7 @@ function ProviderConnection(props: {
           copyable
         />
         <div class="text-14-regular text-text-base flex items-center gap-4">
-          <Spinner />
+          <WebLoading />
           <span>{language.t("provider.connect.status.waiting")}</span>
         </div>
       </div>
@@ -756,8 +759,7 @@ function ProviderConnection(props: {
             <Match when={loading()}>
               <div class="text-14-regular text-text-base">
                 <div class="flex items-center gap-x-2">
-                  <Spinner />
-                  <span>{language.t("provider.connect.status.inProgress")}</span>
+                  <WebLoading label={language.t("provider.connect.status.inProgress")} />
                 </div>
               </div>
             </Match>
@@ -767,8 +769,7 @@ function ProviderConnection(props: {
             <Match when={store.state === "pending"}>
               <div class="text-14-regular text-text-base">
                 <div class="flex items-center gap-x-2">
-                  <Spinner />
-                  <span>{language.t("provider.connect.status.inProgress")}</span>
+                  <WebLoading label={language.t("provider.connect.status.inProgress")} />
                 </div>
               </div>
             </Match>

@@ -1,6 +1,7 @@
 import type { Message, Session } from "@stodex-ai/sdk/v2/client"
 import { showToast } from "@/utils/toast"
 import { base64Encode } from "@stodex-ai/core/util/encode"
+import { webDirectoryStatus } from "@/utils/web-directory-status"
 import { Binary } from "@stodex-ai/core/util/binary"
 import { useNavigate, useParams, useSearchParams } from "@solidjs/router"
 import { batch, createComponent, onCleanup, type Accessor } from "solid-js"
@@ -929,14 +930,14 @@ export function createPromptSubmit(input: PromptSubmitInput) {
           ? {
               scope: currentSDK.scope,
               system,
-              connect: isNewSession
+              connect: isNewSession || webDirectoryStatus(currentSync.data.path, projectDirectory) === "missing"
                 ? async () => {
                     const owner = await global!.webSessions.connect(currentServerSDK!, session.id)
                     const info = currentServerSync.session.get(session.id)
                     if (info) owner.sync.session.remember(info)
                     // Start the configured tool connections alongside runtime setup.
                     // The runner still awaits the authoritative catalog before execution.
-                    void owner.sync.mcp.preload(sessionDirectory).catch(() => undefined)
+                    if (isNewSession) void owner.sync.mcp.preload(sessionDirectory).catch(() => undefined)
                     return {
                       client: owner.sdk.createClient({ directory: sessionDirectory, throwOnError: true }),
                       serverSync: owner.sync,

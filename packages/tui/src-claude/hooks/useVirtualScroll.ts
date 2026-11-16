@@ -615,6 +615,21 @@ export function useVirtualScroll(
   // render's clamp differs → scrollTop clamp-adjusts → content shifts.
   const listOrigin = listOriginRef.current
   const effTopSpacer = offsets[effStart]!
+  // Replacing estimated spacer rows with measured messages must preserve the
+  // currently visible line, even when a wheel gesture is still draining.
+  useInsertionEffect(() => {
+    const scroll = scrollRef.current
+    if (!scroll || scroll.isSticky() || readingAnchorRef.current) return
+    const top = scroll.getScrollTop()
+    for (const el of itemRefs.current.values()) {
+      const yoga = el.yogaNode
+      if (!yoga || !yoga.getComputedWidth()) continue
+      const offset = top - yoga.getComputedTop()
+      if (offset < 0 || offset >= yoga.getComputedHeight()) continue
+      scroll.preserveScrollAnchor(el, offset)
+      break
+    }
+  }, [scrollRef, effStart, effTopSpacer])
   // At effStart=0 there's no unmounted content above — the clamp must allow
   // scrolling past listOrigin to see pre-list content (logo, header) that
   // sits in the ScrollBox but outside VirtualMessageList. Only clamp when

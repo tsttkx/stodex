@@ -456,7 +456,7 @@ function presentationUi(toolName: string): Partial<PresentationTool> {
     ...(ui?.userFacingNameBackgroundColor
       ? { userFacingNameBackgroundColor: ui.userFacingNameBackgroundColor }
       : {}),
-    ...(ui?.renderToolUseTag ? { renderToolUseTag: input => ui.renderToolUseTag?.(input) } : {}),
+    ...(ui?.renderToolUseTag ? { renderToolUseTag: ui.renderToolUseTag } : {}),
     ...(ui?.renderToolUseProgressMessage
       ? { renderToolUseProgressMessage: (progress, options) => ui.renderToolUseProgressMessage?.(progress, options) }
       : {}),

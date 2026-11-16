@@ -199,7 +199,7 @@ export function createChildStoreManager(input: {
           const lspQuery = useQuery(() => ({ ...input.queryOptions.lsp(key), enabled: directoryAvailable() }))
           const providerQuery = useQuery(() => ({
             ...input.queryOptions.providers(key),
-            enabled: directoryAvailable(),
+            enabled: directoryAvailable() || (!pathQuery.isLoading && pathQuery.data?.directoryStatus === "missing"),
           }))
           const referenceQuery = useQuery(() => ({
             ...input.queryOptions.references(key),
@@ -215,7 +215,8 @@ export function createChildStoreManager(input: {
             },
             get provider() {
               const EMPTY = { all: new Map(), connected: [], default: {} }
-              if (!directoryAvailable()) return EMPTY
+              if (pathQuery.isLoading) return EMPTY
+              if (!directoryAvailable() && pathQuery.data?.directoryStatus !== "missing") return EMPTY
               if (providerQuery.isLoading) return EMPTY
               if (providerQuery.data?.all.size === 0 && input.global.provider.all.size > 0) return input.global.provider
               return providerQuery.data ?? EMPTY

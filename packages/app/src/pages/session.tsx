@@ -1,10 +1,11 @@
+import { WebLoading } from "@/components/web-loading"
 import { WebDirectoryUnavailable } from "@/components/web-directory-unavailable"
 import { DiffChanges } from "@stodex-ai/ui/diff-changes"
 import { WebFileLinksProvider } from "@/components/web-file-card"
 import { createRecordedFilePaths } from "@/utils/recorded-file-paths"
 import { SessionFileView } from "@/pages/session/file-tabs"
 import { WebSessionLoading } from "@/components/web-session-loading"
-import { webDirectoryStatus } from "@/utils/web-directory-status"
+import { webDirectoryAllowsChat, webDirectoryStatus } from "@/utils/web-directory-status"
 import { WebRequestStop } from "@/pages/session/composer/web-request-stop"
 import type { Project, UserMessage, VcsFileDiff } from "@stodex-ai/sdk/v2"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
@@ -89,6 +90,7 @@ import {
   shouldShowFileTree,
 } from "@/pages/session/helpers"
 import { MessageTimeline } from "@/pages/session/timeline/message-timeline"
+import { historyLoadDistance } from "@/pages/session/message-gesture"
 import { createTimelineModel } from "@/pages/session/timeline/model"
 import { type DiffStyle, SessionReviewTab, type SessionReviewTabProps } from "@/pages/session/review-tab"
 import { useSessionLayout } from "@/pages/session/session-layout"
@@ -117,7 +119,13 @@ import { WebResizeHandle } from "@/components/web-resize-handle"
 import { minimumFileToolbarWidth } from "@/components/web-file-toolbar-width"
 import { extractPromptFromParts } from "@/utils/prompt"
 import { formatServerError, isLocalSessionNotFoundError, isSessionNotFoundError } from "@/utils/server-errors"
-import { isHttpServerKey, legacySessionHref, parseServerKey, requireServerKey, sessionHref } from "@/utils/session-route"
+import {
+  isHttpServerKey,
+  legacySessionHref,
+  parseServerKey,
+  requireServerKey,
+  sessionHref,
+} from "@/utils/session-route"
 import { useUsageExceededDialogs } from "./session/usage-exceeded-dialogs"
 import { createSessionOwnership } from "./session/session-ownership"
 import { createSessionLineage } from "./session/session-lineage"
@@ -198,7 +206,12 @@ export function SessionRouteErrorBoundary(
         return settings.general.newLayoutDesigns() || (platform.platform === "web" && isTransientError(error)) ? (
           <SessionRouteFrame padded={props.padded}>
             <SessionPanelFrame newLayout raised={!!props.sessionID}>
-              <SessionErrorFallback error={error} sessionID={props.sessionID} serverKey={props.serverKey} onRetry={reset} />
+              <SessionErrorFallback
+                error={error}
+                sessionID={props.sessionID}
+                serverKey={props.serverKey}
+                onRetry={reset}
+              />
             </SessionPanelFrame>
           </SessionRouteFrame>
         ) : (
@@ -225,17 +238,32 @@ function SessionReadRecovery(props: { onRetry: () => void }) {
   })
   makeEventListener(window, "online", () => props.onRetry())
   return (
-    <div data-testid="session-read-recovery" role="status" class="flex flex-1 items-center justify-center gap-3 p-6 text-13-regular text-text-weak">
+    <div
+      data-testid="session-read-recovery"
+      role="status"
+      class="flex flex-1 items-center justify-center gap-3 p-6 text-13-regular text-text-weak"
+    >
       <span>{language.t("session.error.connection")}</span>
-      <ButtonV2 variant="neutral" size="normal" onClick={() => props.onRetry()}>{language.t("web.connection.retry")}</ButtonV2>
-      <Show when={localSession()}>{(href) => (
-        <a class="underline" href={href()}>{language.t("session.error.openLocal")}</a>
-      )}</Show>
+      <ButtonV2 variant="neutral" size="normal" onClick={() => props.onRetry()}>
+        {language.t("web.connection.retry")}
+      </ButtonV2>
+      <Show when={localSession()}>
+        {(href) => (
+          <a class="underline" href={href()}>
+            {language.t("session.error.openLocal")}
+          </a>
+        )}
+      </Show>
     </div>
   )
 }
 
-function SessionErrorFallback(props: { error: unknown; sessionID?: string; serverKey?: ServerConnection.Key; onRetry: () => void }) {
+function SessionErrorFallback(props: {
+  error: unknown
+  sessionID?: string
+  serverKey?: ServerConnection.Key
+  onRetry: () => void
+}) {
   const language = useLanguage()
   const platform = usePlatform()
   const server = useServer()
@@ -249,7 +277,8 @@ function SessionErrorFallback(props: { error: unknown; sessionID?: string; serve
     if (!props.sessionID) return
     tabs.removeSessionTab({ server: props.serverKey ?? server.key, sessionId: props.sessionID })
   }
-  if (platform.platform === "web" && isTransientError(props.error)) return <SessionReadRecovery onRetry={props.onRetry} />
+  if (platform.platform === "web" && isTransientError(props.error))
+    return <SessionReadRecovery onRetry={props.onRetry} />
   if (isCurrentSessionNotFoundError(props.error, props.sessionID)) {
     return (
       <div class="flex-1 min-h-0 overflow-hidden">
@@ -424,6 +453,8 @@ export default function Page() {
   const directoryStatus = () => webDirectoryStatus(sync().data.path, sdk().directory)
   const transport = useWebSessionTransport()
   const directoryReady = () => transport.ready() && (platform.platform !== "web" || directoryStatus() === "available")
+  const chatReady = () =>
+    transport.ready() && (platform.platform !== "web" || webDirectoryAllowsChat(sync().data.path, sdk().directory))
   const directoryUnavailable = () =>
     platform.platform === "web" && !!directoryStatus() && directoryStatus() !== "available"
   const newSessionDesign = createMemo(() => settings.general.newLayoutDesigns())
@@ -455,7 +486,6 @@ export default function Page() {
     workbenchTabs: undefined as HTMLDivElement | undefined,
     webResizeWidth: undefined as number | undefined,
     browserChatFraction: undefined as number | undefined,
-    scrollGesture: 0,
     scroll: {
       overflow: false,
       bottom: true,
@@ -511,6 +541,7 @@ export default function Page() {
   )
 
   const isDesktop = createMediaQuery("(min-width: 768px)")
+  const [agentRequest, setAgentRequest] = createSignal<{ owner: string; id: string }>()
   const subagentsTabOpen = () =>
     view().reviewPanel.opened() && ["subagents", "workflows"].includes(tabs().active() ?? "")
   createEffect(
@@ -522,6 +553,7 @@ export default function Page() {
     ),
   )
   const openSubagents = (open: boolean) => {
+    if (!open) setAgentRequest(undefined)
     const tab = ui.subagentsKind
     setUi("subagentsOpen", open)
     if (!isDesktop()) {
@@ -858,7 +890,7 @@ export default function Page() {
   }, desktopReviewOpen())
 
   const [reviewTurn, setReviewTurn] = createSignal<{ sessionID: string; messageID: string; diffs: SummaryDiff[] }>()
-  const selectedReviewTurn = () => reviewTurn()?.sessionID === params.id ? reviewTurn() : undefined
+  const selectedReviewTurn = () => (reviewTurn()?.sessionID === params.id ? reviewTurn() : undefined)
   const selectReviewMode = (mode: ChangeMode) => {
     setReviewTurn(undefined)
     view().review.setMode(mode)
@@ -914,7 +946,13 @@ export default function Page() {
   })
   const vcsKey = createMemo(
     () =>
-      ["session-vcs", sdk().scope, sdk().directory, sync().data.vcs?.branch ?? "", sync().data.vcs?.default_branch ?? ""] as const,
+      [
+        "session-vcs",
+        sdk().scope,
+        sdk().directory,
+        sync().data.vcs?.branch ?? "",
+        sync().data.vcs?.default_branch ?? "",
+      ] as const,
   )
   const vcsQuery = createQuery(() => {
     const mode = vcsMode()
@@ -931,23 +969,42 @@ export default function Page() {
   const projectChanges = createQuery(() => ({
     queryKey: [...vcsKey(), "git"] as const,
     enabled: ui.cardChanges && directoryReady() && sync().project?.vcs === "git",
-    queryFn: async ({ signal }) => list((await sdk().client.vcs.diff({ mode: "git" }, { signal, throwOnError: true })).data),
+    queryFn: async ({ signal }) =>
+      list((await sdk().client.vcs.diff({ mode: "git" }, { signal, throwOnError: true })).data),
     staleTime: 15000,
   }))
-  const wantSessionChanges = () => platform.platform === "web" && directoryReady() &&
-    ((ui.cardChanges && (sync().project?.vcs !== "git" || (projectChanges.isSuccess && !projectChanges.data.length))) || (wantsReview() && reviewMode() === "session"))
+  const wantSessionChanges = () =>
+    platform.platform === "web" &&
+    directoryReady() &&
+    ((ui.cardChanges && (sync().project?.vcs !== "git" || (projectChanges.isSuccess && !projectChanges.data.length))) ||
+      (wantsReview() && reviewMode() === "session"))
   const sessionChanges = createWebSessionChanges({
-    sdk, id: () => params.id, info, enabled: wantSessionChanges, loadArchive: () => platform.platform === "web" && wantsReview() && reviewMode() === "session" && historyMore() && !diffs().length && !info()?.summary?.diffs?.length,
-    messages, parts: id => sync().session.parts(id),
-    snapshot: () => diffs().length ? diffs() : info()?.summary?.diffs ?? [],
+    sdk,
+    id: () => params.id,
+    info,
+    enabled: wantSessionChanges,
+    loadArchive: () =>
+      platform.platform === "web" &&
+      wantsReview() &&
+      reviewMode() === "session" &&
+      historyMore() &&
+      !diffs().length &&
+      !info()?.summary?.diffs?.length,
+    messages,
+    parts: (id) => sync().session.parts(id),
+    snapshot: () => (diffs().length ? diffs() : (info()?.summary?.diffs ?? [])),
   })
-  const cardMode = () => sync().project?.vcs !== "git" || (projectChanges.isSuccess && !projectChanges.data.length && (sessionChanges.files().length || historyMore())) ? "session" : "git"
+  const cardMode = () =>
+    sync().project?.vcs !== "git" ||
+    (projectChanges.isSuccess && !projectChanges.data.length && (sessionChanges.files().length || historyMore()))
+      ? "session"
+      : "git"
   const refreshVcs = debounce(() => void queryClient.invalidateQueries({ queryKey: vcsKey() }), 100)
   const reviewDiffs = () => {
     if (reviewMode() === "git" || reviewMode() === "branch")
       // avoids suspense
       return vcsQuery.isFetched ? (vcsQuery.data ?? []) : []
-    return reviewMode() === "session" ? sessionChanges.files() : selectedReviewTurn()?.diffs ?? turnDiffs()
+    return reviewMode() === "session" ? sessionChanges.files() : (selectedReviewTurn()?.diffs ?? turnDiffs())
   }
   const activeReviewFile = () => {
     const diffs = reviewDiffs()
@@ -958,7 +1015,8 @@ export default function Page() {
   const reviewCount = () => reviewDiffs().length
   const hasReview = () => reviewCount() > 0
   const reviewReady = () => {
-    if (reviewMode() === "session") return messagesReady() && (sessionChanges.files().length > 0 || !sessionChanges.archive.isFetching)
+    if (reviewMode() === "session")
+      return messagesReady() && (sessionChanges.files().length > 0 || !sessionChanges.archive.isFetching)
     if (nogit()) return true
     if (reviewMode() === "git" || reviewMode() === "branch") return !vcsQuery.isPending
     return true
@@ -1118,6 +1176,7 @@ export default function Page() {
   let messageMark = 0
 
   const scrollGestureWindowMs = 250
+  let lastScrollGesture = 0
 
   const markScrollGesture = (target?: EventTarget | null) => {
     const root = scroller
@@ -1127,10 +1186,10 @@ export default function Page() {
     const nested = el?.closest("[data-scrollable]")
     if (nested && nested !== root) return
 
-    setUi("scrollGesture", Date.now())
+    lastScrollGesture = Date.now()
   }
 
-  const hasScrollGesture = () => Date.now() - ui.scrollGesture < scrollGestureWindowMs
+  const hasScrollGesture = () => Date.now() - lastScrollGesture < scrollGestureWindowMs
 
   createEffect(
     on(
@@ -1403,7 +1462,9 @@ export default function Page() {
     if (option === "session") return language.t("web.review.mode.session")
     if (option === "git") return language.t("ui.sessionReview.title.git")
     if (option === "branch") return language.t("ui.sessionReview.title.branch")
-    return selectedReviewTurn() ? language.t("web.review.mode.selectedTurn") : language.t("ui.sessionReview.title.lastTurn")
+    return selectedReviewTurn()
+      ? language.t("web.review.mode.selectedTurn")
+      : language.t("ui.sessionReview.title.lastTurn")
   }
 
   const changesTitle = () => {
@@ -1472,7 +1533,12 @@ export default function Page() {
 
   const reviewEmpty = (input: { loadingClass: string; emptyClass: string }) => {
     if (reviewMode() === "git" || reviewMode() === "branch") {
-      if (!reviewReady()) return <div class={input.loadingClass}>{language.t("session.review.loadingChanges")}</div>
+      if (!reviewReady())
+        return (
+          <div class={input.loadingClass}>
+            <WebLoading label={language.t("session.review.loadingChanges")} />
+          </div>
+        )
       return empty(reviewEmptyText())
     }
 
@@ -1491,9 +1557,14 @@ export default function Page() {
   const reviewEmptyV2 = () => {
     if (vcsMode() && vcsQuery.error) return <p role="alert">{formatServerError(vcsQuery.error, language.t)}</p>
     if ((reviewMode() === "git" || reviewMode() === "branch") && !reviewReady()) {
-      return <div class="px-6 py-4 text-text-weak">{language.t("session.review.loadingChanges")}</div>
+      return (
+        <div class="px-6 py-4 text-text-weak">
+          <WebLoading label={language.t("session.review.loadingChanges")} />
+        </div>
+      )
     }
-    if (reviewMode() === "session" && sessionChanges.archive.error) return <p role="alert">{formatServerError(sessionChanges.archive.error, language.t)}</p>
+    if (reviewMode() === "session" && sessionChanges.archive.error)
+      return <p role="alert">{formatServerError(sessionChanges.archive.error, language.t)}</p>
     if (platform.platform !== "web" && reviewMode() === "turn" && nogit()) {
       return <SessionReviewEmptyNoGitV2 pending={gitMutation.isPending} onInitGit={initGit} />
     }
@@ -1799,6 +1870,9 @@ export default function Page() {
   const autoScroll = createAutoScroll({
     working: () => true,
     overflowAnchor: "none",
+    // Trackpads can stop just a few pixels above the end. Following from
+    // there would pull the reader down on the next row measurement or token.
+    bottomThreshold: platform.platform === "web" ? 1 : undefined,
   })
   createEffect(
     on(
@@ -1898,13 +1972,14 @@ export default function Page() {
   let restoreHistoryAnchor = (_done: boolean) => {}
   const historyRequests = new Set<string>()
   let historyContinuationFrame: number | undefined
-  const loadOlder = async () => {
+  const loadOlder = async (count?: number) => {
     const owner = sessionOwnership.capture()
     if (historyLoading() || historyRequests.has(owner.key)) return
     historyRequests.add(owner.key)
     const before = timeline.messages().length
     try {
       await timeline.history.loadOlder({
+        count,
         before: () => owner.run(captureHistoryAnchor),
         after: (done) => owner.run(() => restoreHistoryAnchor(done)),
       })
@@ -1912,20 +1987,20 @@ export default function Page() {
       historyRequests.delete(owner.key)
     }
     if (!owner.current() || timeline.messages().length <= before) return
-    if (!autoScroll.userScrolled() || !scroller || scroller.scrollTop >= 200 || !historyMore()) return
+    if (!autoScroll.userScrolled() || !scroller || scroller.scrollTop >= historyLoadDistance || !historyMore()) return
     if (historyContinuationFrame !== undefined) cancelAnimationFrame(historyContinuationFrame)
     historyContinuationFrame = requestAnimationFrame(() => {
       historyContinuationFrame = undefined
       owner.run(onHistoryScroll)
     })
   }
-  const onHistoryScroll = () => {
+  const onHistoryScroll = (manual = false) => {
     if (
       historyRequests.has(sessionOwnership.key()) ||
       historyLoading() ||
-      !autoScroll.userScrolled() ||
+      (!manual && !autoScroll.userScrolled()) ||
       !scroller ||
-      scroller.scrollTop >= 200
+      scroller.scrollTop >= historyLoadDistance
     )
       return
     void loadOlder()
@@ -1946,10 +2021,12 @@ export default function Page() {
 
       const el = scroller
       if (!el) return
-      if (el.scrollHeight > el.clientHeight + 1) return
+      const historySpace = Number(el.closest<HTMLElement>("[data-history-space]")?.dataset.historySpace ?? 0)
+      if (el.scrollHeight - historySpace > el.clientHeight + 1) return
       if (!historyMore()) return
 
-      void loadOlder()
+      // A short first turn needs only enough content to fill the viewport.
+      void loadOlder(platform.platform === "web" ? 8 : undefined)
     })
   }
 
@@ -2029,7 +2106,7 @@ export default function Page() {
 
   const followupMutation = useMutation(() => ({
     mutationFn: async (input: { sessionID: string; id: string; manual?: boolean }) => {
-      if (!directoryReady()) return
+      if (!chatReady()) return
       const owner = sessionOwnership.capture()
       const item = (followup.items[input.sessionID] ?? []).find((entry) => entry.id === input.id)
       if (!item) return
@@ -2043,7 +2120,7 @@ export default function Page() {
             return false
           },
         )
-        if (!saved || !owner.current() || !directoryReady()) return
+        if (!saved || !owner.current() || !chatReady()) return
       }
 
       setFollowup("failed", input.sessionID, undefined)
@@ -2277,7 +2354,7 @@ export default function Page() {
     if (followup.failed[sessionID] === item.id) return
     if (followup.paused[sessionID]) return
     if (isChildSession()) return
-    if (composer.blocked() || !directoryReady()) return
+    if (composer.blocked() || !chatReady()) return
     if (busy(sessionID)) return
 
     void sendFollowup(sessionID, item.id)
@@ -2398,7 +2475,7 @@ export default function Page() {
           ? {
               items: rolled(),
               restoring: restoring(),
-              disabled: !directoryReady() || reverting(),
+              disabled: !chatReady() || reverting(),
               onRestore: restore,
             }
           : undefined,
@@ -2424,7 +2501,11 @@ export default function Page() {
         controller={controller}
         promptInput={
           <Show
-            when={platform.platform === "web" ? !directoryUnavailable() : directoryReady()}
+            when={
+              platform.platform === "web"
+                ? !directoryUnavailable() || directoryStatus() === "missing"
+                : directoryReady()
+            }
             fallback={
               <Show when={transport.ready()} fallback={<WebSessionConnectionNotice />}>
                 <Show when={params.id && busy(params.id)}>
@@ -2437,7 +2518,7 @@ export default function Page() {
               class="contents"
               data-component="session-composer-availability"
               inert={platform.platform === "web" && !prompt.ready()}
-              aria-busy={!directoryReady() || !prompt.ready()}
+              aria-busy={!chatReady() || !prompt.ready()}
             >
               <Show when={showComposerChanges()}>
                 <div class="web-composer-changes-slot" data-floating={floatingComposerChanges() || undefined}>
@@ -2445,14 +2526,16 @@ export default function Page() {
                     type="button"
                     class="web-composer-changes"
                     title={language.t("session.tab.changes")}
-                    onClick={() => batch(() => {
-                      setUi({ webReviewOwner: params.id ?? "", webReviewMode: undefined, webReviewCommit: "" })
-                      reviewV2State.setFilter("")
-                      selectReviewMode("turn")
-                      tabs().setActive("review")
-                      if (!isDesktop()) setStore("mobileTab", "changes")
-                      openReviewPanel()
-                    })}
+                    onClick={() =>
+                      batch(() => {
+                        setUi({ webReviewOwner: params.id ?? "", webReviewMode: undefined, webReviewCommit: "" })
+                        reviewV2State.setFilter("")
+                        selectReviewMode("turn")
+                        tabs().setActive("review")
+                        if (!isDesktop()) setStore("mobileTab", "changes")
+                        openReviewPanel()
+                      })
+                    }
                   >
                     <span>{language.plural("session.review.filesChanged", turnDiffs().length)}</span>
                     <DiffChanges changes={turnDiffs()} />
@@ -2460,7 +2543,7 @@ export default function Page() {
                 </div>
               </Show>
               <PromptInput
-                disabled={platform.platform === "web" && (!directoryReady() || !prompt.ready())}
+                disabled={platform.platform === "web" && (!chatReady() || !prompt.ready())}
                 controls={inputController()}
                 ref={(el) => {
                   inputRef = el
@@ -2559,7 +2642,9 @@ export default function Page() {
                 when={platform.platform === "web" && activePreviewPath() && activeFileTab()}
                 fallback={
                   platform.platform === "web"
-                    ? (activeTab() === "sources" ? sourcesPanel() : reviewPanelV2())
+                    ? activeTab() === "sources"
+                      ? sourcesPanel()
+                      : reviewPanelV2()
                     : reviewContent({
                         diffStyle: "unified",
                         classes: {
@@ -2595,13 +2680,20 @@ export default function Page() {
             >
               {(_id) => (
                 <MessageTimeline
+                  onOpenAgent={(id) => {
+                    setUi("subagentsKind", "subagents")
+                    openSubagents(true)
+                    setAgentRequest({ owner: sessionOwnership.key(), id })
+                  }}
                   actions={actions}
                   onOpenReview={(path, turn) => {
                     if (turn && platform.platform === "web") {
                       batch(() => {
                         setUi({ webReviewOwner: params.id ?? "", webReviewMode: undefined, webReviewCommit: "" })
                         reviewV2State.setFilter("")
-                        setReviewTurn(turn.messageID === lastUserMessage()?.id ? undefined : { ...turn, sessionID: params.id! })
+                        setReviewTurn(
+                          turn.messageID === lastUserMessage()?.id ? undefined : { ...turn, sessionID: params.id! },
+                        )
                         view().review.setMode("turn")
                         tabs().setActive("review")
                         if (!isDesktop()) setStore("mobileTab", "changes")
@@ -2675,7 +2767,7 @@ export default function Page() {
         </Switch>
       </div>
 
-      <Show when={directoryUnavailable()}>
+      <Show when={directoryUnavailable() && directoryStatus() !== "missing"}>
         <WebDirectoryUnavailable directory={sdk().directory} status={directoryStatus()} />
       </Show>
       <Show when={platform.platform === "web" && sync().data.bootstrapError}>
@@ -2690,7 +2782,9 @@ export default function Page() {
     </Show>
   )
 
-  const sourcesPanel = () => <WebSessionSources sdk={sdk()} sync={serverSync()} sessionID={params.id!} onOpenFile={openWebFile} />
+  const sourcesPanel = () => (
+    <WebSessionSources sdk={sdk()} sync={serverSync()} sessionID={params.id!} onOpenFile={openWebFile} />
+  )
 
   const openWebFile = (path: string) => {
     setUi("subagentsOpen", false)
@@ -2702,7 +2796,7 @@ export default function Page() {
   }
 
   return (
-    <WebFileLinksProvider enabled={platform.platform === "web"} references={referenceFiles()} onOpen={openWebFile}>
+    <WebFileLinksProvider enabled={platform.platform === "web"} sessionID={params.id} references={referenceFiles()} onOpen={openWebFile}>
       <SessionRouteFrame>
         <SessionHeader />
         <Show when={webWorkbench()}>
@@ -2838,7 +2932,7 @@ export default function Page() {
                   <div class="min-h-0 flex-1">
                     <SessionSidePanel
                       sourcesPanel={sourcesPanel}
-              subagentsKind={ui.subagentsKind}
+                      subagentsKind={ui.subagentsKind}
                       workbenchTerminals={webTerminalTabs()}
                       tabMount={platform.platform === "web" ? ui.workbenchTabs : undefined}
                       subagentsMount={
@@ -2893,8 +2987,12 @@ export default function Page() {
           </Show>
           <Show when={platform.platform === "web" && directoryReady() && params.id}>
             <WebSubagents
+              requestedAgent={agentRequest()?.owner === sessionOwnership.key() ? agentRequest() : undefined}
+              onAgentRequestHandled={() => setAgentRequest(undefined)}
               sdk={sdk()}
-              changes={() => cardMode() === "git" ? (projectChanges.isSuccess ? projectChanges.data : []) : sessionChanges.files()}
+              changes={() =>
+                cardMode() === "git" ? (projectChanges.isSuccess ? projectChanges.data : []) : sessionChanges.files()
+              }
               onChangesVisible={(visible) => setUi("cardChanges", visible)}
               sync={serverSync()}
               sessionID={params.id!}

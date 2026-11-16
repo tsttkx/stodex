@@ -35,8 +35,8 @@ export interface ListAddProps {
 export interface ListProps<T> extends FilteredListProps<T> {
   class?: string
   children: (item: T) => JSX.Element
-  emptyMessage?: string
-  loadingMessage?: string
+  emptyMessage?: JSX.Element
+  loadingMessage?: JSX.Element
   onKeyEvent?: (event: KeyboardEvent, item: T | undefined) => void
   onMove?: (item: T | undefined) => void
   onFilter?: (value: string) => void

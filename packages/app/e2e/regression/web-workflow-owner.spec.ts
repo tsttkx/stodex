@@ -143,6 +143,14 @@ async function setup(page: Page, hold?: "list" | "save") {
       state.finished.resolve()
     },
   )
+  await page.route(
+    (url) => url.pathname === "/teams",
+    (route) => route.fulfill({ json: [] }),
+  )
+  await page.route(
+    (url) => /^\/api\/session\/[^/]+\/agent-tasks$/.test(url.pathname),
+    (route) => route.fulfill({ json: { data: [] } }),
+  )
   await page.addInitScript(
     ({ server, ids }) => {
       localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } }))
@@ -169,7 +177,7 @@ async function open(page: Page) {
   const editor = page.locator('[data-component="prompt-input"]')
   await editor.fill("/workflow")
   await editor.press("Enter")
-  const panel = page.locator('[data-component="web-workflows"]')
+  const panel = page.locator('[data-component="web-subagents"]')
   await expect(panel).toBeVisible()
   return panel
 }

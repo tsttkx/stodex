@@ -6,7 +6,7 @@ import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from "@
 import { loadPathQuery } from "@/context/global-sync/bootstrap"
 import type { GlobalSession, StodexClient } from "@stodex-ai/sdk/v2/client"
 import { Icon } from "@stodex-ai/ui/v2/icon"
-import { useNavigate } from "@solidjs/router"
+import { useLocation, useNavigate } from "@solidjs/router"
 import { useGlobal, type ServerCtx } from "@/context/global"
 import { useNotification } from "@/context/notification"
 import { useLanguage } from "@/context/language"
@@ -21,6 +21,8 @@ import { pathKey } from "@/utils/path-key"
 import { Persist, persisted } from "@/utils/persist"
 import { WebSessionActions } from "./web-session-actions"
 import { Portal } from "solid-js/web"
+import { useDirectoryPicker } from "./directory-picker"
+import { createSessionOwnership } from "@/pages/session/session-ownership"
 import { createMediaQuery } from "@solid-primitives/media"
 
 type HistoryCursor = { cursor: number; cursorID?: string }
@@ -213,8 +215,8 @@ function SessionHistory(props: {
       aria-label={language.t("sidebar.project.recentSessions")}
     >
       <Show when={history.isLoading}>
-        <p class="web-history-message" role="status">
-          {language.t("common.loading")}
+        <p class="web-history-message">
+          <WebLoading fill />
         </p>
       </Show>
       {props.projectsHeader}
@@ -301,7 +303,7 @@ function SessionHistory(props: {
             disabled={history.isFetchingNextPage}
             onClick={() => void history.fetchNextPage()}
           >
-            {language.t(history.isFetchingNextPage ? "common.loading" : "common.loadMore")}
+            {history.isFetchingNextPage ? <WebLoading /> : language.t("common.loadMore")}
           </button>
         </Show>
       </div>
@@ -413,23 +415,26 @@ function HistoryRow(props: {
         href={sessionHref(props.server, props.session.id)}
         aria-current={props.currentSessionID === props.session.id ? "page" : undefined}
         onClick={(event) => {
-            if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-            event.preventDefault()
-            props.context.projects.open(props.session.directory)
-            props.context.projects.touch(props.session.directory)
-            const destination = global.webSessions.destination(props.context.sdk, props.session.id)
-            const server = destination ? ServerConnection.key(destination) : props.server
-            const target = destination ? global.ensureServerCtx(destination) : props.context
-            // The selected list row already has the title and directory. Seed
-            // only a missing entry; never replace newer live session metadata.
-            if (!target.sync.session.peek(props.session.id)) target.sync.session.remember(props.session)
-            notification.ensureServerState(props.server).session.markViewed(props.session.id)
-            notification.ensureServerState(server).session.markViewed(props.session.id)
-            if (!props.context.sync.session.peek(props.session.id)) props.context.sync.session.remember(props.session)
-            tabs.addSessionTab({ server: props.server, sessionId: props.session.id })
-            navigate(sessionHref(props.server, props.session.id))
-            props.onNavigate()
-          }}
+          if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+          event.preventDefault()
+          const selected = props.context.sync.session
+          if (!selected.peek(props.session.id)) selected.remember(props.session)
+          // Start the visible turn before opening the workspace fans out into directory queries.
+          void selected.sync(props.session.id).catch(() => {})
+          props.context.projects.open(props.session.directory)
+          props.context.projects.touch(props.session.directory)
+          const destination = global.webSessions.destination(props.context.sdk, props.session.id)
+          const server = destination ? ServerConnection.key(destination) : props.server
+          const target = destination ? global.ensureServerCtx(destination) : props.context
+          // The selected list row already has the title and directory. Seed
+          // only a missing entry; never replace newer live session metadata.
+          if (!target.sync.session.peek(props.session.id)) target.sync.session.remember(props.session)
+          notification.ensureServerState(props.server).session.markViewed(props.session.id)
+          notification.ensureServerState(server).session.markViewed(props.session.id)
+          tabs.addSessionTab({ server: props.server, sessionId: props.session.id })
+          navigate(sessionHref(props.server, props.session.id))
+          props.onNavigate()
+        }}
       >
         <span>{displayTitle()}</span>
         <Show when={unread()}>
@@ -503,6 +508,15 @@ function DirectoryHistory(props: {
   const tabs = useTabs()
   const notification = useNotification()
   const id = createUniqueId()
+  const location = useLocation()
+  const picker = useDirectoryPicker()
+  const ownership = createSessionOwnership(() => `${props.server}:${location.pathname}${location.search}`)
+  const openDraft = (directory: string) => {
+    props.context.projects.open(directory)
+    props.context.projects.touch(directory)
+    tabs.newDraft({ server: props.server, directory }, undefined, { fresh: true })
+    props.onNavigate()
+  }
   const availability = useQuery(() => ({
     ...loadPathQuery(props.context.sdk.scope, props.paths[0] ?? null, props.context.sdk.client),
     enabled: props.visible && !!props.paths[0],
@@ -611,10 +625,19 @@ function DirectoryHistory(props: {
               onClick={() => {
                 const directory = props.paths[0]
                 if (!directory) return
-                props.context.projects.open(directory)
-                props.context.projects.touch(directory)
-                tabs.newDraft({ server: props.server, directory }, undefined, { fresh: true })
-                props.onNavigate()
+                if (availability.data?.directoryStatus && availability.data.directoryStatus !== "available") {
+                  const owner = ownership.capture()
+                  void picker({
+                    server: props.context.sdk.server,
+                    title: language.t("command.project.open"),
+                    onSelect: (result) => {
+                      const selected = Array.isArray(result) ? result[0] : result
+                      if (selected && owner.current()) openDraft(selected)
+                    },
+                  })
+                  return
+                }
+                openDraft(directory)
               }}
             >
               <Icon name="edit" />
@@ -691,7 +714,7 @@ function DirectoryHistory(props: {
                     }
                   }}
                 >
-                  {language.t(loading() || fetching() ? "common.loading" : "web.sidebar.showMore")}
+                  {loading() || fetching() ? <WebLoading /> : language.t("web.sidebar.showMore")}
                 </button>
               </Show>
             </Show>

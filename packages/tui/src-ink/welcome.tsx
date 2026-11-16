@@ -16,6 +16,7 @@ export function Welcome({ version = packageInfo.version, directory, webUrl }: { 
   })
   const sessionDirectory = useAppState((state) => selectSession(state)?.directory)
   const activities = useAppState((state) => state.recentActivity)
+  const showAutoNotice = useAppState(state => state.autoModeNotice === true)
   const cwd = directory ?? sessionDirectory ?? process.cwd()
   const layoutMode = getLayoutMode(columns)
   const dimensions = calculateLayoutDimensions(columns, layoutMode, Math.min(32, Math.floor(columns * 0.3)))
@@ -23,6 +24,7 @@ export function Welcome({ version = packageInfo.version, directory, webUrl }: { 
   const accent = "rgb(35,184,153)"
   const modelLine = `${model?.model.name ?? "Starting"}${variant ? ` · ${variant}` : ""}`
   return (
+    <>
     <Box flexDirection="column" borderStyle="round" borderColor={accent} width={columns} flexShrink={0}
       borderText={{ content: ` Stodex v${version} `, position: "top", align: "start", offset: 3 }}>
       <Box flexDirection={layoutMode === "horizontal" ? "row" : "column"} paddingX={1} gap={1}>
@@ -54,5 +56,11 @@ export function Welcome({ version = packageInfo.version, directory, webUrl }: { 
       </Box>
       {webUrl && <Box paddingX={1}><Text>Web UI  <Link url={webUrl}>{truncateToWidth(webUrlLabel(webUrl), Math.max(1, columns - 14))}</Link></Text></Box>}
     </Box>
+    {showAutoNotice && <Box flexDirection="column" marginTop={1} paddingX={1} borderStyle="single" borderColor={accent}
+      borderTop={false} borderRight={false} borderBottom={false}>
+      <Text>Auto mode is now Stodex's default permission mode.</Text>
+      <Text dimColor>Stodex reviews actions that need approval and blocks risky requests. Press Shift+Tab to switch to Manual.</Text>
+    </Box>}
+    </>
   )
 }

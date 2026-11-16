@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { createEffect, createMemo, For, onCleanup, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useQuery } from "@tanstack/solid-query"
@@ -202,7 +203,9 @@ export function WebAgents(props: {
           </button>
         </Show>
         <Show when={list.isPending}>
-          <p class="web-agents-empty">{language.t("common.loading")}</p>
+          <p class="web-agents-empty">
+            <WebLoading fill />
+          </p>
         </Show>
         <Show when={!list.isPending && !list.error && items().length === 0}>
           <p class="web-agents-empty">{language.t(state.search.trim() ? "web.agents.noMatch" : "web.agents.empty")}</p>

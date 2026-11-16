@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { webDirectoryStatus } from "@/utils/web-directory-status"
 import {
   createEffect,
@@ -408,7 +409,7 @@ export function Titlebar(props: {
             const headingText = () =>
               headingTitle() ??
               (layout.route().type === "session"
-                ? language.t("common.loading")
+                ? ""
                 : creating() || web()
                   ? language.t("command.session.new")
                   : language.t("home.title"))
@@ -678,7 +679,7 @@ export function Titlebar(props: {
                         onClick={navigation().toggle}
                       />
                       <div class="web-conversation-heading">
-                        <span>{headingText()}</span>
+                        <span>{headingText() || <WebLoading />}</span>
                         <Show when={headingSession()?.directory}>
                           <small title={headingSession()?.directory}>{headingDirectory()} · Stodex</small>
                         </Show>

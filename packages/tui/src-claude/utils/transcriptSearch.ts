@@ -68,10 +68,10 @@ function computeSearchText(msg: RenderableMessage): string {
       if (Array.isArray(c)) {
         // text blocks + tool_use inputs. tool_use renders as "⏺ Bash(cmd)"
         // — the command/pattern/path is visible and searchable-expected.
-        // Skip thinking (hidden by hidePastThinking in transcript mount).
         raw = c
           .flatMap(b => {
             if (b.type === 'text') return [b.text]
+            if (b.type === 'thinking') return [b.thinking]
             if (b.type === 'tool_use') return [toolUseSearchText(b.input)]
             return []
           })

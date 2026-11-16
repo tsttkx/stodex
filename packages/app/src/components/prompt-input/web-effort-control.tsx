@@ -28,20 +28,7 @@ export function WebEffortControl(props: {
       model ? sync().data.config.provider?.[model.provider.id]?.options : undefined,
     )
   })
-  const label = (value: string | undefined) => {
-    const labels: Record<string, string> = {
-      none: "关闭",
-      minimal: "最低",
-      low: "低",
-      medium: "中",
-      high: "高",
-      xhigh: "极高",
-      max: "最高",
-      ultra: "超高",
-    }
-    if (!value) return language.t("common.default")
-    return language.locale().startsWith("zh") ? (labels[value] ?? value) : value
-  }
+  const label = (value: string | undefined) => value ?? language.t("common.default")
   const index = () => Math.max(0, levels().indexOf(current() ?? ""))
   const title = () => (language.locale().startsWith("zh") ? "选择推理强度" : "Reasoning effort")
 

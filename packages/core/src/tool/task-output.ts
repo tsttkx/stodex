@@ -46,7 +46,7 @@ export const make = Effect.gen(function* () {
   const outputStore = yield* ToolOutputStore.Service
   return Tool.make({
     description:
-      "Retrieve the result of a background Task using its task ID or ordinary agent ID. Use block=true to wait for completion. Static Workflow coordinators always return immediately and notify the main session when input or results are available.",
+      "Retrieve the result of a background Task using its task ID or ordinary agent ID. Background shell completion is notified automatically. Use this tool when you need the output; do not repeat empty polls while waiting. Use block=true for a bounded wait. Static Workflow coordinators always return immediately and notify the main session when input or results are available.",
     searchHint: "read subagent task output",
     input: Input,
     output: Output,

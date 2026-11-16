@@ -2,7 +2,6 @@ import { expect, test } from "@playwright/test"
 import { base64Encode } from "@stodex-ai/core/util/encode"
 import { fixture } from "../smoke/session-timeline.fixture"
 import { mockStodexServer } from "../utils/mock-server"
-
 import { assistantMessage, session, sessionID, textPart, userMessage } from "../performance/timeline-stability/fixture"
 
 for (const newLayoutDesigns of [true, false]) {
@@ -101,6 +100,14 @@ for (const colorScheme of ["light", "dark"] as const) {
       const tabs = dialog.getByRole("tab")
       const navigation = dialog.getByRole("tablist")
       if (width < 640) expect((await navigation.boundingBox())!.height).toBeLessThan(80)
+      if (width >= 640) {
+        const close = await dialog.getByRole("button", { name: "关闭", exact: true }).boundingBox()
+        const column = await navigation.boundingBox()
+        expect(close!.x).toBeGreaterThan(column!.x + column!.width)
+        expect(close!.width).toBeGreaterThanOrEqual(31)
+        await expect(dialog.getByRole("heading", { name: "设置", exact: true })).toHaveCSS("font-size", "18px")
+        await expect(tabs.first()).toBeInViewport()
+      }
       expect(
         await tabs
           .locator('[data-component="icon"]')
@@ -113,15 +120,34 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(tabs.nth(1)).toHaveAttribute("aria-selected", "true")
       await tabs.first().click()
       await expect(content).toBeVisible()
-      if (width === 390 && colorScheme === "light") {
-        for (const tab of await tabs.all()) {
-          await tab.click()
-          await expect(tab).toHaveAttribute("aria-selected", "true")
+      for (const tab of await tabs.all()) {
+        await tab.click()
+        await expect(tab).toHaveAttribute("aria-selected", "true")
+        await expect(content).toBeVisible()
+        await expect
+          .poll(() => content.evaluate((element) => element.scrollWidth - element.clientWidth))
+          .toBeLessThanOrEqual(1)
+        const name = (await tab.textContent())?.trim()
+        if (width === 1440 && colorScheme === "light")
+          await page.screenshot({ path: test.info().outputPath(`settings-tab-${name}.png`) })
+        if (name === "服务器" && width === 320 && colorScheme === "light") {
+          await content.getByRole("button", { name: "添加服务器", exact: true }).click()
+          const form = page.getByRole("dialog", { name: "添加服务器", exact: true })
+          await expect(form.getByLabel("服务器 URL")).toBeInViewport()
+          await expect(form.getByRole("button", { name: "取消" })).toBeInViewport()
+          await form.getByRole("button", { name: "取消" }).click()
           await expect(content).toBeVisible()
-          await expect
-            .poll(() => content.evaluate((element) => element.scrollWidth - element.clientWidth))
-            .toBeLessThanOrEqual(1)
         }
+        if (name !== "模型") continue
+        const search = content.getByRole("searchbox")
+        await search.fill("no-matching-model")
+        await content.getByRole("button", { name: "清除", exact: true }).click()
+        await expect(search).toHaveValue("")
+        const control = content.locator('[data-slot="switch-control"]').first()
+        await control.hover()
+        const thumb = control.locator('[data-slot="switch-thumb"]')
+        await expect(thumb).toHaveCSS("border-radius", "50%")
+        await expect(thumb).toHaveCSS("width", "18px")
       }
       await dialog.getByRole("button", { name: "关闭", exact: true }).click()
       await expect(dialog).toHaveCount(0)
@@ -129,4 +155,80 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(page).toHaveURL(`/server/${base64Encode(fixture.serverKey)}/session/${fixture.sourceID}`)
     })
   }
+}
+
+for (const reducedMotion of ["no-preference", "reduce"] as const) {
+  test(`settings animate only modal layers and tab changes with motion preference ${reducedMotion}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.emulateMedia({ reducedMotion })
+    await mockStodexServer(page, {
+      sessions: fixture.sessions,
+      directory: fixture.directory,
+      project: fixture.project,
+      provider: fixture.provider,
+      pageMessages: () => ({ items: [] }),
+    })
+    await page.addInitScript((server) => {
+      localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [server] }))
+      localStorage.setItem("stodex.global.dat:language", JSON.stringify({ locale: "zh" }))
+    }, fixture.serverKey)
+    await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${fixture.sourceID}`)
+    const editor = page.locator('[data-component="prompt-input"]')
+    await expect(editor).toHaveAttribute("contenteditable", "true")
+    await editor.fill("动画验收草稿")
+    const before = await editor.boundingBox()
+    await page.evaluate(() => {
+      document.documentElement.dataset.modalAnimations = ""
+      document.addEventListener("animationstart", (event) => {
+        document.documentElement.dataset.modalAnimations += ` ${event.animationName}`
+      })
+    })
+    const open = page.locator(".web-rail").getByRole("button", { name: "设置", exact: true })
+    const dialog = page.getByRole("dialog", { name: "设置", exact: true })
+    await open.click()
+    await expect(dialog).toHaveCSS("animation-name", reducedMotion === "reduce" ? "none" : "web-modal-in")
+    for (const name of ["快捷键", "模型", "通用"]) {
+      await dialog.getByRole("tab", { name, exact: true }).click()
+      const panel = dialog.getByRole("tabpanel", { name, exact: true })
+      await expect(panel).toBeVisible()
+      await expect(panel).toHaveCSS("animation-name", reducedMotion === "reduce" ? "none" : "web-settings-panel-in")
+      const points = await panel.evaluate(async (element) => {
+        const points: { top: number; height: number }[] = []
+        const start = performance.now()
+        await new Promise<void>((resolve) => {
+          const sample = () => {
+            const box = element.getBoundingClientRect()
+            points.push({ top: box.top, height: box.height })
+            if (performance.now() - start >= 200) return resolve()
+            requestAnimationFrame(sample)
+          }
+          sample()
+        })
+        return points
+      })
+      for (const key of ["top", "height"] as const)
+        expect(Math.max(...points.map((point) => point[key])) - Math.min(...points.map((point) => point[key]))).toBeLessThan(1)
+    }
+    for (const dismiss of ["Escape", "button", "Escape"]) {
+      if (dismiss === "button") await dialog.getByRole("button", { name: "关闭", exact: true }).click()
+      if (dismiss === "Escape") await page.keyboard.press("Escape")
+      await expect(dialog).toHaveCount(0)
+      await expect(editor).toHaveText("动画验收草稿")
+      await open.click()
+      await expect(dialog).toBeVisible()
+      await dialog.evaluate(async (element) => {
+        await Promise.all(element.getAnimations().map((animation) => animation.finished))
+      })
+    }
+    await page.keyboard.press("Escape")
+    await expect(dialog).toHaveCount(0)
+    expect((await editor.boundingBox())!.y).toBeCloseTo(before!.y, 0)
+    const events = await page.evaluate(() => document.documentElement.dataset.modalAnimations ?? "")
+    if (reducedMotion === "reduce") expect(events).not.toMatch(/web-modal|web-settings-panel/)
+    if (reducedMotion === "no-preference") {
+      expect(events).toContain("web-modal-backdrop-in")
+      expect(events).toContain("web-modal-fade-out")
+      expect(events).toContain("web-settings-panel-in")
+    }
+  })
 }

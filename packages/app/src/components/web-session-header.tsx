@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { createEffect, createMemo, For, Show, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Portal } from "solid-js/web"
@@ -26,8 +27,8 @@ import { useTitlebarRightMount } from "./titlebar"
 import { RenameSession } from "./web-session-actions"
 import { WebSessionCardIcon } from "./web-session-card-icon"
 import { useSessionLayout } from "@/pages/session/session-layout"
-import { WebBrowserSidebar } from "./session/web-workbench-content"
 import { browserLocation } from "./session/web-browser-tab"
+import { WebBrowserSidebar } from "./session/web-workbench-content"
 import "./web-subagents.css"
 import "./web-session-header.css"
 
@@ -45,7 +46,12 @@ export function WebSessionHeader() {
   const browserMount = useTitlebarRightMount("stodex-web-browser-sidebar")
   const desktop = createMediaQuery("(min-width: 768px)")
   const panel = useSessionLayout()
-  const browserTabs = createMemo(() => panel.tabs().all().filter(tab => tab.startsWith("browser:")))
+  const browserTabs = createMemo(() =>
+    panel
+      .tabs()
+      .all()
+      .filter((tab) => tab.startsWith("browser:")),
+  )
   const browserOpen = () => browserTabs().length > 0 && panel.view().reviewPanel.opened()
   const openTabs = createMemo(() => {
     if (!params.id || !desktop()) return []
@@ -69,8 +75,14 @@ export function WebSessionHeader() {
   const session = () => (params.id ? context().sync.session.get(params.id) : undefined)
   const [state, setState] = createStore({ menu: false, details: false, preview: false, busy: false })
   let header: HTMLDivElement | undefined
-  const menuChange = createSessionHeaderOverlay(() => header, (open) => setState("menu", open))
-  const previewChange = createSessionHeaderOverlay(() => header, (open) => setState("preview", open))
+  const menuChange = createSessionHeaderOverlay(
+    () => header,
+    (open) => setState("menu", open),
+  )
+  const previewChange = createSessionHeaderOverlay(
+    () => header,
+    (open) => setState("preview", open),
+  )
   const openWorkbench = (tab?: string) => {
     dismissSessionHeaderOverlay(header)
     if (tab) panel.tabs().setActive(tab)
@@ -156,12 +168,7 @@ export function WebSessionHeader() {
       {(target) => (
         <Portal mount={target()}>
           <div ref={header} class="web-session-header" data-component="web-session-header">
-            <MenuV2
-              placement="bottom-end"
-              gutter={8}
-              open={state.menu}
-              onOpenChange={menuChange}
-            >
+            <MenuV2 placement="bottom-end" gutter={8} open={state.menu} onOpenChange={menuChange}>
               <MenuV2.Trigger class="web-header-button" aria-label={language.t("common.moreOptions")}>
                 <Icon name="outline-dots" />
               </MenuV2.Trigger>
@@ -277,35 +284,81 @@ export function WebSessionHeader() {
                         .at(-1)}
                     </span>
                   </header>
-                  <p class="web-header-empty">{language.t(params.id ? "common.loading" : "web.header.empty")}</p>
+                  <p class="web-header-empty">{params.id ? <WebLoading /> : language.t("web.header.empty")}</p>
                 </div>
               </WebSessionDetailsPopover>
             </div>
             <Show when={(!params.id || !desktop() || !panel.view().reviewPanel.opened()) && !browserOpen()}>
               <span class="web-header-divider" aria-hidden="true" />
-              <Show when={openTabs().length} fallback={
-              <Tooltip value={`${language.t("web.header.newTab")} ${command.keybind("web.tab.new")}`} placement="bottom">
-                <button class="web-header-button" aria-label={language.t("web.header.newTab")} onClick={panel.openBrowserTab}>
-                  <HeaderIcon kind="new" />
-                </button>
-              </Tooltip>
-              }>
-                <HoverCard placement="bottom-end" gutter={6} openDelay={180} closeDelay={120}
-                  open={state.preview} onOpenChange={previewChange}>
-                  <HoverCard.Trigger as="button" type="button" role="button" class="web-header-button"
-                    aria-label={language.t("web.header.openTabs")} data-action="open-workbench-tabs"
-                    onClick={() => openWorkbench()}>
+              <Show
+                when={openTabs().length}
+                fallback={
+                  <Tooltip
+                    value={`${language.t("web.header.newTab")} ${command.keybind("web.tab.new")}`}
+                    placement="bottom"
+                  >
+                    <button
+                      class="web-header-button"
+                      aria-label={language.t("web.header.newTab")}
+                      onClick={panel.openBrowserTab}
+                    >
+                      <HeaderIcon kind="new" />
+                    </button>
+                  </Tooltip>
+                }
+              >
+                <HoverCard
+                  placement="bottom-end"
+                  gutter={6}
+                  openDelay={180}
+                  closeDelay={120}
+                  open={state.preview}
+                  onOpenChange={previewChange}
+                >
+                  <HoverCard.Trigger
+                    as="button"
+                    type="button"
+                    role="button"
+                    class="web-header-button"
+                    aria-label={language.t("web.header.openTabs")}
+                    data-action="open-workbench-tabs"
+                    onClick={() => openWorkbench()}
+                  >
                     <span class="web-tab-count">{openTabs().length}</span>
                   </HoverCard.Trigger>
                   <HoverCard.Portal>
-                    <HoverCard.Content class="web-open-tabs-menu" role="region" aria-label={language.t("web.header.openTabs")}>
+                    <HoverCard.Content
+                      class="web-open-tabs-menu"
+                      role="region"
+                      aria-label={language.t("web.header.openTabs")}
+                    >
                       <div class="web-open-tabs-caption">{language.t("web.header.openTabs")}</div>
-                      <For each={openTabs()}>{tab => (
-                        <button type="button" class="web-open-tab" onClick={() => openWorkbench(tab)}>
-                          <WebSessionCardIcon kind={tab === "sources" ? "sources" : tab === "review" ? "changes" : tab.startsWith("browser:") ? "preview" : tab.startsWith("terminal:") ? "terminal" : tab === "subagents" ? "subagents" : tab === "workflows" ? "workflow" : "read"} />
-                          <span class="web-open-tab-name" title={tabName(tab)}>{tabName(tab)}</span>
-                        </button>
-                      )}</For>
+                      <For each={openTabs()}>
+                        {(tab) => (
+                          <button type="button" class="web-open-tab" onClick={() => openWorkbench(tab)}>
+                            <WebSessionCardIcon
+                              kind={
+                                tab === "sources"
+                                  ? "sources"
+                                  : tab === "review"
+                                    ? "changes"
+                                    : tab.startsWith("browser:")
+                                      ? "preview"
+                                      : tab.startsWith("terminal:")
+                                        ? "terminal"
+                                        : tab === "subagents"
+                                          ? "subagents"
+                                          : tab === "workflows"
+                                            ? "workflow"
+                                            : "read"
+                              }
+                            />
+                            <span class="web-open-tab-name" title={tabName(tab)}>
+                              {tabName(tab)}
+                            </span>
+                          </button>
+                        )}
+                      </For>
                     </HoverCard.Content>
                   </HoverCard.Portal>
                 </HoverCard>

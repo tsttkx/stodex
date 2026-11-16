@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { createMemo, createSignal, onCleanup, For, Show } from "solid-js"
 import { useQuery } from "@tanstack/solid-query"
 import { FileIcon } from "@stodex-ai/ui/file-icon"
@@ -196,7 +197,9 @@ export function WebSessionSources(props: SourceContext & { onOpenFile: (path: st
         )}
       </For>
       <Show when={sources.archive.isFetching}>
-        <p role="status">{language.t("common.loading")}</p>
+        <p>
+          <WebLoading fill />
+        </p>
       </Show>
       <Show when={sources.archive.error}>
         <p role="alert">

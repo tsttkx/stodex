@@ -107,6 +107,8 @@ const uiApp = Effect.fn("test.uiApp")(function* (input?: {
     "assets/font.woff2": "font",
     "favicon.svg": "<svg/>",
     "site.webmanifest": "{}",
+    "stodex-html-preview.html": "<!doctype html><script src='/stodex-html-preview.js'></script>",
+    "stodex-html-preview.js": "parent.postMessage({type:'stodex-html-ready'}, '*')",
   }
   yield* Effect.promise(() => Promise.all(Object.entries(fixtures).map(([name, body]) => Bun.write(path.join(directory, name), body))))
   const files = yield* Effect.promise(() => localUI(directory))
@@ -153,6 +155,26 @@ function responseText(response: Response) {
 }
 
 describe("HttpApi UI fallback", () => {
+  it.live("isolates interactive HTML previews without relaxing the main application CSP", () =>
+    Effect.gen(function* () {
+      const server = yield* uiApp({ password: "preview-secret" })
+      const preview = yield* server.request("/stodex-html-preview.html")
+      const policy = preview.headers.get("content-security-policy") ?? ""
+      expect(preview.status).toBe(200)
+      expect(preview.headers.get("x-stodex-html-preview")).toBe("isolated-document")
+      expect(policy).not.toContain("sandbox")
+      expect(policy).not.toContain("allow-same-origin")
+      expect(policy).toContain("script-src 'unsafe-inline' http: https: data: blob:")
+      expect(preview.headers.get("cache-control")).toBe("no-store")
+      const main = yield* server.request("/")
+      const scripts = main.headers.get("content-security-policy")?.split(";").find(value => value.trim().startsWith("script-src"))
+      expect(scripts).toBe(" script-src 'self' 'wasm-unsafe-eval'")
+      const bootstrap = yield* server.request("/stodex-html-preview.js")
+      expect(bootstrap.status).toBe(200)
+      expect(bootstrap.headers.get("cache-control")).toBe("no-store")
+      expect(yield* responseText(bootstrap)).toContain("stodex-html-ready")
+    }),
+  )
   it.live("a server without Web assets stays local even for a credentialed session link", () =>
     Effect.gen(function* () {
       const requests: string[] = []

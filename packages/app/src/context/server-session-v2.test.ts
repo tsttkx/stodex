@@ -112,6 +112,26 @@ async function setup(
 }
 
 describe("shared V2 session projection", () => {
+  test("the first open reads runner status independently without delaying history or rereading it on cache hits", async () => {
+    const started = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<Response>()
+    const fixture = await setup((request) => {
+      if (new URL(request.url).pathname !== "/session/status") return
+      started.resolve()
+      return gate.promise
+    })
+    const loading = fixture.session.sync("session")
+    await started.promise
+    await loading
+    expect(fixture.session.data.message.session).toEqual([])
+    expect(fixture.session.data.session_working("session")).toBe(false)
+    gate.resolve(Response.json({ session: { type: "busy" } }))
+    await fixture.session.refreshStatus("session")
+    expect(fixture.session.data.session_working("session")).toBe(true)
+    const reads = fixture.requests.filter(path => path === "/session/status").length
+    await fixture.session.sync("session")
+    expect(fixture.requests.filter(path => path === "/session/status")).toHaveLength(reads)
+  })
   test("status reconciliation repairs a missed CLI idle event and stays directory scoped", async () => {
     const fixture = await setup((request) => {
       if (new URL(request.url).pathname !== "/session/status") return
@@ -1259,7 +1279,8 @@ describe("shared V2 session projection", () => {
         questions: [{ question: "Choose", header: "Choice", options: [{ label: "One", description: "First" }] }],
       },
     })
-    expect(fixture.session.data.permission.session[0]).toMatchObject({ permission: "edit", patterns: ["file.ts"] })
+    expect(fixture.session.data.permission.session[0].permission).toBe("edit")
+    expect([...fixture.session.data.permission.session[0].patterns]).toEqual(["file.ts"])
     await fixture.session.requests.permission("session", "permission", "once")
     await fixture.session.requests.question("session", "question", [["One"]])
     expect(fixture.requests).toEqual([

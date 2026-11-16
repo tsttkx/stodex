@@ -116,8 +116,9 @@ test("captured Skills MCP settings cannot enable a server after a late project a
     await expect(toggle).toBeVisible()
     state.hold = "mcp"
     await panel
-      .locator('[data-slot="switch-label"]')
-      .filter({ hasText: /^owner-mcp$/ })
+      .getByRole("switch", { name: "owner-mcp", exact: true })
+      .locator("..")
+      .locator('[data-slot="switch-control"]')
       .click()
     await expect.poll(() => state.held).toBe(1)
     await page.goBack()
@@ -140,8 +141,10 @@ test("the MCP project approval secondary page retains the original Skills route 
   await open(page, "skills")
   await page.getByRole("tab", { name: "MCP", exact: true }).click()
   await page
-    .locator('[data-component="settings-mcp"] [data-slot="switch-label"]')
-    .filter({ hasText: /^owner-mcp$/ })
+    .locator('[data-component="settings-mcp"]')
+    .getByRole("switch", { name: "owner-mcp", exact: true })
+    .locator("..")
+    .locator('[data-slot="switch-control"]')
     .click()
   await expect(page.locator('[data-component="mcp-project-approval"]')).toBeVisible()
   await expect(page.locator(selectors.skills)).toHaveCount(0)
@@ -160,8 +163,9 @@ test("an approved MCP request completing after host change cannot resume its pen
     await page.getByRole("tab", { name: "MCP", exact: true }).click()
     await page
       .locator('[data-component="settings-mcp"]')
-      .locator('[data-slot="switch-label"]')
-      .filter({ hasText: /^owner-mcp$/ })
+      .getByRole("switch", { name: "owner-mcp", exact: true })
+      .locator("..")
+      .locator('[data-slot="switch-control"]')
       .click()
     const approval = page.locator('[data-component="mcp-project-approval"]')
     await expect(approval).toBeVisible()
@@ -212,7 +216,7 @@ test("Status closes when browser Back leaves SessionLayout for the home page", a
   const panel = await open(page, "status")
   await expect(panel).toContainText("cwd")
   await page.goBack()
-  await expect(page).toHaveURL(/\/$/)
+  await expect(page).toHaveURL(/\/new-session(?:\?|$)/)
   await expect(panel).toHaveCount(0)
   expect(state.writes).toEqual([])
 })
@@ -227,7 +231,7 @@ test("a pending MCP enable cannot survive leaving SessionLayout for the home pag
     await expect(page.locator(selectors.mcp)).toBeVisible()
     await expect.poll(() => state.held).toBe(1)
     await page.goBack()
-    await expect(page).toHaveURL(/\/$/)
+    await expect(page).toHaveURL(/\/new-session(?:\?|$)/)
     await expect(page.locator(selectors.mcp)).toHaveCount(0)
     state.release.resolve()
     await state.finished.promise
@@ -262,7 +266,7 @@ test("a late MCP module import cannot replace the new host's plugin panel after 
     await arrived.promise
     await expect(page.locator(selectors.mcp)).toHaveCount(0)
     await page.goBack()
-    await expect(page).toHaveURL(/\/$/)
+    await expect(page).toHaveURL(/\/new-session(?:\?|$)/)
     const historySessionLink = page.locator(
       `[data-component="web-session-history"] a[data-action="history-session-select"][href="${href(otherID)}"]`,
     )

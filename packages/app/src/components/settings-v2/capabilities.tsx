@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { createEffect, createMemo, createResource, For, onCleanup, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useSearchParams } from "@solidjs/router"
@@ -214,7 +215,14 @@ export function SettingsCapabilities(props: {
         <Show when={props.kind === "mcp" && !directory()}>
           <p>{language.t("web.skills.chooseDirectory")}</p>
         </Show>
-        <Show when={!resource().loading} fallback={<div>{language.t("common.loading")}</div>}>
+        <Show
+          when={!resource().loading}
+          fallback={
+            <div>
+              <WebLoading fill />
+            </div>
+          }
+        >
           <Show
             when={!resource().error}
             fallback={

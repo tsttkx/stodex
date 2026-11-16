@@ -1,3 +1,5 @@
+export const historyLoadDistance = 200
+
 export const normalizeWheelDelta = (input: { deltaY: number; deltaMode: number; rootHeight: number }) => {
   if (input.deltaMode === 1) return input.deltaY * 40
   if (input.deltaMode === 2) return input.deltaY * input.rootHeight

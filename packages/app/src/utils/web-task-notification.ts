@@ -1,10 +1,15 @@
 import type { Part, UserMessage } from "@stodex-ai/sdk/v2/client"
+import { ordinaryAgentMessage } from "@stodex-ai/schema/agent-message-display"
 import { extractTag, taskNotificationSummary } from "@stodex-ai/schema/task-notification-display"
 
 export function webTaskNotification(message: UserMessage, parts: Part[]) {
   // Mixed user content and attachments keep the ordinary message surface intact.
   const part = parts[0]
   if (parts.length !== 1 || part?.type !== "text") return
+  const agentMessage = ordinaryAgentMessage(part)
+  if (agentMessage) return {
+    partID: part.id, text: agentMessage.message, summary: agentMessage.summary || agentMessage.name, status: "", agentMessage,
+  }
   const text = part.text.trim()
   const origin = part.metadata?.origin
   const team = part.metadata?.teamMessage
@@ -47,6 +52,7 @@ export function webTaskNotification(message: UserMessage, parts: Part[]) {
 
 export function webAgentNotification(messageID: string, notice: ReturnType<typeof webTaskNotification>) {
   if (!notice) return false
+  if (notice.agentMessage) return true
   return (
     /^<teammate-message\s/.test(notice.text.trim()) ||
     messageID.startsWith("msg_team_result_") ||

@@ -58,6 +58,10 @@ export const UpdatePayload = Schema.Struct({
   metadata: Schema.optional(Session.Metadata),
   permission: Schema.optional(PermissionV1.Ruleset),
   permissionMode: Schema.optional(Agent.PermissionMode),
+  turnRecap: Schema.optional(Schema.Struct({
+    messageID: MessageID,
+    text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(800)),
+  })),
   time: Schema.optional(
     Schema.Struct({
       archived: Schema.optional(Session.ArchivedTimestamp),

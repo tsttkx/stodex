@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { createEffect, createResource, onCleanup, Show } from "solid-js"
 import { useDialogContext } from "@kobalte/core/dialog"
 import { createStore } from "solid-js/store"
@@ -40,7 +41,9 @@ export function DialogWebExport(props: { load: () => Promise<string>; filename: 
       <div data-component="web-export" class="flex min-h-0 flex-col gap-4 px-5 pb-5">
         <p class="text-text-weak">{language.t("web.export.description")}</p>
         <Show when={content.loading}>
-          <p role="status">{language.t("common.loading")}</p>
+          <p>
+            <WebLoading fill />
+          </p>
         </Show>
         <Show when={state.error || content.error}>
           <p role="alert">{state.error || formatServerError(content.error, language.t)}</p>

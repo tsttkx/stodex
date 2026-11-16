@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { createEffect, createMemo, For, onCleanup, onMount, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import { useDialogContext } from "@kobalte/core/dialog"
@@ -168,7 +169,9 @@ export function DialogWebPlugins(props: {
           <pre role="status">{state.result}</pre>
         </Show>
         <Show when={state.loading}>
-          <p role="status">{language.t("common.loading")}</p>
+          <p>
+            <WebLoading fill />
+          </p>
         </Show>
         <Show when={state.page === "list"}>
           <Show when={state.tab === "discover" || state.tab === "marketplaces"}>

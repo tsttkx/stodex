@@ -21,20 +21,20 @@ test("review removes the old file during an uncached mode load and keeps the emp
     await route.fulfill({ status: 200, contentType: "application/json", body: "[]" })
   })
   await openReview(page)
-  const filename = page.locator('[data-slot="session-review-v2-file-name"]')
+  const filename = page.locator('.web-review-path > strong')
   await expect(filename).toHaveText("alpha.ts")
   try {
-    await selectMode(page, "Git changes", "Branch changes")
+    await selectMode(page, "Uncommitted", "Branch")
     await received.promise
     await expect(filename).toHaveCount(0)
     await expect(page.getByRole("heading", { name: "Something went wrong" })).toHaveCount(0)
-    await expect(page.getByRole("button", { name: "Branch changes", exact: true })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Change scope", exact: true })).toContainText("Branch")
   } finally {
     release.resolve()
   }
-  await expect(page.locator('[data-slot="session-review-v2-empty-changes"]')).toBeVisible()
+  await expect(page.locator('.web-review-files [data-component="web-loading"]')).toHaveCount(0)
   await expect(filename).toHaveCount(0)
-  await selectMode(page, "Branch changes", "Git changes")
+  await selectMode(page, "Branch", "Uncommitted")
   await expect(filename).toHaveText("alpha.ts")
   await expect(page.getByRole("heading", { name: "Something went wrong" })).toHaveCount(0)
 })
@@ -51,31 +51,34 @@ test("cached same-file review updates preserve the preview owner and render the 
     }),
   )
   await openReview(page)
-  await expect(page.getByText("export const value = 'git-v1'", { exact: true })).toBeVisible()
-  await selectMode(page, "Git changes", "Branch changes")
-  await expect(page.getByText("export const value = 'branch-v2'", { exact: true })).toBeVisible()
-  await selectMode(page, "Branch changes", "Git changes")
-  await expect(page.getByText("export const value = 'git-v1'", { exact: true })).toBeVisible()
+  await page.locator('.web-review-file-toggle').click()
+  const preview=page.locator('.web-review-file diffs-container')
+  await expect(preview).toContainText("export const value = 'git-v1'")
+  await selectMode(page, "Uncommitted", "Branch")
+  await expect(preview).toContainText("export const value = 'branch-v2'")
+  await selectMode(page, "Branch", "Uncommitted")
+  await expect(preview).toContainText("export const value = 'git-v1'")
 
-  const header = page.locator('[data-slot="session-review-v2-file-header"]')
+  const header = page.locator('.web-review-file-heading')
   await header.evaluate((element) => element.setAttribute("data-e2e-preview-owner", "same-file"))
-  await selectMode(page, "Git changes", "Branch changes")
+  await selectMode(page, "Uncommitted", "Branch")
   await expect(header).toHaveAttribute("data-e2e-preview-owner", "same-file")
-  await expect(page.locator('[data-slot="session-review-v2-file-name"]')).toHaveText("alpha.ts")
-  await expect(page.getByText("export const value = 'branch-v2'", { exact: true })).toBeVisible()
-  await expect(page.getByText("export const value = 'git-v1'", { exact: true })).toHaveCount(0)
+  await expect(page.locator('.web-review-path > strong')).toHaveText("alpha.ts")
+  await expect(preview).toContainText("export const value = 'branch-v2'")
+  await expect(preview).not.toContainText("export const value = 'git-v1'")
   await expect(page.getByRole("heading", { name: "Something went wrong" })).toHaveCount(0)
 })
 
 async function selectMode(page: Page, current: string, next: string) {
-  await page.getByRole("button", { name: current, exact: true }).click()
-  await page.getByRole("option", { name: next, exact: true }).click()
+  await expect(page.getByRole("button", { name: "Change scope", exact: true })).toContainText(current)
+  await page.getByRole("button", { name: "Change scope", exact: true }).click()
+  await page.getByRole("menuitem", { name: next, exact: true }).click()
 }
 
 async function openReview(page: Page) {
   await page.goto(`/server/${base64Encode(server)}/session/${sessionID}`)
   await expectSessionTitle(page, title)
-  await page.getByRole("button", { name: "Toggle review" }).click()
+  await page.keyboard.press("Control+Shift+r")
 }
 
 async function setup(page: Page) {
@@ -111,9 +114,11 @@ async function setup(page: Page) {
       body: JSON.stringify({ branch: "feature", default_branch: "dev" }),
     }),
   )
-  await page.addInitScript(() =>
-    localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } })),
-  )
+  await page.addInitScript(server => {
+    localStorage.setItem("stodex.global.dat:server",JSON.stringify({list:[server]}))
+    localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } }))
+    localStorage.setItem("stodex.global.dat:language",JSON.stringify({locale:"en"}))
+  },server)
 }
 
 function diff(value: string) {

@@ -165,6 +165,7 @@ export type WheelAccelState = {
   mult: number
   dir: 0 | 1 | -1
   xtermJs: boolean
+  terminalScaled: boolean
   /** Carried fractional scroll (xterm.js only). scrollBy floors, so without
    *  this a mult of 1.5 gives 1 row every time. Carrying the remainder gives
    *  1,2,1,2 on average for mult=1.5 — correct throughput over time. */
@@ -199,6 +200,16 @@ export function computeWheelStep(
   dir: 1 | -1,
   now: number,
 ): number {
+  // Windows Terminal already sends wheel distance as repeated SGR events.
+  // Their delivery time reflects stdin batching, not the user's wheel speed.
+  if (state.terminalScaled) {
+    if (state.dir !== dir) state.frac = 0
+    state.dir = dir
+    const distance = state.base + state.frac
+    const rows = Math.floor(distance)
+    state.frac = distance - rows
+    return rows
+  }
   if (!state.xtermJs) {
     // Device-switch guard ①: idle disengage. Runs BEFORE pendingFlip resolve
     // so a pending bounce (28% of last-mouse-events) doesn't bypass it via
@@ -338,12 +349,13 @@ export function readScrollSpeedBase(): number {
 
 /** Initial wheel accel state. xtermJs=true selects the decay curve.
  *  base is the native-path baseline rows/event (default 1). */
-export function initWheelAccel(xtermJs = false, base = 1): WheelAccelState {
+export function initWheelAccel(xtermJs = false, base = 1, terminalScaled = false): WheelAccelState {
   return {
     time: 0,
     mult: base,
     dir: 0,
     xtermJs,
+    terminalScaled,
     frac: 0,
     base,
     pendingFlip: false,
@@ -364,7 +376,7 @@ function initAndLogWheelAccel(): WheelAccelState {
   logForDebugging(
     `wheel accel: ${xtermJs ? 'decay (xterm.js)' : 'window (native)'} · base=${base} · TERM_PROGRAM=${process.env.TERM_PROGRAM ?? 'unset'}`,
   )
-  return initWheelAccel(xtermJs, base)
+  return initWheelAccel(xtermJs, base, !xtermJs && Boolean(process.env.WT_SESSION || process.env.TERM_PROGRAM === 'Windows_Terminal'))
 }
 
 // Drag-to-scroll: when dragging past the viewport edge, scroll by this many
@@ -461,16 +473,21 @@ export function ScrollKeybindingHandler({
         // inside the centered Modal, where the paginated slice always fits).
         if (!s || s.getScrollHeight() <= s.getViewportHeight()) return false
         wheelAccel.current ??= initAndLogWheelAccel()
-        scrollUp(s, computeWheelStep(wheelAccel.current, -1, performance.now()))
-        onScroll?.(false, s)
+        const step = computeWheelStep(wheelAccel.current, -1, performance.now())
+        if (step) {
+          scrollWheelBy(s, -step)
+          onScroll?.(false, s)
+        }
       },
       'scroll:lineDown': () => {
         const s = scrollRef.current
         if (!s || s.getScrollHeight() <= s.getViewportHeight()) return false
         wheelAccel.current ??= initAndLogWheelAccel()
         const step = computeWheelStep(wheelAccel.current, 1, performance.now())
-        const reachedBottom = scrollDown(s, step)
-        onScroll?.(reachedBottom, s)
+        if (step) {
+          const reachedBottom = scrollWheelBy(s, step)
+          onScroll?.(reachedBottom, s)
+        }
       },
       'scroll:top': () => {
         if (wheelOnly) return false
@@ -826,42 +843,20 @@ export function jumpBy(s: ScrollBoxHandle, delta: number): boolean {
   return false
 }
 
-// Wheel-down past maxScroll re-enables sticky so wheeling at the bottom
-// naturally re-pins (matches typical chat-app behavior). Returns the
-// resulting sticky state so callers can propagate it.
-function scrollDown(s: ScrollBoxHandle, amount: number): boolean {
+// Queue wheel distance from the painted position. Reversing drops work from
+// the previous direction. Crossing an edge must still paint intermediate rows.
+export function scrollWheelBy(s: ScrollBoxHandle, delta: number): boolean {
+  if (!delta) return s.isSticky()
   const max = Math.max(0, s.getScrollHeight() - s.getViewportHeight())
-  // Include pendingDelta: scrollBy accumulates into pendingScrollDelta
-  // without updating scrollTop, so getScrollTop() alone is stale within
-  // a batch of wheel events. Without this, wheeling to the bottom never
-  // re-enables sticky scroll.
-  const effectiveTop = s.getScrollTop() + s.getPendingDelta()
-  if (effectiveTop + amount >= max) {
-    // Publish the bottom position before clearing pendingDelta: another wheel
-    // event in this input batch must not use the old position and unpin it.
-    s.scrollTo(max)
-    s.scrollToBottom()
-    return true
-  }
-  s.scrollBy(amount)
-  return false
-}
-
-// Wheel-up past scrollTop=0 clamps via scrollTo(0), clearing
-// pendingScrollDelta so aggressive wheel bursts (e.g. MX Master free-spin)
-// don't accumulate an unbounded negative delta. Without this clamp,
-// useVirtualScroll's [effLo, effHi] span grows past what MAX_MOUNTED_ITEMS
-// can cover and intermediate drain frames render at scrollTops with no
-// mounted children — blank viewport.
-export function scrollUp(s: ScrollBoxHandle, amount: number): void {
-  // Include pendingDelta: scrollBy accumulates without updating scrollTop,
-  // so getScrollTop() alone is stale within a batch of wheel events.
-  const effectiveTop = s.getScrollTop() + s.getPendingDelta()
-  if (effectiveTop - amount <= 0) {
-    s.scrollTo(0)
-    return
-  }
-  s.scrollBy(-amount)
+  const top = s.getScrollTop()
+  const pending = s.getPendingDelta()
+  const sameDirection = Math.sign(pending) === Math.sign(delta)
+  const target = Math.max(0, Math.min(max, top + (sameDirection ? pending : 0) + delta))
+  const adjustment = target - top - pending
+  if (adjustment) s.scrollBy(adjustment)
+  if (delta < 0 || target < max) return false
+  if (top === max && !s.isSticky()) s.scrollToBottom()
+  return true
 }
 
 export type ModalPagerAction =

@@ -38,6 +38,11 @@ export namespace TimelineRow {
     userMessageID: string
     diffs: SummaryDiff[]
   }> {}
+  export class Recap extends Data.TaggedClass("Recap")<{
+    userMessageID: string
+    messageID: string
+    text: string
+  }> {}
   export class Footer extends Data.TaggedClass("Footer")<{
     userMessageID: string
     messageID: string
@@ -60,6 +65,7 @@ export namespace TimelineRow {
     | Thinking
     | Process
     | DiffSummary
+    | Recap
     | Footer
     | Error
     | Retry
@@ -82,6 +88,8 @@ export namespace TimelineRow {
         return `process:${row.userMessageID}:${row.groups[0].key}`
       case "DiffSummary":
         return `diff-summary:${row.userMessageID}`
+      case "Recap":
+        return `recap:${row.messageID}`
       case "Footer":
         return `footer:${row.userMessageID}`
       case "Error":

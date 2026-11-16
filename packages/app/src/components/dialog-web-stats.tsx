@@ -1,44 +1,100 @@
-import { createEffect, createMemo, For, onCleanup, onMount, Show } from "solid-js"
+import { WebLoading } from "@/components/web-loading"
+import { createMemo, For, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
-import { Dialog } from "@stodex-ai/ui/dialog"
-import { useDialogContext } from "@kobalte/core/dialog"
 import type { ServerSDK } from "@/context/server-sdk"
 import { useLanguage } from "@/context/language"
 import { loadSessionV2Page } from "@/context/session-v2-history"
-import { aggregateStats, type WebStatsHistory, type WebStatsRange } from "@/utils/web-stats"
-import { loadWebStatsSessions } from "@/utils/web-stats-sessions"
+import { aggregateStats, toDateString, type WebStatsHistory, type WebStatsMessage } from "@/utils/web-stats"
+import { loadCompactStatsSessions } from "@/utils/web-stats-sessions"
 import { formatServerError } from "@/utils/server-errors"
-import { formatContextTokens } from "@/utils/web-context-format"
-import "./dialog-web-workflows.css"
+import { WebTokenCalendar } from "./web-token-calendar"
+import { ModelDistribution, TokenTrend } from "./web-usage-charts"
 
-export function DialogWebStats(props: { server: ServerSDK; current: () => boolean }) {
+// Keep only numeric usage facts for recently read sessions. Transcript text, tool outputs
+// and attachment data can be much larger than the calendar itself.
+const recent = new WeakMap<
+  ServerSDK,
+  Map<string, { updated: number; at: number; messages: readonly WebStatsMessage[] }>
+>()
+const summaries = new WeakMap<ServerSDK, { at: number; history: WebStatsHistory }>()
+
+export function DialogWebStats(props: { server: ServerSDK; weeklyDefault: boolean }) {
   const language = useLanguage()
-  const modal = useDialogContext()
   const control = { alive: true, abort: new AbortController() }
   const [state, setState] = createStore({
     history: [] as WebStatsHistory,
-    range: "7d" as WebStatsRange,
-    tab: "overview" as "overview" | "models",
+    range: (props.weeklyDefault ? "7d" : "all") as "7d" | "30d" | "all" | "custom",
+    start: "",
+    end: "",
     loading: true,
     loaded: 0,
     total: 0,
     error: "",
   })
-  const current = () => control.alive && props.current() && modal.isOpen()
+  const current = () => control.alive
   const read = async () => {
     control.abort.abort()
     const abort = new AbortController()
     control.abort = abort
     setState({ loading: true, loaded: 0, total: 0, error: "" })
     await (async () => {
-      const queue = await loadWebStatsSessions(props.server, abort.signal)
+      const previous = summaries.get(props.server)
+      if (previous && Date.now() - previous.at < 30_000) {
+        setState("history", previous.history)
+        return
+      }
+      const summary = await props.server.client.webSession.usageFacts({ signal: abort.signal, throwOnError: false })
+      abort.signal.throwIfAborted()
+      if (Array.isArray(summary.data)) {
+        const sessions = new Map<string, WebStatsMessage[]>()
+        for (const row of summary.data) {
+          const messages = sessions.get(row.sessionID) ?? []
+          const time = { created: row.created }
+          messages.push({
+            toolCount: row.tools,
+            info:
+              row.role === "user"
+                ? { role: "user", time }
+                : {
+                    role: "assistant",
+                    time,
+                    modelID: row.model,
+                    cost: row.cost,
+                    tokens: {
+                      input: row.input,
+                      output: row.output,
+                      reasoning: 0,
+                      cache: { read: row.cacheRead, write: row.cacheWrite },
+                    },
+                  },
+          })
+          sessions.set(row.sessionID, messages)
+        }
+        const history = Array.from(sessions, ([id, messages]) => ({ session: { id }, messages }))
+        summaries.set(props.server, { at: Date.now(), history })
+        setState("history", history)
+        return
+      }
+      if (!summary.response.ok && summary.response.status !== 404 && summary.response.status !== 405)
+        throw summary.error
+      const queue = await loadCompactStatsSessions(props.server, abort.signal)
       const history: WebStatsHistory = []
+      const cache = recent.get(props.server) ?? new Map()
+      recent.set(props.server, cache)
+      const now = Date.now()
+      for (const [id, entry] of cache) if (now - entry.at > 300_000) cache.delete(id)
       if (current()) setState("total", queue.length)
       // Loading statistics must not create one request stream per saved session.
       await Promise.all(
         Array.from({ length: Math.min(3, queue.length) }, async () => {
           while (queue.length && !abort.signal.aborted) {
             const session = queue.shift()!
+            const cached = cache.get(session.id)
+            if (cached?.updated === session.time.updated && now - cached.at < 60_000) {
+              history.push({ session: { id: session.id }, messages: cached.messages })
+              setState("loaded", history.length)
+              continue
+            }
             const client = props.server.ensureDirSdkContext(session.directory).client
             const messages = new Map<string, WebStatsHistory[number]["messages"][number]>()
             const projected = new Set<string>()
@@ -47,20 +103,41 @@ export function DialogWebStats(props: { server: ServerSDK; current: () => boolea
             do {
               const result = await loadSessionV2Page(client, session, 200, next.cursor, abort.signal)
               result.items.forEach((item) => {
-                if (result.projectedIDs.has(item.info.id) || !projected.has(item.info.id))
-                  messages.set(item.info.id, item)
+                const info = item.info
+                if (!result.projectedIDs.has(info.id) && projected.has(info.id)) return
+                messages.set(info.id, {
+                  info:
+                    info.role === "user"
+                      ? { role: info.role, time: info.time }
+                      : {
+                          role: info.role,
+                          time: info.time,
+                          modelID: info.modelID,
+                          tokens: info.tokens,
+                          cost: info.cost,
+                          usageKnown: !("usageKnown" in info) || info.usageKnown !== false,
+                          costKnown: !("costKnown" in info) || info.costKnown !== false,
+                        },
+                  toolCount: item.parts.filter((part) => part.type === "tool").length,
+                })
               })
               result.projectedIDs.forEach((id) => projected.add(id))
               if (result.cursor && seen.has(result.cursor)) throw new Error("Message history cursor did not advance")
               if (result.cursor) seen.add(result.cursor)
               next.cursor = result.cursor
             } while (next.cursor && !abort.signal.aborted)
-            history.push({ session, messages: [...messages.values()] })
+            abort.signal.throwIfAborted()
+            const facts = [...messages.values()]
+            cache.set(session.id, { updated: session.time.updated, at: Date.now(), messages: facts })
+            history.push({ session: { id: session.id }, messages: facts })
             if (current() && !abort.signal.aborted) setState("loaded", history.length)
           }
         }),
       )
-      if (current() && !abort.signal.aborted) setState("history", history)
+      if (current() && !abort.signal.aborted) {
+        summaries.set(props.server, { at: Date.now(), history })
+        setState("history", history)
+      }
     })()
       .catch((error: unknown) => {
         if (current() && !abort.signal.aborted) setState("error", formatServerError(error, language.t))
@@ -75,29 +152,38 @@ export function DialogWebStats(props: { server: ServerSDK; current: () => boolea
     control.alive = false
     control.abort.abort()
   })
-  createEffect(() => {
-    if (!props.current()) {
-      control.abort.abort()
-      modal.close()
-    }
-  })
-  const stats = createMemo(() => aggregateStats(state.history, state.range))
   const all = createMemo(() => aggregateStats(state.history, "all"))
+  const today = toDateString(new Date())
+  const period = createMemo(() => {
+    if (state.range === "custom") return { start: state.start, end: state.end }
+    if (state.range === "all") return { start: all().firstSessionDate ?? today, end: all().lastSessionDate ?? today }
+    const start = new Date()
+    start.setDate(start.getDate() - (state.range === "7d" ? 6 : 29))
+    return { start: toDateString(start), end: today }
+  })
+  const valid = () => !!period().start && !!period().end && period().start <= period().end
+  const stats = createMemo(() => (state.range === "all" ? all() : aggregateStats(state.history, period())))
   const number = (value: number) => value.toLocaleString()
   return (
-    <Dialog title={language.t("web.stats.title")} size="large">
-      <div class="web-workflows" data-component="web-stats">
-        <Show when={state.loading}>
-          <p role="status">
-            {language.t("common.loading")} {state.loaded}/{state.total}
+    <div class="activity-stats" data-component="web-stats">
+      <Show when={state.loading}>
+        <div class="activity-stats-loading">
+          <div class="activity-loading-tiles" aria-hidden="true"></div>
+          <p>
+            <WebLoading /> {language.t("web.activity.loading")}
+            {state.total ? ` · ${state.loaded}/${state.total}` : ""}
           </p>
-        </Show>
-        <Show when={state.error}>
-          <p role="alert">{state.error}</p>
-          <button onClick={() => void read()}>{language.t("web.settings.retry")}</button>
-        </Show>
-        <Show when={!state.loading && !state.error}>
-          <div role="group" aria-label={language.t("web.stats.range")} class="flex flex-wrap gap-2">
+        </div>
+      </Show>
+      <Show when={state.error}>
+        <p role="alert">{state.error}</p>
+        <button onClick={() => void read()}>{language.t("web.settings.retry")}</button>
+      </Show>
+      <Show when={!state.loading && !state.error}>
+        <WebTokenCalendar stats={all()} />
+        <header class="activity-section-heading">
+          <h2>{language.t("web.activity.breakdown")}</h2>
+          <div role="group" aria-label={language.t("web.stats.range")} class="activity-segment">
             <For each={["7d", "30d", "all"] as const}>
               {(range) => (
                 <button aria-pressed={state.range === range} onClick={() => setState("range", range)}>
@@ -105,18 +191,46 @@ export function DialogWebStats(props: { server: ServerSDK; current: () => boolea
                 </button>
               )}
             </For>
+            <button
+              aria-pressed={state.range === "custom"}
+              onClick={() => {
+                if (state.range !== "custom") setState({ start: period().start, end: period().end, range: "custom" })
+              }}
+            >
+              {language.t("web.stats.custom")}
+            </button>
           </div>
-          <div role="group" aria-label={language.t("web.stats.view")} class="flex gap-2">
-            <For each={["overview", "models"] as const}>
-              {(tab) => (
-                <button aria-pressed={state.tab === tab} onClick={() => setState("tab", tab)}>
-                  {language.t(`web.stats.${tab}`)}
-                </button>
-              )}
-            </For>
+        </header>
+        <Show when={state.range === "custom"}>
+          <div class="usage-range-fields">
+            <label>
+              {language.t("web.stats.from")}
+              <input
+                type="date"
+                value={state.start}
+                max={state.end || today}
+                onInput={(event) => setState("start", event.currentTarget.value)}
+              />
+            </label>
+            <label>
+              {language.t("web.stats.to")}
+              <input
+                type="date"
+                value={state.end}
+                min={state.start}
+                max={today}
+                onInput={(event) => setState("end", event.currentTarget.value)}
+              />
+            </label>
           </div>
-          <Show when={state.tab === "overview"}>
-            <dl class="grid grid-cols-2 gap-3">
+        </Show>
+        <Show when={valid()} fallback={<p role="status">{language.t("web.stats.invalidRange")}</p>}>
+          <div class="usage-charts">
+            <TokenTrend stats={stats()} period={period()} />
+            <ModelDistribution stats={stats()} />
+          </div>
+          <section class="usage-session-summary">
+            <dl class="activity-summary">
               <For
                 each={[
                   [language.t("web.stats.sessions"), number(stats().totalSessions)],
@@ -144,64 +258,37 @@ export function DialogWebStats(props: { server: ServerSDK; current: () => boolea
                 )}
               </For>
             </dl>
-            <h3>{language.t("web.stats.activity")}</h3>
-            <div data-scrollable tabIndex={0} class="max-h-60 overflow-auto">
-              <table class="w-full text-left text-12-regular">
-                <thead>
-                  <tr>
-                    <th>{language.t("web.stats.date")}</th>
-                    <th>{language.t("web.stats.sessions")}</th>
-                    <th>{language.t("web.stats.messages")}</th>
-                    <th>{language.t("web.stats.tools")}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <For each={stats().dailyActivity}>
-                    {(day) => (
-                      <tr>
-                        <td>{day.date}</td>
-                        <td>{number(day.sessionCount)}</td>
-                        <td>{number(day.messageCount)}</td>
-                        <td>{number(day.toolCallCount)}</td>
-                      </tr>
-                    )}
-                  </For>
-                </tbody>
-              </table>
-            </div>
-          </Show>
-          <Show when={state.tab === "models"}>
-            <p class="text-text-weak">{language.t("web.stats.recorded")}</p>
-            <div data-scrollable tabIndex={0} class="max-h-80 overflow-auto">
-              <table class="w-full text-left text-12-regular">
-                <thead>
-                  <tr>
-                    <For each={["model", "input", "output", "cacheRead", "cacheWrite", "cost"] as const}>
-                      {(key) => <th class="px-2 py-2">{language.t(`web.stats.${key}`)}</th>}
+            <details class="usage-daily-details">
+              <summary>{language.t("web.stats.activity")}</summary>
+              <div data-scrollable tabIndex={0} class="max-h-60 overflow-auto">
+                <table class="w-full text-left text-12-regular">
+                  <thead>
+                    <tr>
+                      <th>{language.t("web.stats.date")}</th>
+                      <th>{language.t("web.stats.sessions")}</th>
+                      <th>{language.t("web.stats.messages")}</th>
+                      <th>{language.t("web.stats.tools")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <For each={stats().dailyActivity}>
+                      {(day) => (
+                        <tr>
+                          <td>{day.date}</td>
+                          <td>{number(day.sessionCount)}</td>
+                          <td>{number(day.messageCount)}</td>
+                          <td>{number(day.toolCallCount)}</td>
+                        </tr>
+                      )}
                     </For>
-                  </tr>
-                </thead>
-                <tbody>
-                  <For
-                    each={Object.entries(stats().modelUsage).toSorted((a, b) => b[1].outputTokens - a[1].outputTokens)}
-                  >
-                    {([model, usage]) => (
-                      <tr>
-                        <td class="px-2 py-2">{model}</td>
-                        <td class="px-2">{formatContextTokens(usage.inputTokens)}</td>
-                        <td class="px-2">{formatContextTokens(usage.outputTokens)}</td>
-                        <td class="px-2">{formatContextTokens(usage.cacheReadInputTokens)}</td>
-                        <td class="px-2">{formatContextTokens(usage.cacheCreationInputTokens)}</td>
-                        <td class="px-2">${usage.costUSD.toFixed(4)}</td>
-                      </tr>
-                    )}
-                  </For>
-                </tbody>
-              </table>
-            </div>
-          </Show>
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          </section>
+          <p class="usage-data-note">{language.t("web.stats.recorded")}</p>
         </Show>
-      </div>
-    </Dialog>
+      </Show>
+    </div>
   )
 }

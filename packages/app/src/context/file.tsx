@@ -252,18 +252,27 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
       return promise
     }
 
-    const search = (query: string, dirs: "true" | "false", options?: { limit?: number; signal?: AbortSignal; throwOnError?: boolean }) => {
+    const search = (
+      query: string,
+      dirs: "true" | "false",
+      options?: { limit?: number; signal?: AbortSignal; throwOnError?: boolean },
+    ) => {
       if (!directoryReady()) return Promise.resolve([])
       const client = sdk().client
       const fresh = platform.platform === "web"
       const request = (signal?: AbortSignal) =>
-        client.find.files({ query, dirs, limit: options?.limit, fresh: fresh ? "true" : undefined }, { signal, throwOnError: true }).then(
-          (x) => (x.data ?? []).map(path.normalize),
-          (error) => {
-            if (signal?.aborted || options?.throwOnError) throw error
-            return []
-          },
-        )
+        client.find
+          .files(
+            { query, dirs, limit: options?.limit, fresh: fresh ? "true" : undefined },
+            { signal, throwOnError: true },
+          )
+          .then(
+            (x) => (x.data ?? []).map(path.normalize),
+            (error) => {
+              if (signal?.aborted || options?.throwOnError) throw error
+              return []
+            },
+          )
       return fresh ? searches.run(dirs, request, options?.signal) : request(options?.signal)
     }
 
@@ -458,22 +467,30 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
         const value = query.replaceAll("\\", "/")
         const parent = value.slice(0, value.lastIndexOf("/") + 1)
         const browsing = !value || value.endsWith("/")
-        const listing = client.file.list({ path: parent || "." }, { throwOnError: true })
-          .then(result => (result.data ?? []).map(node => ({
+        const listing = client.file.list({ path: parent || "." }, { throwOnError: true }).then((result) =>
+          (result.data ?? []).map((node) => ({
             type: node.type,
             path: path.normalize(node.path).replace(/\/$/, "") + (node.type === "directory" ? "/" : ""),
-          })))
+          })),
+        )
         if (browsing) {
           return (await listing)
-            .sort((a, b) => Number(b.type === "directory") - Number(a.type === "directory") || a.path.localeCompare(b.path))
-            .map(node => node.path)
+            .sort(
+              (a, b) => Number(b.type === "directory") - Number(a.type === "directory") || a.path.localeCompare(b.path),
+            )
+            .map((node) => node.path)
         }
         const [nodes, matches] = await Promise.all([
           listing.catch(() => []),
           search(value, "true", { limit: 40, throwOnError: true }),
         ])
-        const directories = fuzzysort.go(value, nodes.filter(node => node.type === "directory"), { key: "path" })
-          .map(result => result.obj.path)
+        const directories = fuzzysort
+          .go(
+            value,
+            nodes.filter((node) => node.type === "directory"),
+            { key: "path" },
+          )
+          .map((result) => result.obj.path)
         return [...new Set([...directories, ...matches])]
       },
     }

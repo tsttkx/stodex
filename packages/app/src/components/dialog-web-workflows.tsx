@@ -583,7 +583,9 @@ export function DialogWebWorkflows(props: {
         <p role="status">{state.saved}</p>
       </Show>
       <Show when={state.loading}>
-        <p role="status">{language.t("common.loading")}</p>
+        <p>
+          <WebLoading fill />
+        </p>
       </Show>
       <Show when={state.page === "list"}>
         <Show
@@ -1088,7 +1090,9 @@ export function DialogWebWorkflows(props: {
         )}
       </Show>
       <Show when={state.pending && !permissionRequest()}>
-        <p role="status">{language.t("common.loading")}</p>
+        <p>
+          <WebLoading fill />
+        </p>
       </Show>
     </div>
   )

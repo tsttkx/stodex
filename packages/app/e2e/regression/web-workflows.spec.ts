@@ -294,14 +294,14 @@ test("pending Workflow history stays visible as loading instead of reporting an 
     await setup(page, { pendingHistory: gate.promise })
     await page.getByRole("button", { name: "Session details", exact: true }).click()
     const toggle = page.locator('[data-action="workflows-toggle"]')
-    await expect(toggle).toContainText("Loading")
+    await expect(toggle.locator('.web-loading-ring')).toBeVisible()
     await toggle.click()
     const panel = page.locator('[data-component="web-subagents"]')
-    await expect(panel.locator(".web-subagents-empty").first()).toContainText("Loading")
+    await expect(panel.locator('.web-subagents-empty .web-loading-ring').first()).toBeVisible()
     await expect(panel).not.toContainText("No completed background tasks")
     gate.resolve()
     await expect(panel.locator('[data-run-id="static-audit"]')).toBeVisible()
-    await expect(panel.locator(".web-subagents-empty").filter({ hasText: "Loading" })).toHaveCount(0)
+    await expect(panel.locator('.web-subagents-empty .web-loading-ring')).toHaveCount(0)
   } finally {
     gate.resolve()
   }
@@ -354,7 +354,9 @@ for (const action of ["Send", "Enter"] as const) {
   })
 }
 
-test("compact card folds Workflow details without duplicating workflow agents and fetches compact metadata", async ({ page }) => {
+test("compact card folds Workflow details without duplicating workflow agents and fetches compact metadata", async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 1920, height: 1000 })
   const childQueries: string[] = []
   page.on("request", (request) => {
@@ -666,16 +668,16 @@ test("loading older Workflow child messages preserves the visible message and it
   await dialog.locator('[data-phase-id="analysis"]').click()
   await dialog.locator('[data-agent-id="0"]').click()
   const transcript = dialog.locator(`[data-session-id="${dynamicChild}"]`)
-  const older = dialog.getByRole("button", { name: "Load older messages", exact: true })
-  await expect(older).toBeVisible()
+  await expect(dialog.getByRole("button", { name: "Load older messages", exact: true })).toHaveCount(0)
   await expect(transcript).toContainText("Historical prompt 50")
-  await transcript.evaluate((element) => element.scrollTo({ top: 400 }))
+  await transcript.evaluate((element) => element.scrollTo({ top: 0 }))
   const viewport = () =>
     transcript.evaluate((element) => {
       const bounds = element.getBoundingClientRect()
       const first = [...element.querySelectorAll<HTMLElement>("article[data-message-id]")].find((article) => {
         const rect = article.getBoundingClientRect()
-        return rect.bottom > bounds.top && rect.top < bounds.bottom
+        // Ignore the preceding overscan row when only its subpixel edge crosses the viewport.
+        return rect.bottom > bounds.top + 2 && rect.top < bounds.bottom
       })
       return {
         id: first?.dataset.messageId,
@@ -684,16 +686,17 @@ test("loading older Workflow child messages preserves the visible message and it
         top: element.scrollTop,
       }
     })
-  await expect.poll(async () => (await viewport()).top).toBe(400)
+  await expect.poll(async () => (await viewport()).top).toBe(0)
   await expect.poll(async () => (await viewport()).id).toBeTruthy()
   const before = await viewport()
-  await older.click()
+  await transcript.hover()
+  await page.mouse.wheel(0, -100)
   await expect
     .poll(() =>
       state.pages.some((entry) => entry.sessionID === dynamicChild && entry.before === "older-workflow-messages"),
     )
     .toBe(true)
-  await expect(older).toHaveCount(0)
+  await expect(dialog.locator(".web-subagent-history-loading")).toHaveCount(0)
   await expect.poll(async () => (await viewport()).height).toBeGreaterThan(before.height)
   await expect.poll(async () => (await viewport()).id).toBe(before.id)
   await expect
@@ -760,7 +763,6 @@ test("scrolling while an older Workflow page is pending preserves the latest rea
     await dialog.locator('[data-phase-id="analysis"]').click()
     await dialog.locator('[data-agent-id="0"]').click()
     const transcript = dialog.locator(`[data-session-id="${dynamicChild}"]`)
-    const older = dialog.getByRole("button", { name: "Load older messages", exact: true })
     await expect(transcript).toContainText("Historical prompt 50")
     const viewport = () =>
       transcript.evaluate((element) => {
@@ -776,13 +778,14 @@ test("scrolling while an older Workflow page is pending preserves the latest rea
           top: element.scrollTop,
         }
       })
-    await transcript.evaluate((element) => element.scrollTo({ top: 400 }))
-    await expect.poll(async () => (await viewport()).top).toBe(400)
+    await transcript.evaluate((element) => element.scrollTo({ top: 0 }))
+    await expect.poll(async () => (await viewport()).top).toBe(0)
     await expect.poll(async () => (await viewport()).id).toBeTruthy()
     const clicked = await viewport()
-    await older.click()
+    await transcript.hover()
+    await page.mouse.wheel(0, -100)
     await expect.poll(() => pending.requested).toBe(true)
-    await expect(older).toBeDisabled()
+    await expect(dialog.locator(".web-subagent-history-loading > span")).toBeVisible()
     await transcript.evaluate((element) => element.scrollTo({ top: 1800 }))
     // Newly visible rows replace size estimates while scrolling. Capture the
     // settled reading position, not the pre-measurement scrollTo coordinate.
@@ -801,7 +804,7 @@ test("scrolling while an older Workflow page is pending preserves the latest rea
       .toBe(true)
     const reading = await viewport()
     gate.resolve()
-    await expect(older).toHaveCount(0)
+    await expect(dialog.locator(".web-subagent-history-loading")).toHaveCount(0)
     await expect.poll(async () => (await viewport()).height).toBeGreaterThan(reading.height)
     await expect.poll(async () => (await viewport()).id).toBe(reading.id)
     await expect
@@ -835,7 +838,10 @@ for (const width of [1920, 390]) {
     await entry.click()
     const panel = page.locator('[data-component="web-subagents"]')
     await expect(panel).toBeVisible()
-    await expect(page.getByRole("dialog")).toHaveCount(0)
+    if (width === 1920) {
+      await expect(page.getByRole("dialog", { name: "Session details", exact: true })).toBeVisible()
+      await page.locator('[data-action="subagents-menu"]').click()
+    }
     await expect(page.locator(".web-session-card-popup")).toHaveCount(0)
     const initialWidth = (await panel.boundingBox())!.width
     if (width === 1920) {
@@ -849,9 +855,13 @@ for (const width of [1920, 390]) {
     if (width === 1920)
       await expect.poll(async () => (await panel.boundingBox())!.width).toBeCloseTo(initialWidth + 120, 0)
     await expect(page).toHaveURL(new RegExp(`${href}$`))
-    const close = width === 1920
-      ? page.getByRole("tab", { name: "Workflow", exact: true }).locator("..").getByRole("button", { name: "Close tab" })
-      : page.locator('[data-action="subagents-close"]')
+    const close =
+      width === 1920
+        ? page
+            .getByRole("tab", { name: "Workflow", exact: true })
+            .locator("..")
+            .getByRole("button", { name: "Close tab" })
+        : page.locator('[data-action="subagents-close"]')
     await close.click()
     await expect(panel).toHaveCount(0)
     await expect(editor).toHaveText("Keep this unsent draft")
@@ -942,13 +952,17 @@ test("Workflow and Subagents entries stay separate without counting workflow mem
   const editor = page.locator('[data-component="prompt-input"]')
   await editor.fill("Preserve this draft")
   for (const action of ["workflows-toggle", "subagents-toggle"]) {
-    await page.locator('[data-action="subagents-menu"]').click()
+    const details = page.locator('[data-action="subagents-menu"]')
+    if ((await details.getAttribute("aria-expanded")) !== "true") await details.click()
     await page.locator(`[data-action="${action}"]`).click()
+    if ((await details.getAttribute("aria-expanded")) === "true") await details.click()
     const panel = page.locator('[data-component="web-subagents"]:visible')
-    await expect(page.getByRole("tab", {
-      name: action === "workflows-toggle" ? "Workflow" : "Subagents",
-      exact: true,
-    })).toHaveAttribute("aria-selected", "true")
+    await expect(
+      page.getByRole("tab", {
+        name: action === "workflows-toggle" ? "Workflow" : "Subagents",
+        exact: true,
+      }),
+    ).toHaveAttribute("aria-selected", "true")
     await expect(panel).not.toContainText("Duplicate worker")
     if (action === "workflows-toggle") {
       await expect(panel.locator('[data-subagents-group="active"] h3')).toHaveText("Active · 2")
@@ -960,7 +974,9 @@ test("Workflow and Subagents entries stay separate without counting workflow mem
       await expect(panel.locator('[data-subagents-group="active"] h3')).toHaveText("Active · 1")
       await expect(panel.locator("[data-run-id]")).toHaveCount(0)
       await panel.locator('[data-subagent-session-id="ses_independent_agent"]').click()
-      await expect(panel.locator(".web-subagent-detail")).toContainText("Actual saved result from ses_independent_agent")
+      await expect(panel.locator(".web-subagent-detail")).toContainText(
+        "Actual saved result from ses_independent_agent",
+      )
       await page.keyboard.press("Escape")
       await expect(panel.locator('[data-subagent-session-id="ses_independent_agent"]')).toBeFocused()
     }
@@ -1104,16 +1120,19 @@ test("unified subagents use the real workbench tabs and retain their hierarchy a
   await expect.poll(async () => (await workbench.boundingBox())!.width).toBeCloseTo(width, 0)
   await header.getByRole("button", { name: "Collapse workbench" }).click()
   await expect(workbench).toBeHidden()
-  await page.getByRole("button", { name: "Session details", exact: true }).click()
+  const details = page.getByRole("button", { name: "Session details", exact: true })
+  if ((await details.getAttribute("aria-expanded")) !== "true") await details.click()
   await page.locator('[data-action="workflows-toggle"]').click()
+  if ((await details.getAttribute("aria-expanded")) === "true") await details.click()
   await expect(header.getByRole("tab", { name: "Workflow", exact: true })).toBeVisible()
   await header.getByRole("button", { name: "Enter full screen" }).click()
   await expect(page.locator(".web-navigation")).toBeHidden()
   await header.getByRole("button", { name: "Collapse workbench" }).click()
   await expect(page.locator(".web-navigation")).toBeVisible()
   await expect(page.locator('[data-component="session-conversation"]')).toBeVisible()
-  await page.getByRole("button", { name: "Session details", exact: true }).click()
+  if ((await details.getAttribute("aria-expanded")) !== "true") await details.click()
   await page.locator('[data-action="workflows-toggle"]').click()
+  if ((await details.getAttribute("aria-expanded")) === "true") await details.click()
   await page.screenshot({ path: ".tmp/subagents-workbench-tabs.png" })
   await expect(page).toHaveURL(href)
 })

@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { createEffect, For, Show, onCleanup, onMount } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useDialogContext } from "@kobalte/core/dialog"
@@ -125,7 +126,9 @@ export function DialogWebStatus(props: {
             <section>
               <h3 class="font-medium mb-2">{section.title}</h3>
               <Show when={section.loading}>
-                <p role="status">{t("common.loading")}</p>
+                <p>
+                  <WebLoading fill />
+                </p>
               </Show>
               <Show when={section.error}>
                 <p role="alert">{section.error}</p>

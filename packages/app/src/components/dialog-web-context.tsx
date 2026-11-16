@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { For, Show, onCleanup, onMount } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Dialog } from "@stodex-ai/ui/dialog"
@@ -55,7 +56,9 @@ export function DialogWebContext(props: {
     <Dialog title="Context Usage" size="large">
       <div data-component="web-context-report">
         <Show when={state.loading}>
-          <p role="status">{language.t("common.loading")}</p>
+          <p>
+            <WebLoading fill />
+          </p>
         </Show>
         <Show when={state.error}>
           <p role="alert">{state.error}</p>
@@ -97,9 +100,11 @@ export function DialogWebContext(props: {
                     <p class="text-text-weak break-all">{data().modelID}</p>
                   </Show>
                   <p>
-                    {data().rawMaxTokens > 0 ? `${!data().apiUsage || data().previousUsageModel ? "~" : ""}${formatContextTokens(data().totalTokens)}/${formatContextTokens(data().rawMaxTokens)} tokens (${data().percentage}%)` : "Context window: unknown"}
+                    {data().rawMaxTokens > 0
+                      ? `${!data().apiUsage || data().previousUsageModel ? "~" : ""}${formatContextTokens(data().totalTokens)}/${formatContextTokens(data().rawMaxTokens)} tokens (${data().percentage}%)`
+                      : "Context window: unknown"}
                   </p>
-                  <Show when={data().previousUsageModel}>{model => <p>Last input measured on {model()}</p>}</Show>
+                  <Show when={data().previousUsageModel}>{(model) => <p>Last input measured on {model()}</p>}</Show>
                   <Show when={data().cacheHitRate !== undefined}>
                     <p>
                       Cache hit rate: {data().cacheHitRate?.toFixed(0)}%
@@ -108,18 +113,33 @@ export function DialogWebContext(props: {
                         : ""}
                     </p>
                   </Show>
-                  <Show when={data().autoCompactThreshold}>{threshold => (
-                    <p>Auto-compact threshold: {threshold().toLocaleString()} tokens</p>
-                  )}</Show>
-                  <Show when={data().lastCompaction} keyed>{decision => (
-                    <div class="text-text-weak">
-                      <p>Last auto-compact: {decision.trigger === "overflow" ? "provider reported context overflow" : "input crossed the threshold"}</p>
-                      <p>Next input {decision.source === "provider-count" ? "provider count" : "estimate"}: {decision.projectedInput.toLocaleString()} · threshold {decision.threshold.toLocaleString()}</p>
-                      {decision.previousInput === undefined ? null :
-                        <p>Previous input: {decision.previousInput.toLocaleString()} · change {(decision.projectedInput - decision.previousInput).toLocaleString(undefined, { signDisplay: "always" })}</p>
-                      }
-                    </div>
-                  )}</Show>
+                  <Show when={data().autoCompactThreshold}>
+                    {(threshold) => <p>Auto-compact threshold: {threshold().toLocaleString()} tokens</p>}
+                  </Show>
+                  <Show when={data().lastCompaction} keyed>
+                    {(decision) => (
+                      <div class="text-text-weak">
+                        <p>
+                          Last auto-compact:{" "}
+                          {decision.trigger === "overflow"
+                            ? "provider reported context overflow"
+                            : "input crossed the threshold"}
+                        </p>
+                        <p>
+                          Next input {decision.source === "provider-count" ? "provider count" : "estimate"}:{" "}
+                          {decision.projectedInput.toLocaleString()} · threshold {decision.threshold.toLocaleString()}
+                        </p>
+                        {decision.previousInput === undefined ? null : (
+                          <p>
+                            Previous input: {decision.previousInput.toLocaleString()} · change{" "}
+                            {(decision.projectedInput - decision.previousInput).toLocaleString(undefined, {
+                              signDisplay: "always",
+                            })}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </Show>
                   <p class="text-text-weak italic">Estimated usage by category</p>
                   <For each={data().categories.filter((category) => category.tokens > 0 && !category.isDeferred)}>
                     {(category) => (

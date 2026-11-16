@@ -5,7 +5,7 @@ import type { webTaskNotification } from "./web-task-notification"
 export function webActivityKind(tool: string) {
   const name = tool.toLowerCase().replaceAll(/[_-]/g, "")
   if (["edit", "write", "applypatch"].includes(name)) return "edit" as const
-  if (["bash", "shell"].includes(name)) return "terminal" as const
+  if (["bash", "shell", "taskoutput"].includes(name)) return "terminal" as const
   if (["webfetch", "websearch"].includes(name) || /browser|playwright/.test(name)) return "preview" as const
   if (["read", "glob", "grep", "list"].includes(name)) return "read" as const
   return "activity" as const
@@ -24,6 +24,7 @@ export function webAgentActivity(part: Part) {
   if (!name) return
   return {
     id: data.taskID,
+    childID: typeof data.agentId === "string" ? data.agentId : typeof data.sessionId === "string" ? data.sessionId : undefined,
     name,
     status: data.status === "async_launched" ? ("started" as const) : ("completed" as const),
   }
@@ -31,6 +32,7 @@ export function webAgentActivity(part: Part) {
 
 export function webAgentNotice(notice: ReturnType<typeof webTaskNotification>) {
   if (!notice) return
+  if (notice.agentMessage) return notice.agentMessage
   const name = /^(?:Agent|Teammate) ["“]([^"”]+)["”]/.exec(notice.summary)?.[1]
   const id = extractTag(notice.text, "task-id")
   if (!id || !name || extractTag(notice.text, "task-type") === "local_workflow") return

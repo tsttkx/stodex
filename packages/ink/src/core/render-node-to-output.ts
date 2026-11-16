@@ -146,7 +146,7 @@ export function consumeFollowScroll(): FollowScroll[] | null {
 // ── Native terminal drain (iTerm2/Ghostty/etc. — proportional events) ──
 // Minimum rows applied per frame. Above this, drain is proportional (~3/4
 // of remaining) so big bursts catch up in log₄ frames while the tail
-// decelerates smoothly. Hard cap is innerHeight-1 so DECSTBM hint fires.
+// decelerates smoothly. Each paint leaves overlapping lines on screen.
 const SCROLL_MIN_PER_FRAME = 4
 
 // ── xterm.js (VS Code) smooth drain ──
@@ -183,9 +183,8 @@ function drainAdaptive(
         : SCROLL_STEP_HIGH
   applied += sign * step
   const rem = abs - step
-  // Cap total at innerHeight-1 so DECSTBM blit+shift fast path fires
-  // (matches drainProportional). Excess stays in pendingScrollDelta.
-  const cap = Math.max(1, innerHeight - 1)
+  // Leave overlapping lines visible between paints, including after a large input batch.
+  const cap = Math.max(1, Math.floor(innerHeight / 3))
   const totalAbs = Math.abs(applied)
   if (totalAbs > cap) {
     const excess = totalAbs - cap
@@ -197,14 +196,14 @@ function drainAdaptive(
 }
 
 // Native proportional drain. step = max(MIN, floor(abs*3/4)), capped at
-// innerHeight-1 so DECSTBM + blit+shift fast path fire.
+// one third of the viewport so consecutive frames retain visible context.
 function drainProportional(
   node: DOMElement,
   pending: number,
   innerHeight: number,
 ): number {
   const abs = Math.abs(pending)
-  const cap = Math.max(1, innerHeight - 1)
+  const cap = Math.max(1, Math.floor(innerHeight / 3))
   const step = Math.min(cap, Math.max(SCROLL_MIN_PER_FRAME, (abs * 3) >> 2))
   if (abs <= step) {
     node.pendingScrollDelta = undefined
@@ -808,7 +807,7 @@ function renderNodeToOutput(
               ? Math.min(node.scrollAnchor.offset, Math.max(0, anchor.getComputedHeight() - 1))
               : node.scrollAnchor.offset
             node.scrollTop = anchor.getComputedTop() + offset
-            node.pendingScrollDelta = undefined
+            if (!preservePosition) node.pendingScrollDelta = undefined
           }
           node.scrollAnchor = undefined
         }
@@ -904,6 +903,11 @@ function renderNodeToOutput(
           ? Math.max(cMin, Math.min(scrollTop, cMax))
           : scrollTop
         node.scrollTop = scrollTop
+        // A wheel burst can reach the end between input events. Resume following
+        // only after the real bottom has been painted, never at a virtual spacer.
+        if (pending !== undefined && pending > 0 && scrollTop === maxScroll &&
+            clamped === maxScroll && (!haveClamp || cMax === Infinity))
+          node.stickyScroll = true
         // Clamp hitting top/bottom consumes any remainder. Set drainPending
         // only after clamp so a wasted no-op frame isn't scheduled.
         if (scrollTop !== cur) node.pendingScrollDelta = undefined

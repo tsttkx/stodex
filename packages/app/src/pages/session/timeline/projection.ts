@@ -16,6 +16,7 @@ export function createTimelineProjection(input: {
   parts: (messageID: string) => Part[]
   status: Accessor<SessionStatus>
   showReasoningSummaries: Accessor<boolean>
+  savedRecap?: (messageID: string) => string | undefined
   groupProcess?: Accessor<boolean>
   compacting?: Accessor<boolean>
 }) {
@@ -85,6 +86,12 @@ export function createTimelineProjection(input: {
           const footer = rows.findIndex(row => row._tag === "DiffSummary" || row._tag === "Error" || row._tag === "Footer")
           rows.splice(footer < 0 ? rows.length : footer, 0, new TimelineRow.Thinking({ userMessageID: userMessage.id }))
         }
+        if (input.savedRecap) {
+          for (const message of [userMessage, ...replies()]) {
+            const text = input.savedRecap(message.id)
+            if (text) rows.push(new TimelineRow.Recap({ userMessageID: userMessage.id, messageID: message.id, text }))
+          }
+        }
         return reuseTimelineRows(previous, rows)
       })
     }),
@@ -96,9 +103,11 @@ export function createTimelineProjection(input: {
           ? input
               .userMessages()
               .slice(0, -1)
-              .filter((_, index) => {
+              .filter((current, index) => {
                 const next = input.userMessages()[index + 1]
-                return webAgentNotification(next.id, webTaskNotification(next, input.parts(next.id)))
+                const notice = webTaskNotification(next, input.parts(next.id))
+                return notice && (webAgentNotification(next.id, notice) ||
+                  assistantMessagesByParent().get(current.id)?.at(-1)?.finish === "tool-calls")
               })
               .map((message) => message.id)
           : [],

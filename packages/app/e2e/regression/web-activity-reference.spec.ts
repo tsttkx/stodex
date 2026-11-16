@@ -54,8 +54,12 @@ for (const width of [1440, 390])
         memorySavedPaths: ["C:/Users/PC/.config/stodex/projects/demo/memory/preferences.md"],
       },
     }
+    const members = ["Chat style reference", "Chat css redesign", "Chat workspace shell"].map((name, i) => ({
+      name, childID: `ses_${i}`, taskID: i === 1 ? "task_resumed" : `task_${i}`, parentID: sessionID,
+      description: name, agent: "general", state: "settled", timeCreated: 1, timeUpdated: 2,
+    }))
     await mockStodexServer(page.context(), {
-      sessions: [session()],
+      sessions: [session(), ...members.map(item => session({ id: item.childID, parentID: sessionID, title: item.name }))],
       directory: session().directory,
       project: fixture.project,
       provider: fixture.provider,
@@ -121,7 +125,9 @@ for (const width of [1440, 390])
         ],
       }),
     })
-    await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`)
+    await page.route(url => url.pathname === `/api/session/${sessionID}/agent-tasks`, route => route.fulfill({ json: { data: members } }))
+    const href = `/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`
+    await page.goto(href)
     const timeline = page.locator('[data-component="session-timeline"]')
     const updated = timeline.locator('[data-component="web-memory-notice"]')
     await expect(updated).toHaveCount(1)
@@ -142,13 +148,38 @@ for (const width of [1440, 390])
     await expect(updated).not.toHaveAttribute("open", "")
     const agent = timeline.locator('[data-component="web-task-notification"][data-agent="true"]')
     await expect(agent).toContainText("Chat css redesign 已完成")
-    await agent.locator('[data-action="notification-toggle"]').click()
-    await expect(agent.locator('[data-slot="notification-detail"]')).toContainText("Checked icon alignment")
-    await agent.locator('[data-action="notification-toggle"]').click()
-    const launch = timeline.locator(".assistant-process-header").filter({ hasText: "开始工作" })
+    const launch = timeline.locator(".web-agent-activity-line").filter({ hasText: "开始工作" })
+    const spacing = async (row: typeof launch) => row.evaluate(el => {
+      const rect = el.getBoundingClientRect()
+      return [rect.height, rect.top - el.closest("[data-timeline-row]")!.getBoundingClientRect().top]
+    })
+    const [height, inset] = await spacing(launch)
+    expect(height).toBeGreaterThanOrEqual(24)
+    expect(inset).toBe(12)
+    expect(await spacing(agent.locator(".web-agent-activity-line"))).toEqual([24, 12])
+    const links = launch.locator('[data-action="open-activity-agent"]')
+    const first = links.first().locator("span").first()
+    const muted = await first.evaluate(el => getComputedStyle(el).color)
+    await first.hover()
+    await expect.poll(() => first.evaluate(el => getComputedStyle(el).color)).not.toBe(muted)
+    await expect(links.nth(1).locator("span").first()).toHaveCSS("color", muted)
+    for (const [link, child] of [
+      [agent.locator('[data-action="open-activity-agent"]'), members[1]!],
+      [links.first(), members[0]!], [links.nth(2), members[2]!],
+    ] as const) {
+      const glyph = await link.locator("xpath=ancestor::div[contains(@class, 'web-agent-activity-line')]")
+        .getByRole("button", { name: child.name, exact: true }).first().locator("svg").getAttribute("data-glyph")
+      await link.click()
+      const heading = page.locator(`[data-component="web-subagent-detail"][data-subagent-session-id="${child.childID}"] .web-subagent-heading`)
+      await expect(heading).toContainText(child.name)
+      await expect(heading.locator(".web-subagents-avatar")).toHaveAttribute("data-glyph", glyph!)
+      await expect(page).toHaveURL(href)
+      await expect(timeline.locator('[data-slot="notification-detail"]')).toHaveCount(0)
+      await page.locator('[data-action="subagents-close"]:visible').first().click()
+    }
     await expect(launch.locator(".web-subagents-avatar")).toHaveCount(3)
     const started = await launch.locator(".web-subagents-avatar").nth(1).getAttribute("data-glyph")
-    expect(started).toMatch(/^[0-3]$/)
+    expect(started).toMatch(/^(?:[0-9]|1[0-5])$/)
     expect(await agent.locator(".web-subagents-avatar").getAttribute("data-glyph")).toBe(started)
     const mixed = timeline.locator(".assistant-process-header").filter({ hasText: "已使用浏览器" })
     await expect(mixed.locator('[data-activity-icon="activity"]')).toHaveCount(1)
@@ -197,6 +228,17 @@ for (const width of [1440, 390])
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
     await answer.scrollIntoViewIfNeeded()
     await page.screenshot({ path: info.outputPath(`reference-${width}.png`), fullPage: true })
+    for (const size of width >= 1024 ? [24, 12] : []) {
+      await page.locator(".web-rail button").last().click()
+      await page.locator('[data-action="settings-message-font-size"]').click()
+      await page.getByRole("option", { name: `${size} px`, exact: true }).click()
+      await page.getByRole("dialog").getByRole("button", { name: "关闭", exact: true }).click()
+      for (const label of [
+        first, links.last().locator("span").last(), agent.locator('[data-action="open-activity-agent"] span').last(),
+        mixed.locator(".assistant-process-title"), command.locator("span").first(), updated.locator("summary"),
+        timeline.locator(".web-compaction-notice").first(),
+      ]) await expect(label).toHaveCSS("font-size", `${size}px`)
+    }
     await page.reload()
     await expect(updated).toHaveCount(1)
     await expect(launch).toBeVisible()
@@ -227,7 +269,7 @@ for (const state of ["completed", "stopped", "running"] as const) {
     await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`)
     const timing = page.locator(".web-turn-timing")
     if (state === "running") {
-      await expect(page.getByRole("button", { name: "正在运行 Get-Date", exact: true })).toBeVisible()
+      await expect(page.getByRole("button", { name: "inspect the date", exact: true })).toBeVisible()
       await expect(timing).toBeHidden()
       await expect(timing).toHaveAttribute("aria-hidden", "true")
       return

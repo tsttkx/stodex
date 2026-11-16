@@ -293,6 +293,90 @@ function decorate(root: HTMLDivElement, labels: CopyLabels) {
   markCodeLinks(root)
 }
 
+function decorateRankedTableItems(root: HTMLDivElement) {
+  root.querySelectorAll("td").forEach((cell) => {
+    const text = cell.textContent ?? ""
+    const markers = [...text.matchAll(/(?:^|\s)([①-⑳])\s*/gu)]
+    // Only an explicit sequence starting at one is a list. Other circled
+    // characters, including examples in code, keep their original meaning.
+    if (markers.length < 2 || text.slice(0, markers[0].index).trim()) return
+    if (markers.some((marker, index) => marker[1].codePointAt(0)! !== 0x2460 + index)) return
+    const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT)
+    const nodes: { node: Text; start: number; end: number }[] = []
+    while (walker.nextNode()) {
+      const node = walker.currentNode as Text
+      const start = nodes.at(-1)?.end ?? 0
+      nodes.push({ node, start, end: start + node.length })
+    }
+    const position = (offset: number) => nodes.find((item) => offset <= item.end)!
+    if (markers.some((marker) => position(marker.index + marker[0].indexOf(marker[1]) + 1).node.parentElement?.closest("code, pre")))
+      return
+    const list = document.createElement("ol")
+    list.dataset.markdownRankedItems = ""
+    markers.forEach((marker, index) => {
+      const startOffset = marker.index + marker[0].length
+      const endOffset = markers[index + 1]?.index ?? text.length
+      const start = position(startOffset)
+      const end = position(endOffset)
+      const range = document.createRange()
+      range.setStart(start.node, startOffset - start.start)
+      range.setEnd(end.node, endOffset - end.start)
+      const item = document.createElement("li")
+      item.appendChild(range.cloneContents())
+      list.appendChild(item)
+    })
+    cell.replaceChildren(list)
+  })
+}
+
+function decorateStatusSymbols(root: HTMLDivElement) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  const nodes: Text[] = []
+  while (walker.nextNode()) nodes.push(walker.currentNode as Text)
+  for (const node of nodes) {
+    if (node.parentElement?.closest("pre, code, a, button, svg, [data-markdown-resource]")) continue
+    const matches = [...node.data.matchAll(/(^|\n)([ \t]*)(✅|✔|☑|❌|✖|⚠|❗|❕|🛑|⛔|🔴|🟡|🟢|🔵|🟠|🟣)\uFE0F?/gu)]
+    if (!matches.length) continue
+    const fragment = document.createDocumentFragment()
+    let offset = 0
+    for (const match of matches) {
+      const start = match.index + match[1].length + match[2].length
+      fragment.append(node.data.slice(offset, start))
+      const symbol = node.data.slice(start, match.index + match[0].length)
+      const marker = document.createElement("span")
+      marker.dataset.webStatusSymbol = symbol
+      marker.setAttribute("role", "img")
+      marker.setAttribute("aria-label", symbol)
+      const source = document.createElement("span")
+      source.hidden = true
+      source.textContent = symbol
+      marker.appendChild(source)
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg")
+      svg.setAttribute("viewBox", "0 0 16 16")
+      svg.setAttribute("fill", "none")
+      svg.setAttribute("stroke", "currentColor")
+      svg.setAttribute("stroke-width", "1.1")
+      svg.setAttribute("stroke-linecap", "round")
+      svg.setAttribute("stroke-linejoin", "round")
+      svg.setAttribute("aria-hidden", "true")
+      const path = document.createElementNS(svg.namespaceURI, "path")
+      path.setAttribute("d",
+        /[✅✔☑]/u.test(symbol) ? "m3 8 3.5 3.5L13 5" :
+        /[❌✖]/u.test(symbol) ? "M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2m-2.2 3.8 4.4 4.4m0-4.4-4.4 4.4" :
+        /[🛑⛔]/u.test(symbol) ? "M3.5 2h9l1.5 1.5v9L12.5 14h-9L2 12.5v-9Zm2 6h5" :
+        /[🔴🟡🟢🔵🟠🟣]/u.test(symbol) ? "M8 3a5 5 0 1 0 0 10A5 5 0 0 0 8 3" :
+        "M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2m0 2.5v4m0 2.5h.01",
+      )
+      svg.appendChild(path)
+      marker.appendChild(svg)
+      fragment.appendChild(marker)
+      offset = match.index + match[0].length
+    }
+    fragment.append(node.data.slice(offset))
+    node.replaceWith(fragment)
+  }
+}
+
 function setupCodeCopy(root: HTMLDivElement, getLabels: () => CopyLabels) {
   const timeouts = new Map<HTMLElement, ReturnType<typeof setTimeout>>()
 
@@ -563,7 +647,12 @@ export function Markdown(
         root.querySelectorAll<HTMLAnchorElement>("a[href], a[data-file-href]").forEach((link) => {
           if (link.closest("[data-markdown-resource]") || link.querySelector("img")) return
           const href = link.getAttribute("data-file-href") ?? link.getAttribute("href") ?? ""
-          if (!fileLink.matches(href)) return
+          if (!fileLink.matches(href)) {
+            // Sanitized local targets without a supported action are text, not dead links.
+            if (link.hasAttribute("data-file-href") || (!/^[a-z][a-z\d+.-]*:/i.test(href) && !href.startsWith("#")))
+              link.replaceWith(...link.childNodes)
+            return
+          }
           const title = link.textContent ?? ""
           const code = !!link.querySelector("code")
           // Full cards belong to standalone links. Keep prose, list descriptions and table cells inline.
@@ -577,6 +666,7 @@ export function Markdown(
           const host = document.createElement("span")
           host.dataset.markdownResource = ""
           if (!inline) host.dataset.markdownFileCard = ""
+          if (inline && !/^https?:\/\//i.test(href)) host.dataset.markdownFileLink = ""
           link.replaceWith(host)
           fileCards.set(
             host,
@@ -595,15 +685,21 @@ export function Markdown(
         // An unordered list made only of file cards is an attachment group. Keep
         // ordinary lists, descriptions, nested content and numbered steps intact.
         root.querySelectorAll("ul").forEach((list) => {
-          list.toggleAttribute(
-            "data-markdown-file-list",
-            list.children.length > 0 &&
-              Array.from(list.children).every((item) =>
-                item.matches(
-                  "li:has(> [data-markdown-file-card]:only-child), li:has(> p:only-child > [data-markdown-file-card]:only-child)",
-                ),
-              ),
-          )
+          const items = Array.from(list.children)
+          const standalone = items.every(item => item.matches(
+            "li:has(> [data-markdown-file-card]:only-child), li:has(> p:only-child > [data-markdown-file-card]:only-child)",
+          ))
+          list.toggleAttribute("data-markdown-file-list", items.length > 0 && standalone)
+          // A delivery list can also contain sibling file links separated by punctuation.
+          // Drop only its markers; retain inline link controls and the mixed list's spacing.
+          list.toggleAttribute("data-markdown-mixed-file-list", !standalone && !!list.querySelector("[data-markdown-file-card]") &&
+            items.every(item => {
+              const row = item.querySelector(":scope > p:only-child") ?? item
+              return !!row.querySelector(":scope > [data-markdown-file-card], :scope > [data-markdown-file-link]") &&
+                Array.from(row.childNodes).every(node => node instanceof Element
+                  ? node.matches("[data-markdown-file-card], [data-markdown-file-link]")
+                  : node.nodeType === Node.TEXT_NODE && /^[\s·•、,，;；|｜/／]*$/.test(node.textContent ?? ""))
+            }))
         })
       }
     }
@@ -697,6 +793,15 @@ function updateBlock(container: HTMLDivElement, index: number, block: RenderedBl
   next.style.display = "contents"
   next.innerHTML = block.html
   decorate(next, labels)
+  // Web status marks use the same neutral line icons as activity rows. The
+  // original Markdown remains the source for copying, storage and the CLI.
+  if (container.closest('[data-component="web-layout"]')) {
+    // Skip per-node walks for ordinary prose and tables as they enter the viewport.
+    // Check decoded text so HTML entities receive the same decorations.
+    const text = next.textContent ?? ""
+    if (/[✅✔☑❌✖⚠❗❕🛑⛔🔴🟡🟢🔵🟠🟣]/u.test(text)) decorateStatusSymbols(next)
+    if (text.includes("①")) decorateRankedTableItems(next)
+  }
 
   if (!(current instanceof HTMLDivElement)) {
     container.appendChild(next)

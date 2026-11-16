@@ -64,9 +64,10 @@ async function setup(page: Page, options?: { approval?: boolean; failure?: boole
       return route.fulfill({ json: true })
     },
   )
-  await page.addInitScript(() =>
-    localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } })),
-  )
+  await page.addInitScript((server) => {
+    localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [server] }))
+    localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } }))
+  }, fixture.serverKey)
   await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${fixture.sessions[0]!.id}`)
   const editor = page.locator('[data-component="prompt-input"]')
   await expect(editor).toBeVisible()
@@ -77,6 +78,40 @@ async function setup(page: Page, options?: { approval?: boolean; failure?: boole
     await expect(page.locator('[data-component="web-mcp-command"]')).toBeVisible()
   }
   return { writes, approvals, prompts, statuses, editor, command }
+}
+
+for (const failure of [false, true]) {
+  test(`MCP initial loading does not claim an empty configuration, failed=${failure}`, async ({ page }) => {
+    const data = await setup(page)
+    const gate = Promise.withResolvers<void>()
+    await page.route(
+      (url) => url.pathname === "/mcp",
+      async (route) => {
+        await gate.promise
+        return route.fulfill(
+          failure ? { status: 503, json: { message: "MCP catalog unavailable" } } : { json: data.statuses },
+        )
+      },
+    )
+    try {
+      await data.command("/mcp")
+      const dialog = page.getByRole("dialog")
+      await expect(dialog.locator('[data-component="web-loading"] .web-loading-ring')).toBeVisible()
+      await expect(dialog.getByText("Loading", { exact: true })).toHaveCount(0)
+      await expect(dialog).not.toContainText("No MCPs configured")
+      await expect(dialog).not.toContainText("0 of 0")
+      gate.resolve()
+      if (failure) {
+        await expect(dialog.getByRole("alert")).toBeVisible()
+        await expect(dialog).not.toContainText("No MCPs configured")
+      }
+      if (!failure) await expect(dialog.getByRole("switch", { name: "beta", exact: true })).toBeChecked()
+      expect(data.writes).toEqual([])
+      expect(data.prompts).toEqual([])
+    } finally {
+      gate.resolve()
+    }
+  })
 }
 
 for (const action of ["Send", "Enter"] as const) {
@@ -98,6 +133,34 @@ for (const action of ["Send", "Enter"] as const) {
     await expect(data.editor).toHaveText("")
   })
 }
+
+test("a switch named all remains single-server for mouse and keyboard, while the slash command changes all", async ({ page }) => {
+  const data = await setup(page)
+  data.statuses.all = { status: "connected" }
+  await data.command("/mcp")
+  const toggle = page.getByRole("dialog").getByRole("switch", { name: "all", exact: true })
+  await expect(toggle).toBeChecked()
+  await toggle.locator("..").locator('[data-slot="switch-control"]').click()
+  await expect(toggle).not.toBeChecked()
+  expect(data.writes).toEqual([{ name: "all", enabled: false, directory: fixture.directory }])
+  await toggle.focus()
+  await toggle.press("Space")
+  await expect(toggle).toBeChecked()
+  expect(data.writes).toEqual([
+    { name: "all", enabled: false, directory: fixture.directory },
+    { name: "all", enabled: true, directory: fixture.directory },
+  ])
+  await page.keyboard.press("Escape")
+  await data.command("/mcp")
+  await expect(page.getByRole("dialog").getByRole("switch", { name: "all", exact: true })).toBeChecked()
+  expect(data.writes).toHaveLength(2)
+  await page.keyboard.press("Escape")
+  await data.command("/mcp disable all")
+  await expect(page.getByRole("dialog")).toContainText("Disabled 2 MCP server(s)")
+  expect(data.writes.slice(2).map((write) => write.name).sort()).toEqual(["all", "beta"])
+  expect(data.statuses.ide?.status).toBe("connected")
+  expect(data.prompts).toEqual([])
+})
 
 test("MCP unknown names and backend errors stay local and visible", async ({ page }) => {
   const data = await setup(page, { failure: true })

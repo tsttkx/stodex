@@ -33,6 +33,7 @@ import { ProjectTable } from "./project/sql"
 import path from "path"
 import { fromRow, updateMetadata } from "./session/info"
 import { WebSessionHost } from "./session/web-host"
+import type { WebHostPlacementError } from "./session/web-host-placement"
 import { SessionFork } from "./session/fork"
 import { SessionRunner } from "./session/runner/index"
 import { SessionStore } from "./session/store"
@@ -196,6 +197,7 @@ export interface Interface {
     maxOutputTokens?: number
   }) => Effect.Effect<string | null, NotFoundError | SessionRunner.RunError>
   readonly get: (sessionID: SessionSchema.ID) => Effect.Effect<SessionSchema.Info, NotFoundError>
+  readonly webHostPlacement: (sessionID: SessionSchema.ID) => Effect.Effect<SessionSchema.Info, NotFoundError | WebHostPlacementError>
   readonly messages: (input: {
     sessionID: SessionSchema.ID
     limit?: number
@@ -539,6 +541,12 @@ ${input.question}`,
         const session = yield* store.get(sessionID)
         if (!session) return yield* new NotFoundError({ sessionID })
         return session
+      }),
+      webHostPlacement: Effect.fn("V2Session.webHostPlacement")(function* (sessionID) {
+        const session = yield* result.get(sessionID)
+        if (WebSessionHost.owner(session) === session.id) return session
+        const { webSessionPlacement } = yield* Effect.promise(() => import("./session/web-host-placement"))
+        return yield* webSessionPlacement(session, { store, database, events })
       }),
       list: Effect.fn("V2Session.list")(function* (input = {}) {
         const direction = input.anchor?.direction ?? "next"

@@ -34,7 +34,7 @@ type Props = {
   isTranscriptMode?: boolean;
 };
 export function AssistantToolUseMessage(t0: Props): React.ReactNode {
-  const $ = c(81) as unknown[] & {
+  const $ = c(84) as unknown[] & {
   6: (boolean);
   10: (boolean);
   20: (React.ReactNode);
@@ -231,13 +231,20 @@ export function AssistantToolUseMessage(t0: Props): React.ReactNode {
   } else {
     t10 = $[43];
   }
+  const resultMessage = tool_0.renderToolUseTag ? lookups.toolResultByToolUseID.get(param.id) : undefined;
+  const result = resultMessage?.type === "user" ? resultMessage.toolUseResult : undefined;
+  const detailed = !!isTranscriptMode || verbose;
   let t11;
-  if ($[44] !== input_0.data || $[45] !== input_0.success || $[46] !== tool_0) {
-    t11 = input_0.success && tool_0.renderToolUseTag && tool_0.renderToolUseTag(input_0.data);
+  if ($[44] !== input_0.data || $[45] !== input_0.success || $[46] !== tool_0 ||
+      $[81] !== result || $[82] !== detailed || $[83] !== terminalSize.columns) {
+    t11 = input_0.success && tool_0.renderToolUseTag?.(input_0.data, { result, detailed, columns: terminalSize.columns });
     $[44] = input_0.data;
     $[45] = input_0.success;
     $[46] = tool_0;
     $[47] = t11;
+    $[81] = result;
+    $[82] = detailed;
+    $[83] = terminalSize.columns;
   } else {
     t11 = $[47];
   }

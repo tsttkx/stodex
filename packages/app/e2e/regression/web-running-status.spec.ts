@@ -6,6 +6,7 @@ import { installSseTransport } from "../utils/sse-transport"
 import {
   assistantMessage,
   event,
+  partUpdated,
   session,
   sessionID,
   textPart,
@@ -33,7 +34,7 @@ for (const scenario of ["tool", "waiting", "narration", "initial", "reasoning", 
           : [
               textPart("prt_note", "继续查找公开资料。"),
               scenario === "tool"
-                ? toolPart("prt_running", "bash", "running", { command })
+                ? toolPart("prt_running", "bash", "running", { command, description: "Checking headless Edge setup" })
                 : toolPart("prt_running", "bash", "completed", { command: "bun run build" }, { output: "Done" }),
               ...(scenario === "narration" ? [textPart("prt_narration", "构建完成，正在核对结果。")] : []),
             ]
@@ -61,13 +62,28 @@ for (const scenario of ["tool", "waiting", "narration", "initial", "reasoning", 
     if (scenario !== "initial" && scenario !== "reasoning-hidden") await expect(header).toBeVisible()
     else await expect(activity).toBeVisible()
     if (scenario === "tool") {
-      await expect(header).toContainText("正在运行 bun run build")
+      await expect(header).toContainText("Checking headless Edge setup")
       await expect(activity).toHaveCount(1)
       await expect(page.locator('[data-slot="session-turn-thinking"]')).toHaveCount(0)
       await expect(header.locator(":scope > span").first()).toHaveCSS("overflow", "hidden")
+      await expect(header.locator(".web-disclosure-chevron")).toHaveCSS("opacity", "1")
+      const sweep = header.locator('[data-slot="text-shimmer-char-shimmer"]')
+      await expect(sweep).toHaveCSS("animation-duration", "0.85s")
+      const positions = await sweep.evaluate(async el => {
+        const first = getComputedStyle(el).backgroundPosition
+        await new Promise(done => setTimeout(done, 100))
+        return [first, getComputedStyle(el).backgroundPosition]
+      })
+      expect(positions[0]).not.toBe(positions[1])
+      await page.emulateMedia({ reducedMotion: "reduce" })
+      await expect(sweep).toHaveCSS("animation-name", "none")
+      await page.emulateMedia({ reducedMotion: "no-preference" })
     } else if (scenario === "settled") {
       await expect(header).toContainText("运行了命令")
       await expect(activity).toHaveCount(0)
+    } else if (scenario.startsWith("reasoning")) {
+      await expect(activity).toHaveCount(1)
+      await expect(activity).toContainText("Reviewing the available sources")
     } else {
       await expect(activity).toHaveCount(1)
       await expect(activity).toContainText("思考中")
@@ -79,6 +95,13 @@ for (const scenario of ["tool", "waiting", "narration", "initial", "reasoning", 
       await header.click()
       await expect(header).toHaveAttribute("aria-expanded", "true")
       await transport.waitForConnection()
+      await transport.send(partUpdated(toolPart("prt_running", "bash", "running", {
+        command, description: "Creating temporary verification script",
+      })))
+      await expect(header).toContainText("Creating temporary verification script")
+      await expect(header).toHaveAttribute("aria-expanded", "true")
+      const step = page.locator('[data-tool-part-id="prt_running"] .web-tool-row')
+      await step.click()
       history.message = assistantMessage([
         textPart("prt_note", "继续查找公开资料。"),
         toolPart("prt_running", "bash", "completed", { command }, { output: "Done" }),
@@ -99,7 +122,9 @@ for (const scenario of ["tool", "waiting", "narration", "initial", "reasoning", 
       await expect(activity).toHaveCount(0)
       await expect(header).toContainText("运行了命令")
       await header.click()
-      await expect(page.locator('.web-tool-row[aria-expanded="true"]')).toContainText("bun run build")
+      await expect(step).toHaveAttribute("aria-expanded", "true")
+      await header.click()
+      await expect(step).toContainText("bun run build")
       await expect(page.locator('[data-slot="bash-pre"]')).toContainText("Done")
     }
   })

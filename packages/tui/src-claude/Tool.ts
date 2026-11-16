@@ -620,7 +620,7 @@ export type Tool<
    * Used for additional metadata like timeout, model, resume ID, etc.
    * Returns null to not display anything.
    */
-  renderToolUseTag?(input: Partial<z.infer<Input>>): React.ReactNode
+  renderToolUseTag?(input: Partial<z.infer<Input>>, context?: { result?: unknown; detailed: boolean; columns?: number }): React.ReactNode
   /**
    * Optional. When omitted, no progress UI is shown while the tool runs.
    */

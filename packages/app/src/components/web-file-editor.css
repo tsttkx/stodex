@@ -1,9 +1,16 @@
 [data-component="web-file-editor"] {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
   min-height: 0;
   overflow: hidden;
+  > .web-loading {
+    position: absolute;
+    inset: 36px 0 24px;
+    height: auto;
+    pointer-events: none;
+  }
 
   [data-slot="editor-toolbar"] {
     display: flex;

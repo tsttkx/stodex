@@ -176,6 +176,14 @@ async function setup(page: Page, draft = false, delayed = false) {
   return { writes, configs, sessions, statuses, gate, failures }
 }
 
+// Exercise a same-document route change while pending requests retain their original owner.
+async function visitRoute(page: Page, path: string) {
+  await page.evaluate((path) => {
+    history.pushState(null, "", path)
+    window.dispatchEvent(new PopStateEvent("popstate"))
+  }, path)
+}
+
 async function open(page: Page, entry: "rail" | "keyboard" | "config" | "settings" | "palette") {
   if (entry === "rail") await page.locator(".web-rail").getByRole("button", { name: "Settings", exact: true }).click()
   if (entry === "keyboard") await page.keyboard.press("Control+,")
@@ -246,8 +254,8 @@ test("Draft Settings uses its selected server and directory before creating a se
 
 test("Leaving the target restores the home Settings fallback", async ({ page }) => {
   await setup(page)
-  await page.locator('.web-rail button.web-brand[aria-label="Home"]').click()
-  await expect(page).toHaveURL(/\/$/)
+  await visitRoute(page, "/")
+  await expect(page).toHaveURL(/\/(?:new-session\?draftId=[^/]+)?$/)
   await page.locator(".web-rail").getByRole("button", { name: "Settings", exact: true }).click()
   await expect(page.locator(".settings-v2-nav-footer")).toContainText("v0.0.0-server-A")
   await page.getByRole("tab", { name: "Models", exact: true }).click()
@@ -284,8 +292,8 @@ test("A late config response stays on its captured server after Settings closes 
     await page.getByRole("switch", { name: "Auto Compact Context", exact: true }).press("Space")
     await expect.poll(() => writes.length).toBe(1)
     await page.keyboard.press("Escape")
-    await page.locator('.web-rail button.web-brand[aria-label="Home"]').click()
-    await expect(page).toHaveURL(/\/$/)
+    await visitRoute(page, "/")
+    await expect(page).toHaveURL(/\/(?:new-session\?draftId=[^/]+)?$/)
     await page.locator(".web-rail").getByRole("button", { name: "Settings", exact: true }).click()
     await expect(page.locator(".settings-v2-nav-footer")).toContainText("v0.0.0-server-A")
     const completed = page.waitForResponse(
@@ -320,8 +328,8 @@ test("A delayed Settings module cannot open for a session that was left during i
     await editor.fill("/settings")
     await editor.press("Enter")
     await expect.poll(() => loading.url).not.toBe("")
-    await page.locator('.web-rail button.web-brand[aria-label="Home"]').click()
-    await expect(page).toHaveURL(/\/$/)
+    await visitRoute(page, "/")
+    await expect(page).toHaveURL(/\/(?:new-session\?draftId=[^/]+)?$/)
     const loaded = page.waitForResponse((response) => response.url() === loading.url)
     gate.resolve()
     await loaded
@@ -350,7 +358,7 @@ test("Pending MCP enable retains its captured server and directory after closing
       .click()
     await expect.poll(() => writes.length).toBe(1)
     await page.keyboard.press("Escape")
-    await page.locator('.web-rail button.web-brand[aria-label="Home"]').click()
+    await visitRoute(page, "/")
     await page.locator(".web-rail").getByRole("button", { name: "Settings", exact: true }).click()
     await page.getByRole("tab", { name: "MCP", exact: true }).click()
     gate.resolve()
@@ -383,7 +391,7 @@ for (const outcome of ["success", "failure"] as const) {
       await page.getByRole("button", { name: "Submit", exact: true }).click()
       await expect.poll(() => writes.length).toBe(1)
       await page.keyboard.press("Escape")
-      await page.locator('.web-rail button.web-brand[aria-label="Home"]').click()
+      await visitRoute(page, "/")
       await page.locator(".web-rail").getByRole("button", { name: "Settings", exact: true }).click()
       await expect(page.locator(".settings-v2-nav-footer")).toContainText("v0.0.0-server-A")
       const completed = page.waitForResponse(
@@ -422,8 +430,8 @@ test("Settings registrations restore and re-register after repeated session unmo
     await page.getByRole("tab", { name: "Models", exact: true }).click()
     await expect(page.getByRole("dialog")).toContainText("Only target B")
     await page.keyboard.press("Escape")
-    await page.locator('.web-rail button.web-brand[aria-label="Home"]').click()
-    await expect(page).toHaveURL(/\/$/)
+    await visitRoute(page, "/")
+    await expect(page).toHaveURL(/\/(?:new-session\?draftId=[^/]+)?$/)
     await page.locator(".web-rail").getByRole("button", { name: "Settings", exact: true }).click()
     await expect(page.locator(".settings-v2-nav-footer")).toContainText("v0.0.0-server-A")
     await page.getByRole("tab", { name: "Models", exact: true }).click()
@@ -431,7 +439,7 @@ test("Settings registrations restore and re-register after repeated session unmo
     await expect(page.getByRole("dialog")).not.toContainText("Only target B")
     await page.keyboard.press("Escape")
     if (cycle === 0) {
-      await page.goBack()
+      await visitRoute(page, `/server/${base64Encode(serverB)}/session/${sessionID}`)
       await expect(page).toHaveURL(new RegExp(`/session/${sessionID}$`))
       await expect(page.locator('[data-component="prompt-input"]')).toBeVisible()
     }

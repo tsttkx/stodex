@@ -34,6 +34,35 @@ test("retained missing projects use the reference gray in the sidebar", async ({
   await expect(toggle).toHaveCSS("color", "rgb(175, 176, 177)")
 })
 
+test("a missing folder is dimmed while its original conversation still submits with the selected model", async ({ page }) => {
+  await setup(page, { storage: "native", status: "missing" })
+  const prompts: { id: string; model: { providerID: string; id: string }; prompt: { text: string } }[] = []
+  await page.route((url) => url.pathname === `/web/session/${saved.id}/submit`, async (route) => {
+    const body = route.request().postDataJSON()
+    prompts.push(body)
+    await route.fulfill({ json: { data: { id: body.id, sessionID: saved.id } } })
+  })
+  await page.goto(href(saved.id))
+  const projects = page.getByRole("button", { name: "Projects", exact: true })
+  if ((await projects.getAttribute("aria-expanded")) !== "true") await projects.click()
+  const folder = page.locator('[data-component="web-history-directory"]').filter({ hasText: "Removed project 历史" })
+  await expect(folder).toHaveAttribute("data-directory-missing", "true")
+  const toggle = folder.locator('[data-action="history-directory-toggle"]')
+  await expect(toggle).toBeEnabled()
+  expect(await toggle.evaluate((element) => getComputedStyle(element).color)).not.toBe("rgb(0, 0, 0)")
+  const editor = page.locator('[data-component="prompt-input"]')
+  await expect(editor).toBeEditable()
+  await editor.fill("Continue this saved conversation without files.")
+  await page.locator('[data-action="prompt-submit"]').click()
+  await expect.poll(() => prompts).toHaveLength(1)
+  expect(prompts[0]).toMatchObject({
+    prompt: { text: "Continue this saved conversation without files." },
+    model: { providerID: "stodex", id: "claude-opus-4-6" },
+  })
+  await expect(page).toHaveURL(href(saved.id))
+  await expect(page.locator('[data-component="session-timeline"]')).toContainText("Native reply preserved.")
+})
+
 for (const input of [
   { storage: "native", status: "missing", reason: "The working directory no longer exists." },
   { storage: "legacy", status: "not-directory", reason: "The working directory path is not a directory." },
@@ -49,24 +78,26 @@ for (const input of [
     const banner = page.locator('[data-component="web-directory-unavailable"]')
     const timeline = page.locator('[data-component="session-timeline"]')
     const inspect = async () => {
-      await expect(banner).toContainText("Working directory unavailable")
-      await expect(banner).toContainText(input.reason)
-      await expect(banner).toContainText(unavailableDirectory)
+      if (input.status === "missing") {
+        await expect(banner).toHaveCount(0)
+        await expect(page.locator('[data-component="prompt-input"]')).toBeEditable()
+        await expect(page.locator('[data-action="prompt-model"]')).toBeEnabled()
+      }
+      if (input.status !== "missing") {
+        await expect(banner).toContainText("Working directory unavailable")
+        await expect(banner).toContainText(input.reason)
+        await expect(banner).toContainText(unavailableDirectory)
+        await expect(page.locator('[data-component="prompt-input"]')).toHaveCount(0)
+        await expect(page.locator('[data-action="prompt-model"]')).toHaveCount(0)
+      }
       await expect(page.locator(".web-conversation-heading small")).toHaveText("Working directory unavailable · Stodex")
       await expect(page.locator(".web-conversation-heading small")).toHaveAttribute("title", unavailableDirectory)
-      await expect(page.getByRole("button", { name: "Toggle review", exact: true })).toBeDisabled()
       await expect(page.getByRole("button", { name: "Status", exact: true })).toHaveCount(0)
       await expect(timeline).toContainText(
         input.storage === "legacy" ? "Legacy reply preserved." : "Native reply preserved.",
       )
       if (input.storage === "mixed") await expect(timeline).toContainText("Legacy request preserved.")
-      await expect(page.locator('[data-component="prompt-input"]')).toHaveCount(0)
-      await expect(page.locator('[data-action="prompt-model"]')).toHaveCount(0)
-      await timeline
-        .locator('[data-component="text-part"]')
-        .filter({ has: page.getByRole("button", { name: "Copy response", exact: true }) })
-        .last()
-        .hover()
+      await timeline.locator(".web-response-footer").last().hover()
       await timeline.getByRole("button", { name: "Copy response", exact: true }).last().click()
       await expect
         .poll(() => page.evaluate(() => navigator.clipboard.readText().then((value) => value.replaceAll("\r\n", "\n"))))
@@ -83,7 +114,6 @@ for (const input of [
     await expect(banner).toHaveCount(0)
     await expect(timeline).toContainText("Available reply preserved.")
     await expect(page.locator(".web-conversation-heading small")).toHaveText("Existing project · Stodex")
-    await expect(page.getByRole("button", { name: "Toggle review", exact: true })).toBeEnabled()
     await expandHistorySession(page.locator(`[data-action="history-session-select"][href="${href(saved.id)}"]`))
     await page.locator(`[data-action="history-session-select"][href="${href(saved.id)}"]`).click()
     await expect(page).toHaveURL(href(saved.id))
@@ -91,7 +121,7 @@ for (const input of [
   })
 }
 
-for (const entry of ["rail", "Home rail", "Home project"] as const) {
+for (const entry of ["rail", "Home rail", "Home sidebar project"] as const) {
   test(`New session from missing-directory ${entry} selects an available folder without relocating saved history`, async ({
     page,
   }) => {
@@ -104,15 +134,17 @@ for (const entry of ["rail", "Home rail", "Home project"] as const) {
         }),
     )
     await page.goto(href(saved.id))
-    await expect(page.locator('[data-component="web-directory-unavailable"]')).toBeVisible()
-    if (entry !== "rail") await page.locator(".web-brand").click()
-    if (entry !== "Home project")
+    await expect(page.locator('[data-component="prompt-input"]')).toBeEditable()
+    if (entry !== "rail") await page.goto("/")
+    if (entry !== "Home sidebar project")
       await page.locator(".web-sidebar-actions").getByRole("button", { name: "New session", exact: true }).click()
-    if (entry === "Home project") {
-      const project = page.locator('[data-component="home-project-row"]').filter({ hasText: "Removed project 历史" })
+    if (entry === "Home sidebar project") {
+      const projects = page.getByRole("button", { name: "Projects", exact: true })
+      if ((await projects.getAttribute("aria-expanded")) !== "true") await projects.click()
+      const project = page.locator('[data-component="web-history-directory"]').filter({ hasText: "Removed project 历史" })
       await expect(project).toHaveCount(1)
       await project.hover()
-      await project.locator("..").locator('[data-action="home-project-new-session"]').click()
+      await project.locator('[data-action="history-directory-new"]').click()
     }
     await expect(page).toHaveURL(/\/new-session\?draftId=/)
     await expect
@@ -128,10 +160,10 @@ for (const entry of ["rail", "Home rail", "Home project"] as const) {
       .toBe(availableDirectory)
     await expect(page.locator('[data-action="prompt-model"]')).toBeEnabled()
     expect(state.unavailableRuntimeRequests).toEqual([])
-    expect(state.writes).toEqual(["POST /native/directory-picker"])
+    expect(state.writes).toEqual(entry === "Home rail" ? [] : ["POST /native/directory-picker"])
     await expandHistorySession(page.locator(`[data-action="history-session-select"][href="${href(saved.id)}"]`))
     await page.locator(`[data-action="history-session-select"][href="${href(saved.id)}"]`).click()
-    await expect(page.locator('[data-component="web-directory-unavailable"]')).toContainText(unavailableDirectory)
+    await expect(page.locator('[data-component="prompt-input"]')).toBeEditable()
     expect(saved.directory).toBe(unavailableDirectory)
   })
 }
@@ -178,13 +210,13 @@ test("an existing running session can still be stopped when its directory is mis
     (route) => route.fulfill({ json: {} }),
   )
   await page.goto(href(saved.id))
-  await expect(page.locator('[data-component="web-directory-unavailable"]')).toBeVisible()
+  await expect(page.locator('[data-component="prompt-input"]')).toBeEditable()
   await transport.waitForConnection()
   await transport.send({
     directory: unavailableDirectory,
     payload: { type: "session.status", properties: { sessionID: saved.id, status: { type: "busy" } } },
   })
-  const stop = page.locator('[data-action="pending-request-stop"]')
+  const stop = page.locator('[data-action="prompt-submit"][aria-label="Stop"]')
   await expect(stop).toBeEnabled()
   await stop.click()
   await expect.poll(() => state.writes).toEqual([`POST /api/session/${saved.id}/interrupt`])
@@ -221,13 +253,12 @@ test("a pending directory response does not temporarily enable workspace executi
     await page.evaluate(
       () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
     )
-    await expect(page.locator('[data-component="prompt-input"]')).toHaveCount(0)
+    await expect(page.locator('[data-component="prompt-input"]')).toHaveAttribute("contenteditable", "false")
     expect(state.unavailableRuntimeRequests).toEqual([])
     expect(state.writes).toEqual([])
     gate.resolve()
-    await expect(page.locator('[data-component="web-directory-unavailable"]')).toContainText(
-      "The working directory no longer exists.",
-    )
+    await expect(page.locator('[data-component="prompt-input"]')).toBeEditable()
+    await expect(page.locator('[data-component="web-directory-unavailable"]')).toHaveCount(0)
     await expect(page.locator('[data-component="session-timeline"]')).toContainText("Native reply preserved.")
     expect(state.unavailableRuntimeRequests).toEqual([])
     expect(state.writes).toEqual([])
@@ -254,11 +285,10 @@ test("cold missing-directory history restores Stop from the real status snapshot
     },
   )
   await page.goto(href(saved.id))
-  await expect(page.locator('[data-component="web-directory-unavailable"]')).toBeVisible()
-  const stop = page.locator('[data-action="pending-request-stop"]')
+  const stop = page.locator('[data-action="prompt-submit"][aria-label="Stop"]')
   await expect(stop).toBeEnabled()
   expect(runtime.reads).toBeGreaterThan(0)
-  await expect(page.locator('[data-component="prompt-input"]')).toHaveCount(0)
+  await expect(page.locator('[data-component="prompt-input"]')).toBeVisible()
   await stop.click()
   await expect.poll(() => state.writes).toEqual([`POST /api/session/${saved.id}/interrupt`])
   await page.reload()
@@ -273,7 +303,6 @@ test("an older server without directoryStatus still permits its existing convers
   await expect(page.locator('[data-component="session-timeline"]')).toContainText("Native reply preserved.")
   await expect(page.locator('[data-component="web-directory-unavailable"]')).toHaveCount(0)
   await expect(page.locator(".web-conversation-heading small")).toHaveText("Removed project 历史 · Stodex")
-  await expect(page.getByRole("button", { name: "Toggle review", exact: true })).toBeEnabled()
   await page.locator('[data-component="prompt-input"]').fill("Compatible existing directory")
   await expect(page.locator('[data-action="prompt-submit"]')).toBeEnabled()
   expect(state.writes.filter((write) => write.endsWith("/prompt"))).toEqual([])
@@ -300,7 +329,7 @@ async function setup(
   }))
   await mockStodexServer(page, {
     directory: availableDirectory,
-    project: { id: "global", worktree: "/", sandboxes: [], time: { created: 1 } },
+    project: { id: "global", worktree: unavailableDirectory, sandboxes: [], time: { created: 1 } },
     provider: fixture.provider,
     sessions: [saved, available],
     sessionStatus: {},
@@ -366,16 +395,13 @@ async function setup(
     const url = new URL(request.url())
     const target =
       url.searchParams.get("directory") ?? decodeURIComponent(request.headers()["x-stodex-directory"] ?? "")
-    const runtime = url.pathname === `/api/session/${saved.id}/runtime/open`
     if (
-      runtime ||
-      (target === unavailableDirectory &&
-        /^\/(provider|agent|mcp|lsp|file|find|pty|command|api\/reference)(\/|$)/.test(url.pathname))
-    )
+      target === unavailableDirectory &&
+        /^\/(mcp|lsp|file|find|pty|command|api\/reference)(\/|$)/.test(url.pathname))
       state.unavailableRuntimeRequests.push(`${request.method()} ${url.pathname}`)
     if (
       ["POST", "PATCH", "PUT", "DELETE"].includes(request.method()) &&
-      url.pathname !== `/api/session/${available.id}/runtime/open`
+      !/^\/api\/session\/[^/]+\/runtime\/open$/.test(url.pathname)
     )
       state.writes.push(`${request.method()} ${url.pathname}`)
   })

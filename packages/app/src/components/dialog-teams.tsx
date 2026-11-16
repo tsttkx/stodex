@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { createEffect, createMemo, For, onCleanup, onMount, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import { useDialogContext } from "@kobalte/core/dialog"
@@ -182,7 +183,9 @@ export function DialogTeams(props: { sdk: DirectorySDK; sync: ServerSync; sessio
           <button onClick={() => void read()}>{language.t("web.settings.retry")}</button>
         </Show>
         <Show when={state.loading}>
-          <p role="status">{language.t("common.loading")}</p>
+          <p>
+            <WebLoading fill />
+          </p>
         </Show>
         <Show
           when={!childID()}
@@ -195,7 +198,9 @@ export function DialogTeams(props: { sdk: DirectorySDK; sync: ServerSync; sessio
                 </button>
               </Show>
               <Show when={state.detailLoading}>
-                <p role="status">{language.t("common.loading")}</p>
+                <p>
+                  <WebLoading fill />
+                </p>
               </Show>
               <DataProvider
                 directory={props.sdk.directory}

@@ -1035,7 +1035,7 @@ test("Team panel opens the real member transcript, messages its Session and inte
     await waitFor(() =>
       requests.some((request) => request.method === "PATCH" && request.url.endsWith(`/session/${child.id}`)),
     )
-    expect(harness.appState()?.permissionMode).toBe("default")
+    expect(harness.appState()?.permissionMode).toBe("auto")
     harness.stdin.write("\x1b[Z")
     await waitForFrame(harness, (frame) => frame.includes("planmodeon"))
     await waitFor(
@@ -1867,7 +1867,7 @@ test.each([80, 140])(
       const footer = frontScreen(harness)
         .split("\n")
         .find((line) => line.includes("← 1 agent"))!
-      expect(footer).toContain("manual mode on")
+      expect(footer).toContain("auto mode on")
       expect(footer).toContain("shift+tab to cycle")
       expect(footer.trimEnd().endsWith("0%")).toBe(true)
       expect(footer).not.toContain("↓ to manage")
@@ -3072,27 +3072,27 @@ test("runtime lifecycle: viewing an Agent and returning preserves the resumed ro
 })
 
 test("the real app tree renders the full-width CCB status line and inline slash suggestions", async () => {
-  const harness = renderTestApp()
+  const harness = renderTestApp({ fetch: agentsFetch() })
   try {
     await waitFor(() => text(harness.chunks).includes("MessageStodex")).catch((error) => {
       throw new Error(`${error}\noutput: ${text(harness.chunks).slice(-4000)}`)
     })
     expect(harness.chunks.join("")).not.toContain("\u001b[?1049h")
-    const initial = text(harness.chunks)
+    const initial = await waitForFrame(harness, frame => frame.includes("░░░░░░░░░░—"))
     expect(initial).not.toContain("Main·")
-    expect(initial).toContain("manualmodeon(shift+tabtocycle)")
+    expect(initial).toContain("automodeon(shift+tabtocycle)")
     expect(initial).not.toContain("Defaulton")
     expect(initial).not.toContain("Tabtocycleagent")
     expect(initial).not.toContain("Ctrl+Mtomodels")
     expect(initial).not.toContain("Ctrl+Stosessions")
     expect(initial).not.toContain("Ctrl+Otodetails")
     expect(initial).not.toContain("/helptocommands")
-    expect(initial).toContain("░░░░░░░░░░0%")
+    expect(initial).toContain("░░░░░░░░░░—")
     expect(
       frontScreen(harness)
         .split("\n")
-        .find((line) => line.includes("░░░░░░░░░░ 0%"))
-        ?.endsWith("░░░░░░░░░░ 0%"),
+        .find((line) => line.includes("░░░░░░░░░░ —"))
+        ?.endsWith("░░░░░░░░░░ —"),
     ).toBe(true)
 
     harness.stdout.columns = 180
@@ -3100,8 +3100,8 @@ test("the real app tree renders the full-width CCB status line and inline slash 
     await waitFor(() => {
       const resizedProgressLine = frontScreen(harness)
         .split("\n")
-        .findLast((line) => line.includes("░░░░░░░░░░ 0%"))
-      return resizedProgressLine?.indexOf("░░░░░░░░░░ 0%") === 167 && resizedProgressLine.endsWith("░░░░░░░░░░ 0%")
+        .findLast((line) => line.includes("░░░░░░░░░░ —"))
+      return resizedProgressLine?.indexOf("░░░░░░░░░░ —") === 168 && resizedProgressLine.endsWith("░░░░░░░░░░ —")
     })
     expect(harness.chunks.join("")).not.toContain("\u001b[?1049h")
 
@@ -6499,6 +6499,83 @@ test("trusted Agent progress appears after Prompted while the parent is still th
   }
 }, 15_000)
 
+test.each(["busy", "idle"] as const)("%s transcript restores every visible block in order and can search its reasoning", async (status) => {
+  const fullscreen = process.env.CLAUDE_CODE_NO_FLICKER
+  process.env.CLAUDE_CODE_NO_FLICKER = "1"
+  const current = session("ordered-snapshot", "Ordered snapshot")
+  const fallback = agentsFetch()
+  const harness = renderTestApp({ args: { sessionID: current.id }, columns: 110, rows: 40, trackState: true,
+    fetch: async (request, init) => {
+      const path = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (path === "/session") return Response.json([current])
+      if (path === "/session/status") return Response.json({ [current.id]: { type: status } })
+      if (path === `/session/${current.id}`) return Response.json(current)
+      if (path === `/api/session/${current.id}/message`) return Response.json({ data: [{
+        id: "owner", type: "assistant", time: { created: 1, ...(status === "idle" && { completed: 8 }) }, agent: "general", model: { providerID: "test", id: "test" },
+        content: [
+          { type: "reasoning", id: "r1", text: "reasonneedle" }, { type: "text", id: "t1", text: "FIRST_BODY" },
+          { type: "reasoning", id: "hidden", text: "reasonneedle", providerMetadata: { anthropic: { redacted: true } } },
+          { type: "reasoning", id: "r2", text: "SECOND_THOUGHT" }, { type: "text", id: "t2", text: "LAST_BODY" },
+        ],
+      }], cursor: {} })
+      return fallback(request, init)
+    },
+  })
+  try {
+    await waitFor(() => !!harness.appState()?.messages[current.id]?.length)
+    harness.stdin.write("\u000f")
+    const frame = await waitForFrame(harness, value => value.includes("Showingdetailedtranscript") && value.includes("LAST_BODY"))
+    expect(frame.match(/reasonneedle|FIRST_BODY|SECOND_THOUGHT|LAST_BODY/g)).toEqual(["reasonneedle", "FIRST_BODY", "SECOND_THOUGHT", "LAST_BODY"])
+    harness.stdin.write("/")
+    await Bun.sleep(100)
+    for (const c of "reasonneedle") harness.stdin.write(c)
+    await waitForFrame(harness, value => value.includes("1/1"))
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+    if (fullscreen === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+    else process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
+  }
+})
+
+test("empty running shell polls stay in Ctrl+O while actual output stays in the prompt", async () => {
+  const current = session("quiet-polls", "Shell polling")
+  const fallback = agentsFetch()
+  const harness = renderTestApp({ args: { sessionID: current.id }, columns: 120, rows: 45,
+    fetch: async (request, init) => {
+      const path = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (path === "/session") return Response.json([current])
+      if (path === `/session/${current.id}`) return Response.json(current)
+      if (path === `/api/session/${current.id}/message`) return Response.json({ data: [{
+        id: "owner", type: "assistant", time: { created: 1, completed: 10 }, agent: "general", model: { providerID: "test", id: "test" },
+        content: [
+          { retrieval: "timeout", status: "running", output: "" },
+          { retrieval: "not_ready", status: "running", output: "  " },
+          { retrieval: "not_ready", status: "running", output: "SHELL_RESULT" },
+          { retrieval: "success", status: "completed", output: "", exitCode: 0 },
+          { retrieval: "success", status: "failed", output: "", error: "shell failed", exitCode: 1 },
+        ].map(({ retrieval, ...task }, i) => ({ type: "tool", id: "poll" + i, name: "TaskOutput", time: { created: i + 1, completed: i + 2 },
+          state: { status: "completed", input: { task_id: "job_test", block: false }, structured: { retrieval_status: retrieval,
+            task: { task_type: "local_bash", task_id: "job_test", description: i === 2 ? "Run regression tests" : "job_test", ...task } }, content: [] } })),
+      }], cursor: {} })
+      return fallback(request, init)
+    },
+  })
+  try {
+    const main = await waitForFrame(harness, f => f.includes("SHELL_RESULT"))
+    expect(main.match(/TaskOutput/g)).toHaveLength(3)
+    expect(main).toContain("Runregressiontests")
+    expect(main).not.toContain("job_test")
+    harness.stdin.write("\u000f")
+    const detail = await waitForFrame(harness, f => f.includes("Showingdetailedtranscript") && f.includes("SHELL_RESULT"))
+    expect(detail.match(/TaskOutput/g)).toHaveLength(5)
+    expect(detail).toContain("job_test")
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
 for (const arrival of ["history first", "delta first", "during a stale read"]) {
   test(`Ctrl+O joins a reasoning prefix from history (${arrival})`, async () => {
     const current = session("resume-reasoning", "Resume reasoning")
@@ -8847,7 +8924,7 @@ test("Claude custom status line renders after the existing footer and receives t
     expect(input).toMatchObject({
       session_id: current.id,
       cwd: "D:\\techCode",
-      permission_mode: "default",
+      permission_mode: "auto",
       session_name: "Status line session",
       version: "9.8.7-test",
       model: { id: "model", display_name: "DeepSeek V4 Flash (New)" },
@@ -8968,6 +9045,7 @@ test("Claude custom status line debounces permission changes, aborts stale work,
   const fallback = agentsFetch()
   const harness = renderTestApp({
     rows: 30,
+    args: { permissionMode: "default" },
     trackPermissionMode: true,
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
@@ -9010,8 +9088,8 @@ test("Claude custom status line debounces permission changes, aborts stale work,
     await waitFor(() => !frontScreen(harness).includes("debounced status"))
     const progress = frontScreen(harness)
       .split("\n")
-      .find((line) => line.includes("░░░░░░░░░░ 0%"))
-    expect(progress?.endsWith("░░░░░░░░░░ 0%")).toBe(true)
+      .find((line) => line.includes("░░░░░░░░░░ —"))
+    expect(progress?.endsWith("░░░░░░░░░░ —")).toBe(true)
   } finally {
     stale.resolve(Response.json({ configured: false }))
     harness.instance.unmount()
@@ -9044,12 +9122,12 @@ test.each(["0", "1"])(
       harness.stdin.write("\u001b[Z")
       await waitFor(() => inputs.at(-1)?.permission_mode === "acceptEdits")
       expect(inputs.at(-1)?.session_id).toBe(harness.children[0]!.id)
-      expect(harness.appState()?.permissionMode).toBe("default")
+      expect(harness.appState()?.permissionMode).toBe("auto")
       await waitForFrame(harness, (frame) => frame.includes("Statusmode:acceptEdits"))
       harness.stdin.write("\u001b")
       await waitForFrame(harness, (frame) => frame.includes("Startchildwork") && !frame.includes("Message@explore"))
       await waitFor(() => inputs.at(-1)?.session_id === harness.root.id)
-      expect(inputs.at(-1)?.permission_mode).toBe("default")
+      expect(inputs.at(-1)?.permission_mode).toBe("auto")
     } finally {
       harness.instance.unmount()
       harness.instance.cleanup()
@@ -9112,6 +9190,7 @@ test("the CCB context command renders locally without creating a session or call
     expect(output).toContain("DeepSeekV4Flash(New)")
     expect(output).toContain("model")
     expect(output).toContain("0/128ktokens(0%)")
+    expect(frontScreen(harness).split("\n").find(line => line.includes("shift+tab to cycle"))).toContain("~0%")
     expect(requested.some((item) => item.method === "POST" && item.pathname === "/session")).toBe(false)
     expect(requested.some((item) => item.method === "POST" && item.pathname.endsWith("/command"))).toBe(false)
     expect(requested.some((item) => item.pathname === "/api/skill")).toBe(true)
@@ -9132,7 +9211,7 @@ for (const fullscreen of ["0", "1"]) {
       const before = assistantMessage(current.id, "VISIBLE_BEFORE_CONTEXT", 100, 20, 0, undefined, "before")
       const last = assistantMessage(
         current.id,
-        "HIDDEN_CONTEXT_TAIL",
+        tail === "running" ? "STREAMING_CONTEXT_TAIL" : "HIDDEN_CONTEXT_TAIL",
         100,
         20,
         0,
@@ -9189,6 +9268,7 @@ for (const fullscreen of ["0", "1"]) {
         const output = await waitForFrame(harness, (frame) => frame.includes("ContextUsage"))
         expect(output.match(/ContextUsage/g)).toHaveLength(1)
         expect(output).not.toContain("HIDDEN_CONTEXT_TAIL")
+        if (tail === "running") expect(output).toContain("STREAMING_CONTEXT_TAIL")
         expect(harness.appState()?.messages[current.id]).toHaveLength(history.length)
         if (tail === "running") expect(harness.appState()?.status[current.id]?.type).toBe("busy")
       } finally {
@@ -10208,7 +10288,10 @@ test("the Claude /insights command uses isolated bounded queries and writes the 
 test("shift+tab cycles through all four CCB permission mode footers", async () => {
   const harness = renderTestApp({ trackPermissionMode: true })
   try {
-    await waitForFrame(harness, (frame) => frame.includes("⏸manualmodeon"))
+    await waitForFrame(harness, (frame) => frame.includes("automodeon"))
+
+    harness.stdin.write("\u001b[Z")
+    await waitFor(() => harness.permissionMode() === "default")
 
     harness.stdin.write("\u001b[Z")
     await waitFor(() => harness.permissionMode() === "acceptEdits")
@@ -10229,7 +10312,7 @@ test("shift+tab cycles through all four CCB permission mode footers", async () =
 
 test("resumed conversation responds to shift+tab while saving and remains usable after a failed host close", async () => {
   const previous = session("mode-previous", "Previous conversation", undefined, undefined, "general")
-  const selected = session("mode-selected", "Mode delay conversation", undefined, undefined, "general")
+  const selected = { ...session("mode-selected", "Mode delay conversation", undefined, undefined, "general"), metadata: { permissionMode: "default" } }
   const sessions = new Map([previous, selected].map((item) => [item.id, item]))
   const gate = Promise.withResolvers<void>()
   const fallback = agentsFetch()
@@ -15086,11 +15169,14 @@ test("ctrl+o renders the detailed transcript and keeps expanded output visible o
 
     instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
     harness.stdin.write("\u000f")
+    await waitForFrame(harness, frame => frame.includes("Showingdetailedtranscript"))
+    harness.stdin.write("\u001b[H")
+    await waitForFrame(harness, frame => frame.includes("USER_HEAD") && frame.includes("USER_TAIL"))
+    harness.stdin.write("\u001b[F")
     const detailed = await waitForFrame(
       harness,
       (frame) =>
         frame.includes("Showingdetailedtranscript") &&
-        frame.includes("USER_HEAD") &&
         frame.includes("ASSISTANT_HEAD") &&
         frame.includes("TOOL_HEAD") &&
         frame.includes("WRITE_HEAD") &&
@@ -19323,6 +19409,73 @@ test("fullscreen stays at the transcript tail when a background Agent completes 
     harness.instance.cleanup()
     if (previousFullscreen === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
     else process.env.CLAUDE_CODE_NO_FLICKER = previousFullscreen
+  }
+})
+
+test.each([
+  ["model", "Selectmodel"],
+  ["mcp", "ManageMCPservers"],
+  ["resume", "ResumeSession"],
+  ["permission", "scroll-audit-command"],
+  ["remote prompt", "Other client input"],
+] as const)("%s leaves the visible history in place across opening and dismissal", async (command, title) => {
+  const previous = process.env.CLAUDE_CODE_NO_FLICKER
+  process.env.CLAUDE_CODE_NO_FLICKER = "1"
+  const current = session("modal-anchor", "Scroll audit")
+  const other = session("modal-anchor-other", "Other conversation")
+  const messages = [assistantMessage(current.id, Array.from({ length: 90 }, (_, index) => `History marker ${index}`).join("\n\n"), 100, 10, 0)]
+  const fallback = agentsFetch()
+  let emit: (event: GlobalEvent) => void = () => {}
+  const harness = renderTestApp({
+    args: { sessionID: current.id }, rows: 42, trackState: true,
+    events: { subscribe: async handler => { emit = handler; return () => {} } },
+    fetch: (request, init) => {
+      const path = new URL(request instanceof Request ? request.url : request.toString()).pathname
+      if (path === "/session" || path === "/experimental/session") return Promise.resolve(Response.json([current, other]))
+      if (path === `/session/${current.id}`) return Promise.resolve(Response.json(current))
+      if (path === `/session/${current.id}/message`) return Promise.resolve(Response.json(messages))
+      return fallback(request, init)
+    },
+  })
+  const anchor = () => frontScreen(harness).split("\n").find(line => /History marker \d+/.test(line))?.trim()
+  try {
+    await waitForFrame(harness, frame => frame.includes("Historymarker89"))
+    if (command === "permission" || command === "remote prompt") {
+      harness.stdin.write("\u001b[5~")
+      await waitForFrame(harness, frame => frame.includes("Historymarker") && !frame.includes("Historymarker89"))
+    }
+    const before = anchor()
+    expect(before).toBeDefined()
+    if (command === "remote prompt") {
+      const user = userMessage(current.id, title, "remote-scroll-audit")
+      user.info.time.created = Date.now()
+      emit({ directory: current.directory, payload: { type: "message.updated", properties: { info: user.info } } } as GlobalEvent)
+      for (const part of user.parts) emit({ directory: current.directory, payload: { type: "message.part.updated", properties: { part } } } as GlobalEvent)
+      await waitFor(() => harness.appState()?.messages[current.id]?.at(-1)?.info.id === user.info.id)
+      await Bun.sleep(120)
+      expect(anchor()).toBe(before)
+      return
+    }
+    if (command === "permission") emit(permissionAsked("approval-anchor", current.id, title))
+    else {
+      for (const c of "/" + command) harness.stdin.write(c)
+      harness.stdin.write("\r")
+    }
+    await waitForFrame(harness, frame => frame.includes(title))
+    if (command !== "permission") expect(anchor()).toBe(before)
+    if (command === "permission") emit({ directory: current.directory, payload: {
+      type: "permission.replied", properties: { sessionID: current.id, requestID: "approval-anchor", reply: "once" },
+    } })
+    else harness.stdin.write("\u001b")
+    await waitForFrame(harness, frame => frame.includes("MessageStodex") && !frame.includes(title))
+    // Resume records its cancellation in the transcript. Its tail advances by those lines.
+    if (command === "resume") expect(frontScreen(harness)).toContain("History marker 89")
+    else expect(anchor()).toBe(before)
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+    if (previous === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+    else process.env.CLAUDE_CODE_NO_FLICKER = previous
   }
 })
 
@@ -24844,7 +24997,7 @@ test.each([80, 120].flatMap((columns) => [true, false].map((recap) => ({ columns
       if (!recap) expect(before[header - 1]).toContain("Worked for")
       expect(before[header + 1]?.trim()).toBe("─".repeat(columns))
       expect(prompt).toBe(header + 2)
-      expect(before[prompt + 2]).toContain("manual mode on")
+      expect(before[prompt + 2]).toContain("auto mode on")
       expect(before[prompt + 2]?.trimEnd().endsWith("0%")).toBe(true)
       notifications!.addNotification({
         key: "selection-copied",
@@ -24874,13 +25027,54 @@ test.each([80, 120].flatMap((columns) => [true, false].map((recap) => ({ columns
   },
 )
 
+test("resume restores saved recap and duration only for a finished turn", async () => {
+  const current = session("resume-receipts", "Saved receipts")
+  const first = userMessage(current.id, "First prompt", "first")
+  const second = userMessage(current.id, "Second prompt", "second")
+  const done = assistantMessage(current.id, "Verified answer", 10, 5, 0, undefined, "first")
+  const unfinished = assistantMessage(current.id, "Current activity", 10, 5, 0, "tool result", "second")
+  const now = Date.now()
+  first.info.time.created = now - 30_000
+  done.info.parentID = first.info.id
+  done.info.time = { created: now - 28_000, completed: now - 22_000 }
+  second.info.time.created = now - 14_000
+  unfinished.info.parentID = second.info.id
+  unfinished.info.time = { created: now - 12_000, completed: now }
+  const saved = { ...current, metadata: { turnRecaps: { [done.info.id]: "Saved receipt" } } }
+  const base = agentsFetch()
+  const harness = renderTestApp({
+    args: { sessionID: current.id },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([saved])
+      if (pathname === `/session/${current.id}`) return Response.json(saved)
+      if (pathname === `/session/${current.id}/message`) return Response.json([first, done, second, unfinished])
+      if (pathname === "/global/config") return Response.json({ showRecaps: true, showTurnDuration: true })
+      return base(value)
+    },
+  })
+  try {
+    const frame = await waitForFrame(harness, text => text.includes("Savedreceipt") && text.includes("Currentactivity"))
+    expect(frame.match(/Workedfor8s/g)).toHaveLength(1)
+    expect(frame.match(/Workedfor/g)).toHaveLength(1)
+    expect(frame.match(/Savedreceipt/g)).toHaveLength(1)
+    expect(frame.indexOf("Savedreceipt")).toBeLessThan(frame.indexOf("Secondprompt"))
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
 test("external Web admission times the new turn before its user history hydrates", async () => {
+  const fullscreen = process.env.CLAUDE_CODE_NO_FLICKER
+  process.env.CLAUDE_CODE_NO_FLICKER = "1"
   const current = session("external-turn-clock", "External turn clock")
   const base = agentsFetch()
   const completedAt = Date.now()
   const firstUser = userMessage(current.id, "Previous CLI prompt", "first")
   firstUser.info.time.created = completedAt - 65253
-  const firstReply = assistantMessage(current.id, "Previous CLI result", 100, 10, 0, undefined, "first")
+  const firstReply = assistantMessage(current.id, Array.from({ length: 45 }, (_, i) => "Paragraph " + i).join("\n\n") + "\n\nPrevious CLI result", 100, 10, 0, undefined, "first")
   firstReply.info.time = { created: completedAt - 58272, completed: completedAt - 57072 }
   firstReply.info.parentID = firstUser.info.id
   const nextUser = userMessage(current.id, "New Web prompt", "second")
@@ -24889,10 +25083,13 @@ test("external Web admission times the new turn before its user history hydrates
   nextReply.info.time = { created: completedAt - 1103, completed: completedAt }
   nextReply.info.parentID = nextUser.info.id
   let messages: (ReturnType<typeof userMessage> | ReturnType<typeof assistantMessage>)[] = [firstUser, firstReply]
+  const transitionRows = new Set<number>()
+  let observeFrame: (() => void) | undefined
   let busy = false
   let emit: (event: GlobalEvent) => void = () => {}
   const harness = renderTestApp({
     args: { sessionID: current.id }, trackState: true,
+    onFrame: () => observeFrame?.(),
     events: { subscribe: async handler => { emit = handler; return () => {} } },
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
@@ -24900,6 +25097,9 @@ test("external Web admission times the new turn before its user history hydrates
       if (pathname === "/session") return Response.json([current])
       if (pathname === `/session/${current.id}`) return Response.json(current)
       if (pathname === "/global/config") return Response.json({ showRecaps: false, showTurnDuration: true })
+      if (pathname === `/api/session/${current.id}/shell`) return Response.json({ data: [{ id: "job_test", sessionID: current.id, kind: "bash", status: "running", startTime: completedAt - 10000, description: "Local server", command: "npm run dev" }] })
+      if (pathname === `/api/session/${current.id}/shell/job_test/output`) return Response.json({ content: "server ready", bytesTotal: 12 })
+      if (pathname.endsWith("/btw")) return Response.json("RECAP_ANCHOR")
       if (pathname === "/session/status") return Response.json(busy ? { [current.id]: { type: "busy" } } : {})
       if (pathname === `/session/${current.id}/message`) return Response.json(messages)
       return base(value)
@@ -24932,16 +25132,48 @@ test("external Web admission times the new turn before its user history hydrates
         emit({ directory: current.directory, payload: { type: "message.part.updated", properties: { part } } } as GlobalEvent)
     }
     messages = [firstUser, firstReply, nextUser, nextReply]
+    await waitForFrame(harness, frame => frame.includes("NewWebresult"))
+    const row = () => frontScreen(harness).split("\n").findIndex(line => line.includes("New Web result"))
+    const busyRow = row()
+    observeFrame = () => { transitionRows.add(row()) }
     busy = false
     emit({ directory: current.directory, payload: {
       type: "session.status", properties: { sessionID: current.id, status: { type: "idle" } },
     } })
     const frame = await waitForFrame(harness, value => value.includes("Workedfor5s"))
     expect(frame).not.toContain("Workedfor1m5s")
-    expect(frame.match(/Workedfor/g)).toHaveLength(1)
+    expect(frame.match(/Workedfor5s/g)).toHaveLength(1)
+    expect(frame).toContain("Workedfor8s")
+    expect(row()).toBe(busyRow)
+    observeFrame = undefined
+    expect([...transitionRows]).toEqual([busyRow])
+    for (const c of "/recap") harness.stdin.write(c)
+    harness.stdin.write("\r")
+    await waitForFrame(harness, frame => frame.includes("RECAP_ANCHOR") && frame.includes("Workedfor5s"))
+    const beforeShell = row()
+    for (const c of "/tasks") harness.stdin.write(c)
+    harness.stdin.write("\r")
+    await waitForFrame(harness, frame => frame.includes("Shelldetails"))
+    harness.stdin.write("\u001b[H")
+    await Bun.sleep(100)
+    harness.stdin.write("\u001b")
+    await waitForFrame(harness, frame => frame.includes("MessageStodex") && frame.includes("Workedfor5s") && frame.includes("RECAP_ANCHOR"))
+    expect(row()).toBe(beforeShell)
+    harness.stdin.write("\u001b[5~")
+    await waitForFrame(harness, frame => !frame.includes("RECAP_ANCHOR") && frame.includes("Paragraph"))
+    const firstParagraph = () => frontScreen(harness).split("\n").map(line => line.trim()).find(line => /^Paragraph \d+$/.test(line))
+    const reading = firstParagraph()
+    expect(reading).toBeDefined()
+    harness.stdin.write("\u001b[1;2B")
+    await waitForFrame(harness, frame => frame.includes("Shelldetails"))
+    harness.stdin.write("\u001b")
+    await waitForFrame(harness, frame => frame.includes("MessageStodex") && !frame.includes("Shelldetails"))
+    expect(firstParagraph()).toBe(reading)
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
+    if (fullscreen === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+    else process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
   }
 }, 15000)
 

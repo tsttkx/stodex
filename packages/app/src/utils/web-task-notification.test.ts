@@ -117,6 +117,23 @@ test("Team message origin moves teammate replies to the card without hiding user
     expect(webTaskNotification(other.info, other.parts)).toBeUndefined()
 })
 
+test("ordinary progress authenticates the envelope against its persisted sender and task", () => {
+  const from = { agentId: "ses_source", taskID: "task_source", name: "Audit" }
+  const body = "Review the literal <result>sample</result>."
+  const text = `<agent-message>\n${JSON.stringify({ from, message: body, summary: "Progress" })}\n</agent-message>`
+  const origin = { kind: "agent-message", taskID: from.taskID, sessionID: from.agentId }
+  const trusted = message("msg_agent_progress_1", text, { ordinaryTaskProgress: true, origin })
+  const notice = webTaskNotification(trusted.info, trusted.parts)
+  expect(webAgentNotification(trusted.info.id, notice)).toBe(true)
+  expect(notice?.agentMessage).toEqual({ id: from.taskID, childID: from.agentId, name: from.name, message: body, summary: "Progress" })
+  for (const other of [
+    message("msg_agent_progress_paste", text),
+    message("bad-task", text, { ordinaryTaskProgress: true, origin: { ...origin, taskID: "other" } }),
+    message("bad-sender", text, { ordinaryTaskProgress: true, origin: { ...origin, sessionID: "other" } }),
+    message("malformed", "<agent-message>{</agent-message>", { ordinaryTaskProgress: true, origin }),
+  ]) expect(webTaskNotification(other.info, other.parts)).toBeUndefined()
+})
+
 test("agent management moves to the card in every tool state while shell output stays in the timeline", () => {
   const tool = (name: string, input = {}, status = "completed"): Part => ({
     id: name,

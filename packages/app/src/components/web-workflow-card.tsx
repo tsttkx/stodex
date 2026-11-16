@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { createMemo, For, Show } from "solid-js"
 import { useQuery } from "@tanstack/solid-query"
 import type { DirectorySDK } from "@/context/sdk"
@@ -22,7 +23,8 @@ export function createWebWorkflowQuery(props: {
   }))
   const runs = createMemo(() => {
     const data = query.isSuccess ? query.data : undefined
-    if (!data || (!data.coordinator?.execution && !data.coordinator?.executions?.length && !data.dynamic.length)) return []
+    if (!data || (!data.coordinator?.execution && !data.coordinator?.executions?.length && !data.dynamic.length))
+      return []
     const messages = {
       [props.sessionID]: (props.sync.session.data.message[props.sessionID] ?? []).map((info) => ({
         info,
@@ -61,11 +63,13 @@ export function WebWorkflowCard(props: { workflows: ReturnType<typeof createWebW
           <For each={runs().slice(0, 4)}>{(run) => <WebSubagentIcon seed={`workflow:${run.kind}:${run.id}`} />}</For>
         </span>
         <span>
-          {query.isPending
-            ? language.t("common.loading")
-            : query.error
-              ? language.t("web.workflow.title")
-              : language.t("web.subagents.count", { active: active(), done: runs().length - active() })}
+          {query.isPending ? (
+            <WebLoading />
+          ) : query.error ? (
+            language.t("web.workflow.title")
+          ) : (
+            language.t("web.subagents.count", { active: active(), done: runs().length - active() })
+          )}
         </span>
         <Show when={runs().some((run) => run.status === "running")}>
           <span class="web-running-ring" aria-label={language.t("web.workflow.status.running")} />

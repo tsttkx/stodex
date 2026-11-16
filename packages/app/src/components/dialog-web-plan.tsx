@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Dialog } from "@stodex-ai/ui/dialog"
@@ -91,7 +92,9 @@ export function DialogWebPlan(props: {
           </p>
         </Show>
         <Show when={view.loading}>
-          <p role="status">{language.t("common.loading")}</p>
+          <p>
+            <WebLoading fill />
+          </p>
         </Show>
         <Show when={state.error && (!props.editing || !state.exists)}>
           <p role="alert">{state.error}</p>

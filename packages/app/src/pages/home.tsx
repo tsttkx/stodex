@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import type { Session } from "@stodex-ai/sdk/v2/client"
 import {
   type ComponentProps,
@@ -859,7 +860,7 @@ export function NewHome() {
                     disabled={sessionLoad.isFetchingNextPage}
                     onClick={() => void sessionLoad.fetchNextPage()}
                   >
-                    {language.t(sessionLoad.isFetchingNextPage ? "common.loading" : "common.loadMore")}
+                    {sessionLoad.isFetchingNextPage ? <WebLoading /> : language.t("common.loadMore")}
                   </ButtonV2>
                 </div>
               </Show>
@@ -1727,7 +1728,9 @@ function HomeSessionSkeleton(props: { label: string }) {
   return (
     <div class="flex min-w-0 flex-col gap-4">
       <div class="flex h-7 min-w-0 items-center justify-between px-4">
-        <div class={HOME_SECTION_LABEL}>{props.label}</div>
+        <div class={HOME_SECTION_LABEL}>
+          <WebLoading label={props.label} />
+        </div>
       </div>
       <div class="flex min-w-0 flex-col gap-px" aria-hidden="true">
         <For each={[0, 1, 2, 3]}>{() => <div class="h-10 rounded-[6px] bg-v2-background-bg-deep opacity-70" />}</For>
@@ -1869,7 +1872,9 @@ export function LegacyHome() {
         </Match>
         <Match when={!sync().ready}>
           <div class="mt-30 mx-auto flex flex-col items-center gap-3">
-            <div class="text-12-regular text-text-weak">{language.t("common.loading")}</div>
+            <div class="text-12-regular text-text-weak">
+              <WebLoading fill />
+            </div>
             <Button class="px-3" disabled={serverUnreachable()} onClick={chooseProject}>
               {language.t("command.project.open")}
             </Button>

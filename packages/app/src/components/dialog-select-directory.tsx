@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { Dialog } from "@stodex-ai/ui/dialog"
 import { FileIcon } from "@stodex-ai/ui/file-icon"
@@ -158,7 +159,7 @@ export function DialogSelectDirectory(props: DialogSelectDirectoryProps) {
         class="px-3"
         search={{ placeholder: language.t("dialog.directory.search.placeholder"), autofocus: true }}
         emptyMessage={language.t("dialog.directory.empty")}
-        loadingMessage={language.t("common.loading")}
+        loadingMessage={<WebLoading />}
         items={items}
         key={(x) => x.absolute}
         filterKeys={["search"]}

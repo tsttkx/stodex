@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { getDirectory, getFilename } from "@stodex-ai/core/util/path"
 import { FileIcon } from "@stodex-ai/ui/file-icon"
 import { ScrollView } from "@stodex-ai/ui/scroll-view"
@@ -124,7 +125,7 @@ export function DialogCommandPaletteV2(props: { onOpenFile?: (path: string) => v
               when={visibleEntries().length > 0}
               fallback={
                 <div class="command-palette-v2-state">
-                  {entries.loading ? palette.language.t("common.loading") : palette.language.t("palette.empty")}
+                  {entries.loading ? <WebLoading /> : palette.language.t("palette.empty")}
                 </div>
               }
             >

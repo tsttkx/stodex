@@ -23,10 +23,10 @@ export function DialogCustomProvider(props: Props) {
 
   return (
     <Dialog
-      class="h-full"
-      title={
+      class="h-full settings-provider-dialog"
+      title={<span class="sr-only">{language.t("provider.custom.title")}</span>}
+      leadingAction={
         <IconButton
-          tabIndex={-1}
           icon="arrow-left"
           variant="ghost"
           onClick={props.onBack}

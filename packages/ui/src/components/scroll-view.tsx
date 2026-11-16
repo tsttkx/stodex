@@ -7,6 +7,8 @@ export type ScrollViewThumbVisibility = "hover" | "scroll"
 
 export interface ScrollViewProps extends ComponentProps<"div"> {
   viewportRef?: (el: HTMLDivElement) => void
+  onThumbScroll?: (viewport: HTMLDivElement, delta: number) => void
+  passiveWheel?: boolean
   orientation?: "vertical" | "horizontal" // currently only vertical is fully implemented for thumb
   thumbVisibility?: ScrollViewThumbVisibility
 }
@@ -89,7 +91,7 @@ export function ScrollView(props: ScrollViewProps) {
   const merged = mergeProps({ orientation: "vertical", thumbVisibility: "hover" }, props)
   const [local, events, rest] = splitProps(
     merged,
-    ["class", "children", "viewportRef", "orientation", "thumbVisibility", "style"],
+    ["class", "children", "viewportRef", "onThumbScroll", "passiveWheel", "orientation", "thumbVisibility", "style"],
     [
       "onScroll",
       "onWheel",
@@ -172,6 +174,15 @@ export function ScrollView(props: ScrollViewProps) {
   }
 
   onMount(() => {
+    const wheel = (event: WheelEvent) => {
+      markScrolling()
+      const handler = events.onWheel
+      const input = event as WheelEvent & { currentTarget: HTMLDivElement; target: Element }
+      if (typeof handler === "function") handler(input)
+      if (Array.isArray(handler)) handler[0](handler[1], input)
+    }
+    viewportRef.addEventListener("wheel", wheel, { passive: local.passiveWheel ?? false })
+    onCleanup(() => viewportRef.removeEventListener("wheel", wheel))
     if (local.viewportRef) {
       local.viewportRef(viewportRef)
     }
@@ -191,7 +202,7 @@ export function ScrollView(props: ScrollViewProps) {
 
     const onPointerMove = (e: PointerEvent) => {
       const { scrollHeight, clientHeight } = viewportRef
-      viewportRef.scrollTop = scrollTopFromThumbPointer({
+      const top = scrollTopFromThumbPointer({
         pointer: e.clientY,
         viewportTop: viewportRef.getBoundingClientRect().top,
         grabOffset,
@@ -199,6 +210,8 @@ export function ScrollView(props: ScrollViewProps) {
         scrollHeight,
         thumbHeight: thumbHeight(),
       })
+      local.onThumbScroll?.(viewportRef, top - viewportRef.scrollTop)
+      viewportRef.scrollTop = top
     }
 
     const done = (e: PointerEvent) => {
@@ -279,12 +292,6 @@ export function ScrollView(props: ScrollViewProps) {
           const handler = events.onScroll
           if (typeof handler === "function") handler(e)
           if (Array.isArray(handler)) handler[0](handler[1], e)
-        }}
-        onWheel={(e) => {
-          markScrolling()
-          const handler = events.onWheel
-          if (typeof handler === "function") handler(e as any)
-          if (Array.isArray(handler)) handler[0](handler[1], e as any)
         }}
         onTouchStart={events.onTouchStart as any}
         onTouchMove={events.onTouchMove as any}

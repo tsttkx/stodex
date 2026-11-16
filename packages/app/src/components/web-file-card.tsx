@@ -1,4 +1,4 @@
-import { createResource, onMount, Show, type ParentProps } from "solid-js"
+import { createMemo, createResource, on, onCleanup, onMount, Show, type ParentProps } from "solid-js"
 import { checksum } from "@stodex-ai/core/util/encode"
 import { createStore } from "solid-js/store"
 import { FileLinkContext, type FileLinkInput } from "@stodex-ai/session-ui/context/file-link"
@@ -13,22 +13,45 @@ import { fileExtension, knownFileLink, localFileLink, previewMime } from "@/util
 import { showToast } from "@/utils/toast"
 import "./web-file-card.css"
 
-export function WebFileLinksProvider(props: ParentProps<{ enabled: boolean; references?: readonly string[]; onOpen: (path: string) => void }>) {
+export function WebFileLinksProvider(
+  props: ParentProps<{ enabled: boolean; sessionID?: string; references?: readonly string[]; onOpen: (path: string) => void }>,
+) {
   const sdk = useSDK()
-  const references = new Map<string, Promise<string | undefined>>()
+  const lookups = createMemo(on([() => props.sessionID, () => sdk().scope, () => sdk().directory], () => {
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+    return {
+      references: new Map<string, Promise<string | undefined>>(),
+      pending: Promise.resolve<string | undefined>(undefined),
+      signal: controller.signal,
+    }
+  }))
   const resolve = (text: string) => {
-    const key = `${sdk().scope}:${sdk().directory}:${text}`
-    const cached = references.get(key)
+    const queue = lookups()
+    const cached = queue.references.get(text)
     if (cached) return cached
     const target = localFileLink(text, sdk().directory)!
-    const request = sdk().client.find.files({ query: target, dirs: "false", limit: 100 }).then((response) => {
-      const candidates = [...new Set((response.data ?? []).filter(path =>
-        path.replace(/\\/g, "/") === target ||
-        (!target.includes("/") && path.replace(/\\/g, "/").split("/").at(-1) === target),
-      ))]
-      return candidates.length === 1 ? candidates[0] : undefined
-    }, () => undefined)
-    references.set(key, request)
+    const client = sdk().client
+    // File decorations share one connection and release it when the reader switches chats.
+    const request = queue.pending.then(() => queue.signal.aborted ? undefined :
+      client.find.files({ query: target, dirs: "false", limit: 100 }, { signal: queue.signal })
+      .then(
+        (response) => {
+          const candidates = [
+            ...new Set(
+              (response.data ?? []).filter(
+                (path) =>
+                  path.replace(/\\/g, "/") === target ||
+                  (!target.includes("/") && path.replace(/\\/g, "/").split("/").at(-1) === target),
+              ),
+            ),
+          ]
+          return candidates.length === 1 ? candidates[0] : undefined
+        },
+        () => undefined,
+      ))
+    queue.pending = request
+    queue.references.set(text, request)
     return request
   }
   return (
@@ -37,9 +60,20 @@ export function WebFileLinksProvider(props: ParentProps<{ enabled: boolean; refe
         props.enabled
           ? {
               references: () => props.references,
-              matchesCode: (text, kind) => !!(localFileLink(text, sdk().directory) || knownFileLink(text, props.references ?? [], sdk().directory)) &&
+              matchesCode: (text, kind) =>
+                !!(
+                  localFileLink(text, sdk().directory) || knownFileLink(text, props.references ?? [], sdk().directory)
+                ) &&
                 (kind === "path" || /\.(?:md|markdown|pdf|txt|docx?|xlsx?|pptx?|csv|zip)$/i.test(text)),
-              renderCode: (text) => <WebCodeFileLink text={text} known={knownFileLink(text, props.references ?? [], sdk().directory)} resolve={resolve} directory={sdk().directory} onOpen={props.onOpen} />,
+              renderCode: (text) => (
+                <WebCodeFileLink
+                  text={text}
+                  known={knownFileLink(text, props.references ?? [], sdk().directory)}
+                  resolve={resolve}
+                  directory={sdk().directory}
+                  onOpen={props.onOpen}
+                />
+              ),
               matches: (href) =>
                 /^https?:\/\//i.test(href) ||
                 !!localFileLink(href, sdk().directory) ||
@@ -59,11 +93,27 @@ export function WebFileLinksProvider(props: ParentProps<{ enabled: boolean; refe
   )
 }
 
-function WebCodeFileLink(props: { text: string; known?: string; resolve: (text: string) => Promise<string | undefined>; directory: string; onOpen: (path: string) => void }) {
-  const [path] = createResource(() => !props.known && [props.directory, props.text] as const, ([, text]) => props.resolve(text))
+function WebCodeFileLink(props: {
+  text: string
+  known?: string
+  resolve: (text: string) => Promise<string | undefined>
+  directory: string
+  onOpen: (path: string) => void
+}) {
+  const [path] = createResource(
+    () => !props.known && ([props.directory, props.text] as const),
+    ([, text]) => props.resolve(text),
+  )
   return (
     <Show when={props.known ?? (path.state === "ready" && path())} fallback={<code>{props.text}</code>}>
-      {(href) => <WebFileCard input={{ href: href(), title: props.text, inline: true, code: true }} resolvedPath={href()} directory={props.directory} onOpen={props.onOpen} />}
+      {(href) => (
+        <WebFileCard
+          input={{ href: href(), title: props.text, inline: true, code: true }}
+          resolvedPath={href()}
+          directory={props.directory}
+          onOpen={props.onOpen}
+        />
+      )}
     </Show>
   )
 }
@@ -126,16 +176,21 @@ export function filePreviewBlob(path: string, content: { content: string; encodi
   return new Blob([bytes], { type: previewMime(path, content.mimeType) })
 }
 
-function WebFileCard(props: { input: FileLinkInput; resolvedPath?: string; directory: string; onOpen: (path: string) => void }) {
+function WebFileCard(props: {
+  input: FileLinkInput
+  resolvedPath?: string
+  directory: string
+  onOpen: (path: string) => void
+}) {
   const file = useFile()
   const language = useLanguage()
-  const [state, setState] = createStore({ busy: false })
+  const [state, setState] = createStore({ busy: false, tooltip: false, keyboardFocus: false })
   const attached = () => props.input.href.startsWith("data:")
   const name = () => props.input.title || props.input.href.split(/[\\/]/).at(-1) || "file"
   const path = () =>
     attached()
       ? `__attachments__/${props.input.id ?? checksum(props.input.href)}/${name().replace(/[\\/]/g, "_")}`
-      : props.resolvedPath ?? localFileLink(props.input.href, props.directory)!
+      : (props.resolvedPath ?? localFileLink(props.input.href, props.directory)!)
   const type = () => {
     const extension = fileExtension(path())
     if (extension === "pdf") return language.t("web.fileCard.pdf")
@@ -198,13 +253,37 @@ function WebFileCard(props: { input: FileLinkInput; resolvedPath?: string; direc
     <Show
       when={!props.input.inline}
       fallback={
-        <Tooltip placement="top-start" openDelay={350} closeDelay={0} gutter={6}>
+        <Tooltip
+          placement="top-start"
+          openDelay={350}
+          closeDelay={0}
+          gutter={6}
+          open={state.tooltip || state.keyboardFocus}
+          onOpenChange={(open) => setState("tooltip", open)}
+        >
           <Tooltip.Trigger
             as="button"
             type="button"
             class="web-file-link"
             data-component="web-file-link"
-            onClick={open}
+            onFocus={(event) => {
+              // Focus can scroll this link into view. Kobalte hides on that
+              // scroll, so retain keyboard disclosure until blur, Escape or activation.
+              const target = event.currentTarget
+              queueMicrotask(() => {
+                if (document.activeElement === target && target.matches(":focus-visible"))
+                  setState("keyboardFocus", true)
+              })
+            }}
+            onBlur={() => setState({ tooltip: false, keyboardFocus: false })}
+            onPointerDown={() => setState("keyboardFocus", false)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") setState({ tooltip: false, keyboardFocus: false })
+            }}
+            onClick={() => {
+              setState({ tooltip: false, keyboardFocus: false })
+              open()
+            }}
           >
             <Show
               when={props.input.code}
@@ -265,10 +344,10 @@ function WebFileCard(props: { input: FileLinkInput; resolvedPath?: string; direc
             <Tooltip.Content class="web-file-path-tooltip">
               {attached()
                 ? name()
-                : (/^(?:[a-z]:\/|\/)/i.test(path()) ? path() : `${props.directory.replace(/[\\/]$/, "")}/${path()}`).replaceAll(
-                    "/",
-                    props.directory.includes("\\") ? "\\" : "/",
-                  )}
+                : (/^(?:[a-z]:\/|\/)/i.test(path())
+                    ? path()
+                    : `${props.directory.replace(/[\\/]$/, "")}/${path()}`
+                  ).replaceAll("/", props.directory.includes("\\") ? "\\" : "/")}
             </Tooltip.Content>
           </Tooltip.Portal>
         </Tooltip>

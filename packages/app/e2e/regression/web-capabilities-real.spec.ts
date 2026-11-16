@@ -61,7 +61,7 @@ test.describe("Real local Web skills and MCP", () => {
           await editor.fill("Keep this unsent draft while the catalog loads")
           await expect(page.locator('[data-action="prompt-submit"]')).toBeDisabled()
           await editor.press("Enter")
-          await expect(page.getByText("Loading", { exact: true })).toBeVisible()
+          await expect(page.locator('.web-loading .web-loading-ring').first()).toBeVisible()
           await expect(editor).toHaveText("Keep this unsent draft while the catalog loads")
           expect(writes.some((path) => /\/(prompt|prompt_async|resume)$/.test(path))).toBe(false)
           catalog.resolve()

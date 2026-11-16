@@ -5,6 +5,7 @@ import { MessageResponse } from '../../components/MessageResponse.js'
 import { Box, Text } from '../../ink.js'
 import { useShortcutDisplay } from '../../keybindings/useShortcutDisplay.js'
 import { jsonParse } from '../../utils/slowOperations.js'
+import { truncateToWidth } from '../../utils/format.js'
 import { countCharInString } from '../../utils/stringUtils.js'
 import type { ThemeName } from '../../utils/theme.js'
 import { AgentPromptDisplay, AgentResponseDisplay } from '../AgentTool/UI.js'
@@ -35,8 +36,16 @@ export function renderToolUseMessage(input: Record<string, unknown>): string {
   return input.block === false ? 'non-blocking' : ''
 }
 
-export function renderToolUseTag(input: Record<string, unknown>): React.ReactNode {
-  return input.task_id ? <Text dimColor> {String(input.task_id)}</Text> : null
+export function renderToolUseTag(input: Record<string, unknown>, context?: { result?: unknown; detailed: boolean; columns?: number }): React.ReactNode {
+  if (typeof input.task_id !== 'string') return null
+  if (context?.detailed) return <Text dimColor> {input.task_id}</Text>
+  const result = context?.result
+  const task = result && typeof result === 'object' && 'task' in result ? result.task : undefined
+  if (!task || typeof task !== 'object' || !('description' in task) || typeof task.description !== 'string') return null
+  const label = task.description.replace(/\s+/g, ' ').trim()
+  if (!label || label === input.task_id || ('task_id' in task && label === task.task_id)) return null
+  const width = Math.min(72, (context?.columns ?? 100) - 32)
+  return width > 3 ? <Text dimColor> {truncateToWidth(label, width)}</Text> : null
 }
 
 export function renderToolUseProgressMessage(
@@ -70,7 +79,7 @@ export function renderToolUseRejectedMessage(): React.ReactNode {
 }
 
 export function renderToolUseErrorMessage(
-  result: unknown,
+  result: React.ComponentProps<typeof FallbackToolUseErrorMessage>['result'],
   options: { verbose: boolean },
 ): React.ReactNode {
   return <FallbackToolUseErrorMessage result={result} verbose={options.verbose} />

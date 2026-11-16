@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { createEffect, onCleanup, Show } from "solid-js"
 import { useDialogContext } from "@kobalte/core/dialog"
 import { createStore } from "solid-js/store"
@@ -138,7 +139,7 @@ export function DialogWebAddDirectory(props: {
         </Show>
         <div class="flex gap-2">
           <Button disabled={state.busy || !state.directory} onClick={() => void save()}>
-            {language.t(state.busy ? "common.loading" : "web.addDirectory.allow")}
+            {state.busy ? <WebLoading /> : language.t("web.addDirectory.allow")}
           </Button>
           <Button variant="ghost" disabled={state.busy} onClick={() => modal.close()}>
             {language.t("common.cancel")}

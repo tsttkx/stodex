@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { createEffect, createMemo, For, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { getDocument, GlobalWorkerOptions, type PDFDocumentProxy, type RenderTask } from "pdfjs-dist"
@@ -188,7 +189,9 @@ export default function WebPdfPreview(props: {
           </p>
         </Show>
         <Show when={!state.error && !state.ready}>
-          <p role="status">{language.t("common.loading")}</p>
+          <p>
+            <WebLoading fill />
+          </p>
         </Show>
         <Show when={state.ready && document}>
           {(pdf) => (
@@ -286,8 +289,8 @@ function PdfPage(props: {
     >
       <Show when={state.visible}>
         <Show when={state.loading && !state.error}>
-          <span class="web-pdf-page-status" role="status">
-            {language.t("common.loading")}
+          <span class="web-pdf-page-status">
+            <WebLoading />
           </span>
         </Show>
         <Show when={state.error}>

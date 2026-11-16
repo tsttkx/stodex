@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { PassThrough } from "node:stream"
 import React, { createRef } from "react"
 import type { Frame } from "../../core/frame.js"
-import { renderSync } from "../../index.js"
+import { isSynchronizedOutputSupported, renderSync } from "../../index.js"
 import instances from "../../core/instances.js"
 import { cellAt } from "../../core/screen.js"
 import { setAppCallbacks } from "../App.js"
@@ -92,7 +92,7 @@ test("partial-width scrolling does not emit a full-row DECSTBM scroll", async ()
   }
 })
 
-test("full-width scrolling keeps the CCB DECSTBM optimization", async () => {
+test("full-width scrolling uses DECSTBM only on terminals with synchronized output", async () => {
   const stdout = Object.assign(new PassThrough(), { columns: 20, rows: 10, isTTY: true })
   const stdin = Object.assign(new PassThrough(), {
     isTTY: true,
@@ -123,7 +123,7 @@ test("full-width scrolling keeps the CCB DECSTBM optimization", async () => {
     chunks.length = 0
     scrollRef.current?.scrollBy(1)
     await Bun.sleep(100)
-    expect(chunks.join("")).toMatch(/\x1b\[\d+;\d+r/)
+    expect(/\x1b\[\d+;\d+r/.test(chunks.join(""))).toBe(isSynchronizedOutputSupported())
   } finally {
     instance.unmount()
     instance.cleanup()

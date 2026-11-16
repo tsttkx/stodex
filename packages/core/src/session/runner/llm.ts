@@ -923,9 +923,7 @@ const layer = Layer.effect(
             }
           : scopedDefinitionTools
       // Legacy Workflow adapters keep their tool boundary; ordinary agents use named delegation.
-      const materializedTools = workflow
-        ? availableTools
-        : ToolRegistry.without(availableTools, new Set(["TeamCreate", "TeamDelete"]))
+      const materializedTools = workflow ? availableTools : ToolRegistry.without(availableTools, new Set(["TeamCreate", "TeamDelete"]))
       const scopedTools = forkTranscript?.toolNames
         ? ToolRegistry.without(
             materializedTools,
@@ -1491,28 +1489,37 @@ const layer = Layer.effect(
             return { status: "completed" as const, ...result }
           }
           const displayName = spawn.name ?? spawn.description
+          const resultFile = outputStore.taskFile?.(session.id, childID)
+          if (resultFile) yield* resultFile.prepare
           const notify = (input: {
             status: TaskNotification.Status
             summary: string
             result?: string
             usage?: { totalTokens: number; toolUses: number; durationMs: number }
           }) =>
-            Effect.uninterruptible(
-              SessionInput.admit(database.db, events, {
+            Effect.uninterruptible(Effect.gen(function* () {
+              const outputFile = resultFile
+                ? yield* resultFile.complete(input.result || input.summary).pipe(
+                    Effect.as(resultFile.path),
+                    Effect.tapError(error => Effect.logWarning("Could not save background agent result", error)),
+                    Effect.catch(() => Effect.succeed(undefined)),
+                  )
+                : undefined
+              yield* SessionInput.admit(database.db, events, {
                 id: SessionMessage.ID.make(`msg_task_notification_${childID}`),
                 sessionID: session.id,
                 prompt: Prompt.make({
                   text: TaskNotification.render({
                     taskID: childID,
                     ...(spawn.toolCallID ? { toolUseID: spawn.toolCallID } : {}),
-                    outputFile: `task:${childID}`,
+                    outputFile,
                     ...input,
                   }),
                 }),
                 delivery: "steer",
                 metadata: { origin: { kind: "task-notification" }, taskNotification: true },
-              }).pipe(Effect.ignore),
-            )
+              }).pipe(Effect.ignore)
+            }))
           const job = yield* backgroundJobs.start({
             id: childID,
             type: "task",
@@ -1569,8 +1576,8 @@ const layer = Layer.effect(
             agentId: childID,
             description: spawn.description,
             prompt: spawn.prompt,
-            outputFile: `task:${job.id}`,
-            canReadOutputFile: false,
+            outputFile: resultFile?.path ?? "",
+            canReadOutputFile: !!resultFile,
           }
         })
       const sendAgentMessage: NonNullable<Tool.Context["sendAgentMessage"]> = (input) =>
@@ -1629,7 +1636,15 @@ const layer = Layer.effect(
         entry.message.type === "assistant" && entry.message.content.some((part) => part.type === "tool" && part.id === commandCallID))
         ? subtask : undefined
       const toolOverrides = lastUser?.type === "user" ? lastUser.tools : undefined
-      const unfilteredToolMaterialization = singleResponse ? undefined : cacheSafeParams.toolUseContext.toolMaterialization
+      const cachedTools = singleResponse ? undefined : cacheSafeParams.toolUseContext.toolMaterialization
+      // A parent can launch a Static Workflow mid-turn. Its progress observer
+      // must follow current ownership, including when provider parameters are reused.
+      const hideTaskOutput = cachedTools?.definitions.some(tool => tool.name === "TaskOutput") &&
+        session.metadata?.staticWorkflow === undefined && !(yield* backgroundJobs.list()).some(job =>
+          job.metadata?.parentSessionId === session.id && job.metadata.coordinator_manages_planning === true)
+      const unfilteredToolMaterialization = cachedTools && hideTaskOutput
+        ? ToolRegistry.without(cachedTools, new Set(["TaskOutput"]))
+        : cachedTools
       const filtersTools = Object.values(toolOverrides ?? {}).includes(false)
       const filteredDefinitions = filtersTools
         ? unfilteredToolMaterialization?.definitions.filter((definition) => {
@@ -2566,7 +2581,6 @@ const layer = Layer.effect(
                         prompt: Prompt.make({ text: TaskNotification.render({
                           taskID: notification.taskID,
                           toolUseID: event.id,
-                          outputFile: `task:${notification.taskID}`,
                           summary: `Monitor event: "${notification.description}"`,
                           event: notification.text,
                         }) }),
@@ -2580,7 +2594,7 @@ const layer = Layer.effect(
                         prompt: Prompt.make({ text: TaskNotification.render({
                           taskID: info.id,
                           toolUseID: event.id,
-                          outputFile: typeof info.metadata?.outputFile === "string" ? info.metadata.outputFile : `task:${info.id}`,
+                          outputFile: typeof info.metadata?.outputFile === "string" ? info.metadata.outputFile : undefined,
                           status: info.status === "completed" ? "completed" : info.status === "cancelled" ? "killed" : "failed",
                           summary: info.type === "monitor"
                             ? `Monitor "${info.title ?? info.id}" ${info.status === "completed" ? "stream ended" : info.status === "cancelled" ? "stopped" : `script failed${info.exitCode === undefined ? "" : ` (exit ${info.exitCode})`}`}`

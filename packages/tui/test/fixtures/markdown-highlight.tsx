@@ -61,6 +61,22 @@ try {
   }
   if (!native) {
     const { AssistantThinkingMessage } = await import("../../src-claude/components/messages/AssistantThinkingMessage")
+    for (const streaming of [true, false]) {
+      const first = streaming ? "Live paragraph" : "Saved paragraph"
+      instance.rerender(<ThemeProvider initialState="dark">
+        <AssistantThinkingMessage streaming={streaming}
+          param={{ type: "thinking", thinking: first + " about this file.".repeat(10) + "\n\nSecond paragraph." }}
+          addMargin={false} isTranscriptMode verbose />
+      </ThemeProvider>)
+      await waitFor(() => rows().some(row => row.text.includes(first)))
+      const lines = rows().map(row => row.text.trimEnd())
+      const start = lines.findIndex(line => line.startsWith("∴ " + first))
+      assert(start >= 0)
+      assert.match(lines[start + 1]!, /^  \S/)
+      assert.equal(lines[start + 2], "")
+      assert.equal(lines[start + 3], "  Second paragraph.")
+      assert(!lines.some(line => line.includes("Thinking…")))
+    }
     const { marked } = await import("marked")
     const original = marked.lexer
     const lengths: number[] = []

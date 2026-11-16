@@ -233,10 +233,10 @@ test("copy picker selects a code block, downloads a browser file, and persists A
     .toBe(full)
   await expect(panel).not.toBeVisible()
   await submit(page, "/config")
-  const preference = page.getByRole("button", { name: "Always copy full response", exact: true })
-  await expect(preference).toHaveAttribute("aria-pressed", "true")
-  await preference.click()
-  await expect(preference).toHaveAttribute("aria-pressed", "false")
+  const preference = page.getByRole("switch", { name: "Always copy full response", exact: true })
+  await expect(preference).toBeChecked()
+  await preference.locator("..").locator('[data-slot="switch-control"]').click()
+  await expect(preference).not.toBeChecked()
   expect(data.config).toEqual({ copyFullResponse: false, editorMode: "vim", compaction: { auto: false } })
   expect(data.mutations().filter((request) => request.path === "/global/config")).toEqual([
     { method: "PATCH", origin: data.target, path: "/global/config", body: { copyFullResponse: true } },
@@ -265,11 +265,11 @@ test("a failed Settings preference reset keeps the confirmed value and unrelated
   data.config.copyFullResponse = true
   await submit(page, "/config")
   const row = page.locator('[data-web-setting="copyFullResponse"]')
-  const toggle = row.getByRole("button", { name: "Always copy full response", exact: true })
-  await expect(toggle).toHaveAttribute("aria-pressed", "true")
-  await toggle.click()
-  await expect(row.getByRole("status")).toHaveText("Save failed")
-  await expect(toggle).toHaveAttribute("aria-pressed", "true")
+  const toggle = row.getByRole("switch", { name: "Always copy full response", exact: true })
+  await expect(toggle).toBeChecked()
+  await toggle.locator("..").locator('[data-slot="switch-control"]').click()
+  await expect(page.getByRole("status").filter({ hasText: "Save failed" })).toBeVisible()
+  await expect(toggle).toBeChecked()
   expect(data.config).toEqual({ copyFullResponse: true, editorMode: "vim", compaction: { auto: false } })
   expect(data.mutations()).toEqual([
     { method: "PATCH", origin: data.target, path: "/global/config", body: { copyFullResponse: false } },
@@ -388,7 +388,7 @@ test("a background response after leaving its session does not open Agent View o
     await submit(page, "/bg")
     await expect.poll(() => data.requests.some((request) => request.path.endsWith("/background"))).toBe(true)
     await page.locator(".web-brand").click()
-    await expect(page).toHaveURL(/\/$/)
+    await expect(page).toHaveURL(/\/new-session(?:\?|$)/)
     data.gate.resolve()
     await expect.poll(() => data.state.backgrounded).toBe(true)
     await expect(page.locator(".web-agents")).toBeHidden()

@@ -1,8 +1,8 @@
-import { createEffect, createMemo, onCleanup, onMount, Show, Suspense, type ParentProps } from "solid-js"
+import { createEffect, createMemo, For, lazy, onCleanup, onMount, Show, Suspense, type ParentProps } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createMediaQuery } from "@solid-primitives/media"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
-import { useLocation, useNavigate } from "@solidjs/router"
+import { useLocation, useNavigate, useSearchParams } from "@solidjs/router"
 import { Icon } from "@stodex-ai/ui/v2/icon"
 import { IconButtonV2 } from "@stodex-ai/ui/v2/icon-button-v2"
 import { Mark } from "@stodex-ai/ui/logo"
@@ -25,6 +25,8 @@ import { WebSessionLoading } from "./web-session-loading"
 import "./web-layout.css"
 import "./web-messages.css"
 
+const ActivityCenter = lazy(() => import("./web-activity-center"))
+
 export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
   onMount(() => {
     // Message virtualization must not invalidate body-wide relational selectors.
@@ -42,6 +44,16 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
   const navigate = useNavigate()
   const location = useLocation()
   // Keep the reference columns on laptop widths; use a drawer on smaller screens.
+  const [query, setQuery] = useSearchParams<{ activity?: string; draftId?: string; directory?: string }>()
+  const activity = () => {
+    const value = query.activity
+    if (value === "status") return "usage"
+    if (value === "tasks" || value === "session-tasks" || value === "usage" || value === "stats") return value
+  }
+  const showActivity = (view?: ReturnType<typeof activity>) => {
+    setState("open", false)
+    setQuery({ activity: view }, { scroll: false, replace: !!activity() })
+  }
   const compact = createMediaQuery("(max-width: 1023px)")
   const [state, setState] = createStore({
     open: false,
@@ -118,6 +130,14 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
     const route = layout.route()
     return route.type === "session" ? route.sessionId : undefined
   })
+  const activityDirectory = () => {
+    const connection = agentServer()
+    if (!connection) return
+    const id = currentSessionID()
+    if (id) return global.ensureServerCtx(connection).sync.session.data.info[id]?.directory
+    const draft = tabs.store.find((tab) => tab.type === "draft" && tab.draftID === query.draftId && tab.server === ServerConnection.key(connection))
+    return draft?.type === "draft" ? draft.directory : query.directory
+  }
   const historyServer = createMemo<ServerConnection.Any | undefined>((previous) => {
     const current = agentServer()
     if (!previous || !current) return current ?? previous
@@ -158,6 +178,12 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
   }
 
   command.register("web.agents.open", () => [
+    ...(["usage", "tasks", "session-tasks", "stats"] as const).map((page) => ({
+      id: `web.activity.${page}`,
+      title: language.t(page.includes("tasks") ? "web.activity.tasks" : "web.activity.usage"),
+      hidden: true,
+      onSelect: () => showActivity(page),
+    })),
     {
       id: "web.agents.open",
       title: language.t("web.agents.title"),
@@ -251,6 +277,34 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
           <button class="web-brand" type="button" aria-label={language.t("command.session.new")} onClick={newSession}>
             <Mark class="w-5 h-6" />
           </button>
+          <IconButtonV2
+            data-action="agent-manager"
+            icon={<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="9" cy="8" r="3" /><path d="M3 19v-1a6 6 0 0 1 12 0v1M15.5 5.5a3 3 0 0 1 0 5.8M18 14a5 5 0 0 1 3 4.6" />
+            </svg>}
+            size="large"
+            variant="ghost-muted"
+            aria-pressed={query.activity === "agents"}
+            aria-label={language.t("web.agents.manager.title")}
+            title={language.t("web.agents.manager.command")}
+            disabled={!command.options.some((option) => option.id === "web.agents.manager" && !option.disabled)}
+            onClick={() => {
+              close()
+              command.trigger("web.agents.manager")
+            }}
+          />
+          <For each={["tasks", "usage"] as const}>
+            {(page) => <IconButtonV2
+              data-action={`activity-${page}`}
+              icon={<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                {page === "tasks" ? <><rect x="3.5" y="4" width="17" height="16" rx="3.5"/><path d="m7.5 9 3 3-3 3m5 .2h4"/></> : <><path d="M4 19.5h16M6.5 15v-4m5.5 4V4.5m5.5 10.5V8"/></>}
+              </svg>}
+              size="large" variant="ghost-muted" aria-pressed={page === "tasks" ? activity()?.includes("tasks") : !!activity() && !activity()?.includes("tasks")}
+              title={language.t(`web.activity.${page}`)} aria-label={language.t(`web.activity.${page}`)}
+              disabled={!agentServer()} onClick={() => showActivity(page)}
+            />}
+          </For>
           <div class="flex-1" />
           <IconButtonV2
             icon={<Icon name="settings-gear" />}
@@ -358,7 +412,7 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
             grouped={state.grouped}
             currentSessionID={currentSessionID()}
             visible={!state.agents && (compact() ? state.open : !preferences.collapsed)}
-            onNavigate={close}
+            onNavigate={() => { close(); if (activity()) showActivity() }}
           />
         </div>
         <Show when={state.agents}>
@@ -385,6 +439,7 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
         </Show>
       </aside>
       <div class="web-main" inert={compact() && state.open}>
+        <div style={{ display: "contents", visibility: activity() ? "hidden" : undefined }} inert={!!activity()} aria-hidden={activity() ? "true" : undefined}>
         <Titlebar
           update={props.update}
           navigation={{
@@ -408,6 +463,16 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
           </main>
           <div id="stodex-web-browser-sidebar" />
         </div>
+        </div>
+        <Show when={activity() && agentServer()} keyed>
+          {(connection) => <div class="web-activity-surface">
+            <Suspense fallback={<WebSessionLoading />}>
+              <ActivityCenter page={activity()!} connection={connection} sessionID={currentSessionID()}
+                directory={activityDirectory()}
+                onPage={showActivity} onClose={() => showActivity()} />
+            </Suspense>
+          </div>}
+        </Show>
       </div>
     </div>
   )

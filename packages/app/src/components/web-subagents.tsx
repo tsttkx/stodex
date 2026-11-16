@@ -1,13 +1,19 @@
+import { WebLoading } from "@/components/web-loading"
 import { WebSessionDetailsPopover } from "./web-session-details-popover"
 import { createEffect, createMemo, For, lazy, on, onCleanup, Show, Suspense } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Portal } from "solid-js/web"
 import { useQuery } from "@tanstack/solid-query"
 import { IconButton } from "@stodex-ai/ui/icon-button"
+import type { Part } from "@stodex-ai/sdk/v2/client"
+import { ordinaryAgentMessage } from "@stodex-ai/schema/agent-message-display"
+import { adaptSessionMessages } from "@/context/session-v2-messages"
+import { webAgentActivity } from "@/utils/web-activity"
 import type { DirectorySDK } from "@/context/sdk"
 import type { ServerSync } from "@/context/server-sync"
 import { useLanguage } from "@/context/language"
 import { formatServerError } from "@/utils/server-errors"
+import { showToast } from "@/utils/toast"
 import { subagentStatus, type WebSubagent } from "@/utils/web-subagents"
 import { getRelativeTime } from "@/utils/time"
 import { useTitlebarRightMount } from "./titlebar"
@@ -28,6 +34,8 @@ const Workflows = lazy(() =>
 )
 
 type Props = {
+  requestedAgent?: { id: string }
+  onAgentRequestHandled?: () => void
   sdk: DirectorySDK
   sync: ServerSync
   sessionID: string
@@ -52,6 +60,8 @@ export function WebSubagents(props: Props) {
         return (
           <Suspense>
             <SessionSubagents
+              requestedAgent={props.requestedAgent}
+              onAgentRequestHandled={props.onAgentRequestHandled}
               {...target}
               opened={props.opened}
               kind={props.kind}
@@ -217,10 +227,10 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
   })
   const countLabel = createMemo(() => {
     const entries = subagentEntries()
-    const active = entries.filter(entry => entry.active).length
+    const active = entries.filter((entry) => entry.active).length
     const done = entries.length - active
     if (!done) return active + " " + language.t("web.subagents.active")
-    if (!active && entries.every(entry => entry.task.outcome?.status === "completed"))
+    if (!active && entries.every((entry) => entry.task.outcome?.status === "completed"))
       return language.t("web.subagents.completedCount", { count: done })
     if (!active) return done + " " + language.t("web.subagents.done")
     return language.t("web.subagents.count", { active, done })
@@ -255,6 +265,78 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
   const done = createMemo(() => entries().filter((entry) => !entry.active))
   const rows = createMemo(() => new Map(entries().map((entry) => [entry.key, entry])))
   const byID = createMemo(() => new Map(all().map((task) => [task.childID, task])))
+  const selectTask = (task: WebSubagent) => {
+    if (task.state !== "preparing") void props.sync.session.sync(task.childID).catch(() => {})
+    setState({ selected: task, workflow: "", selection: `agent:${task.childID}` })
+  }
+  // A resumed child receives a new task ID. Older completion receipts only
+  // carry the previous ID, which the current roster no longer lists.
+  const historicalChildren = new Map<string, string>()
+  const remember = (parts: readonly Part[]) => {
+    for (const part of parts) {
+      const agent = part.type === "text" ? ordinaryAgentMessage(part) : webAgentActivity(part)
+      if (agent?.childID) historicalChildren.set(agent.id, agent.childID)
+    }
+  }
+  async function resolveTask(id: string, signal: AbortSignal) {
+    const match = (task: WebSubagent) =>
+      task.taskID === id || task.childID === id || task.childID === historicalChildren.get(id)
+    const current = all().find(match)
+    if (current) return current
+    for (const message of props.sync.session.data.message[props.sessionID] ?? [])
+      remember(props.sync.session.parts(message.id))
+    const loaded = all().find(match)
+    if (loaded) return loaded
+    const roster = (await tasks.refetch({ cancelRefetch: false })).data ?? []
+    const fresh = roster.find(match)
+    if (fresh || !roster.length || !id.startsWith("task_")) return fresh
+    const cursors = new Set<string>()
+    let cursor: string | undefined
+    do {
+      signal.throwIfAborted()
+      const page = await props.sdk.client.v2.session.messages(
+        { sessionID: props.sessionID, limit: 64, ...(cursor ? { cursor } : { order: "desc" as const }) },
+        { signal, throwOnError: true },
+      )
+      const candidates = page.data.data.filter((message) =>
+        message.type === "user"
+          ? message.metadata?.ordinaryTaskProgress === true
+          : message.type === "assistant" &&
+            message.content.some((block) => block.type === "tool" && /^(agent|task)$/i.test(block.name)),
+      )
+      for (const item of adaptSessionMessages(candidates, undefined)) remember(item.parts)
+      const found = roster.find(match)
+      if (found) return found
+      cursor = page.data.cursor?.next
+      if (cursor && cursors.has(cursor)) return
+      if (cursor) cursors.add(cursor)
+    } while (cursor)
+  }
+  createEffect(
+    on(
+      () => (props.opened ? props.requestedAgent : undefined),
+      (request) => {
+        if (!request) return
+        const controller = new AbortController()
+        onCleanup(() => controller.abort())
+        const active = () =>
+          !controller.signal.aborted && props.requestedAgent === request && props.current() && props.opened
+        void resolveTask(request.id, controller.signal).then(
+          (task) => {
+            if (!active()) return
+            if (task) selectTask(task)
+            else showToast({ title: language.t("web.subagents.unavailable") })
+            props.onAgentRequestHandled?.()
+          },
+          (error) => {
+            if (!active()) return
+            showToast({ title: formatServerError(error, language.t) })
+            props.onAgentRequestHandled?.()
+          },
+        )
+      },
+    ),
+  )
   const status = (task: WebSubagent) =>
     subagentStatus(
       task,
@@ -326,11 +408,7 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
           <span class="web-subagents-avatars" aria-hidden="true">
             <For each={subagentEntries().slice(0, 4)}>{(entry) => <WebSubagentIcon seed={entry.name} />}</For>
           </span>
-          <span>
-            {queryError() && !subagentEntries().length
-              ? language.t("web.subagents.title")
-              : countLabel()}
-          </span>
+          <span>{queryError() && !subagentEntries().length ? language.t("web.subagents.title") : countLabel()}</span>
         </button>
       </WebSessionCardSection>
     </WebSessionCard>
@@ -394,7 +472,13 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
         </header>
       </Show>
       <Show when={state.workflow}>
-        <Suspense fallback={<p role="status">{language.t("common.loading")}</p>}>
+        <Suspense
+          fallback={
+            <p>
+              <WebLoading fill />
+            </p>
+          }
+        >
           <Workflows
             sdk={props.sdk}
             sync={props.sync}
@@ -469,13 +553,23 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
                                 data-run-id={entry().workflow?.id}
                                 data-status={entry().workflow?.status}
                                 title={`${entry().task?.description ?? entry().workflow?.description ?? entry().name}\n${label()}`}
-                                onPointerEnter={() => { if (entry().task) void Detail.preload().catch(() => {}) }}
-                                onFocus={() => { if (entry().task) void Detail.preload().catch(() => {}) }}
+                                onPointerEnter={() => {
+                                  if (entry().task) void Detail.preload().catch(() => {})
+                                }}
+                                onFocus={() => {
+                                  if (entry().task) void Detail.preload().catch(() => {})
+                                }}
                                 onClick={(event) => {
                                   const task = entry().task
                                   // Start the selected transcript while its lazy view is loading.
                                   // The view joins this read and owns errors and stale-cache refreshes.
-                                  if (task && task.state !== "preparing") void props.sync.session.sync(task.childID).catch(() => {})
+                                  if (task) {
+                                    setState(
+                                      "scroll",
+                                      event.currentTarget.closest(".web-subagents-list")?.scrollTop ?? state.scroll,
+                                    )
+                                    return selectTask(task)
+                                  }
                                   setState({
                                     scroll:
                                       event.currentTarget.closest(".web-subagents-list")?.scrollTop ?? state.scroll,
@@ -508,19 +602,24 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
                     </For>
                     <Show when={!(group === "active" ? active() : done()).length}>
                       <p class="web-subagents-empty" role="status">
-                        {tasks.isLoading || teammates.isLoading || workflows.query.isLoading
-                          ? language.t("common.loading")
-                          : language.t(group === "active" ? "web.background.emptyActive" : "web.background.emptyDone")}
+                        {tasks.isLoading || teammates.isLoading || workflows.query.isLoading ? (
+                          <WebLoading />
+                        ) : (
+                          language.t(group === "active" ? "web.background.emptyActive" : "web.background.emptyDone")
+                        )}
                       </p>
                     </Show>
-                    <Show when={group === "done" && done().length > state.limit}>
+                    <Show when={group === "done" && done().length > 10}>
                       <button
                         type="button"
                         class="web-subagents-more"
                         data-action="subagents-more"
-                        onClick={() => setState("limit", (value) => value + 10)}
+                        aria-expanded={state.limit > 10}
+                        onClick={() => setState("limit", (value) => (value < done().length ? value + 10 : 10))}
                       >
-                        {language.t("web.subagents.showMore", { count: Math.min(10, done().length - state.limit) })}
+                        {state.limit < done().length
+                          ? language.t("web.subagents.showMore", { count: Math.min(10, done().length - state.limit) })
+                          : language.t("web.sessionCard.showLess")}
                       </button>
                     </Show>
                   </section>

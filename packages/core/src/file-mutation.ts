@@ -2,7 +2,7 @@ export * as FileMutation from "./file-mutation"
 
 import { makeLocationNode } from "./effect/app-node"
 import { Context, Effect, Layer, Option, Schema } from "effect"
-import { dirname } from "path"
+import { dirname, join, relative, sep } from "path"
 import { KeyedMutex } from "./effect/keyed-mutex"
 import { FSUtil } from "./fs-util"
 import { EventV2 } from "./event"
@@ -11,6 +11,7 @@ import { FileSystemWatcher } from "@stodex-ai/schema/filesystem-watcher"
 import { FileMutationHooks } from "./file-mutation-hooks"
 
 export interface Target {
+  readonly workspaceRoot?: string
   readonly canonical: string
   readonly resource: string
 }
@@ -97,6 +98,31 @@ const layer = Layer.effect(
       <A, E, R>(effect: Effect.Effect<A, E, R>) =>
         locks.withLock(target.canonical)(Effect.uninterruptible(effect))
 
+    const writeWithParents = Effect.fnUntraced(function* (target: Target, content: string | Uint8Array, flag: "w" | "wx") {
+      const write = typeof content === "string"
+        ? fs.writeFileString(target.canonical, content, { flag })
+        : fs.writeFile(target.canonical, content, { flag })
+      yield* write.pipe(
+        Effect.catchReason("PlatformError", "NotFound", () =>
+          ensureParents(target).pipe(Effect.andThen(write)),
+        ),
+      )
+    })
+
+    const ensureParents = Effect.fnUntraced(function* (target: Target) {
+      const parent = dirname(target.canonical)
+      if (target.workspaceRoot === undefined) return yield* fs.ensureDir(parent)
+      if (!FSUtil.contains(target.workspaceRoot, parent)) return
+      // Permission can arrive after deletion. Only mkdir below the original root.
+      let directory = target.workspaceRoot
+      for (const segment of relative(directory, parent).split(sep).filter(Boolean)) {
+        directory = join(directory, segment)
+        yield* fs.makeDirectory(directory).pipe(
+          Effect.catchReason("PlatformError", "AlreadyExists", () => Effect.void),
+        )
+      }
+    })
+
     const writeResult = (
       target: Target,
       existed: boolean,
@@ -135,7 +161,7 @@ const layer = Layer.effect(
       withTargetLock(input.target)(
         Effect.gen(function* () {
           const existed = yield* fs.exists(input.target.canonical)
-          yield* fs.writeWithDirs(input.target.canonical, input.content)
+          yield* writeWithParents(input.target, input.content, "w")
           yield* publishUpdated(input.target, existed ? "change" : "add")
           const diagnostics = typeof input.content === "string"
             ? yield* notifyTextWrite({ target: input.target, content: input.content, operation: existed ? "change" : "add" })
@@ -152,12 +178,9 @@ const layer = Layer.effect(
           const current = yield* fs
             .readFile(input.target.canonical)
             .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(undefined)))
-          yield* fs.writeWithDirs(
-            input.target.canonical,
-            joinBom(next.text, Boolean(current && hasUtf8Bom(current)) || next.bom),
-          )
-          yield* publishUpdated(input.target, current !== undefined ? "change" : "add")
           const content = joinBom(next.text, Boolean(current && hasUtf8Bom(current)) || next.bom)
+          yield* writeWithParents(input.target, content, "w")
+          yield* publishUpdated(input.target, current !== undefined ? "change" : "add")
           const diagnostics = yield* notifyTextWrite({
             target: input.target,
             content,
@@ -189,14 +212,7 @@ const layer = Layer.effect(
     const create = Effect.fn("FileMutation.create")((input: WriteInput) =>
       withTargetLock(input.target)(
         Effect.gen(function* () {
-          const write =
-            typeof input.content === "string"
-              ? fs.writeFileString(input.target.canonical, input.content, { flag: "wx" })
-              : fs.writeFile(input.target.canonical, input.content, { flag: "wx" })
-          yield* write.pipe(
-            Effect.catchReason("PlatformError", "NotFound", () =>
-              fs.ensureDir(dirname(input.target.canonical)).pipe(Effect.andThen(write)),
-            ),
+          yield* writeWithParents(input.target, input.content, "wx").pipe(
             Effect.catchReason("PlatformError", "AlreadyExists", () =>
               Effect.fail(new TargetExistsError({ path: input.target.canonical })),
             ),

@@ -6285,6 +6285,8 @@ describe("SessionRunnerLLM", () => {
             provenance: { taskNotification: true, workflowNotification: true, origin: { kind: "task-notification" } },
           })
         if (boundary === "progress") {
+          const jobs = yield* BackgroundJob.Service
+          yield* jobs.start({ type: "task", title: "Static run", metadata: { parentSessionId: sessionID, coordinator_manages_planning: true }, run: Effect.never })
           const registry = yield* ToolRegistry.Service
           yield* registry.register({
             TaskOutput: Tool.make({
@@ -7871,7 +7873,7 @@ describe("SessionRunnerLLM", () => {
         routedResponses.set("repl_main_thread", [[
           LLMEvent.stepStart({ index: 0 }),
           LLMEvent.toolCall({ id: "stop-previous-task", name: "TaskStop", input: { task_id: job.id } }),
-          LLMEvent.toolCall({ id: "read-previous-task", name: "TaskOutput", input: { task_id: job.id, block: true } }),
+          LLMEvent.toolCall({ id: "read-previous-task", name: "read", input: { path: job.metadata?.outputFile } }),
           LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }), LLMEvent.finish({ reason: "tool-calls" }),
         ], fragmentFixture("text", "old-result-parent", ["The previous task result is preserved."]).completeEvents])
         yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Stop and inspect only the previous task" }), resume: false })
@@ -7881,7 +7883,7 @@ describe("SessionRunnerLLM", () => {
           .toMatchObject({ state: { status: "completed", structured: { task_id: job.id, stopped: false } } })
         expect(previousResults.find((part) => part.type === "tool" && part.id === "read-previous-task"))
           .toMatchObject({ state: { status: "completed", structured: {
-            retrieval_status: "success", task: { task_id: job.id, status: "completed", output: "The entry point is src/parser.ts." },
+            content: expect.stringContaining("The entry point is src/parser.ts."),
           } } })
         expect((yield* execution.active).has(childID)).toBe(true)
         expect((yield* jobs.get(next.id))?.status).toBe("running")
@@ -7911,7 +7913,7 @@ describe("SessionRunnerLLM", () => {
         }
         routedResponses.set("repl_main_thread", [[
           LLMEvent.stepStart({ index: 0 }),
-          LLMEvent.toolCall({ id: "read-followup-task", name: "TaskOutput", input: { task_id: next.id, block: true } }),
+          LLMEvent.toolCall({ id: "read-followup-task", name: "read", input: { path: next.metadata?.outputFile } }),
           ...(scenario === "followup-retry" ? [LLMEvent.toolCall({ id: "replay-followup", name: "ReplayMessage", input: {} })] : []),
           LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }), LLMEvent.finish({ reason: "tool-calls" }),
         ], fragmentFixture("text", "new-result-parent", ["Caller verification is complete."]).completeEvents])
@@ -7920,7 +7922,7 @@ describe("SessionRunnerLLM", () => {
         expect((yield* session.context(sessionID)).flatMap((message) => message.type === "assistant" ? message.content : [])
           .find((part) => part.type === "tool" && part.id === "read-followup-task"))
           .toMatchObject({ state: { status: "completed", structured: {
-            retrieval_status: "success", task: { task_id: next.id, status: "completed", output: "Verified parser callers." },
+            content: expect.stringContaining("Verified parser callers."),
           } } })
         expect(requests.filter((request) => request.querySource === "agent:builtin:general")).toHaveLength(2)
         if (scenario === "followup-retry") {

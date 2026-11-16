@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { createMemo, createResource, createSignal, Show, type JSX } from "solid-js"
 import type { SnapshotFileDiff, VcsFileDiff } from "@stodex-ai/sdk/v2"
 import {
@@ -228,8 +229,7 @@ function ReviewPanelV2Sidebar(props: {
         when={props.diffsReady()}
         fallback={
           <div class="px-2 py-2 text-12-regular text-text-weak">
-            {language.t("common.loading")}
-            {language.t("common.loading.ellipsis")}
+            <WebLoading fill />
           </div>
         }
       >
