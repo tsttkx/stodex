@@ -106,37 +106,40 @@ test("starts with an empty native profile", async ({}, info) => {
               }, 20000)
             : undefined
         try {
-          const state = await desktop.application.evaluate(async ({ BrowserWindow }, enabled) => {
+          const transition = await desktop.application.evaluateHandle(({ BrowserWindow }, enabled) => {
             const win = BrowserWindow.getAllWindows()[0]
-            const event = enabled ? "enter-full-screen" : "leave-full-screen"
-            await new Promise<void>((resolve, reject) => {
-              const complete = () => {
-                clearTimeout(timer)
-                resolve()
-              }
-              const timer = setTimeout(() => {
-                win.removeListener("enter-full-screen", complete)
-                win.removeListener("leave-full-screen", complete)
-                reject(
-                  new Error(
-                    `Native ${event} timed out: ${JSON.stringify({
-                      focused: win.isFocused(),
-                      visible: win.isVisible(),
-                      fullscreen: win.isFullScreen(),
-                      bounds: win.getBounds(),
-                    })}`,
-                  ),
-                )
-              }, 30000)
-              if (enabled) win.once("enter-full-screen", complete)
-              if (!enabled) win.once("leave-full-screen", complete)
-              // Dispatch through the normal event loop, as native menu actions do.
-              setImmediate(() => win.setFullScreen(enabled))
-            })
-            return { focused: win.isFocused(), fullscreen: win.isFullScreen(), bounds: win.getBounds() }
+            const state = { completed: false }
+            const complete = () => {
+              state.completed = true
+            }
+            if (enabled) win.once("enter-full-screen", complete)
+            if (!enabled) win.once("leave-full-screen", complete)
+            // Return from the inspector before AppKit begins the transition.
+            setImmediate(() => win.setFullScreen(enabled))
+            return { win, state }
           }, enabled)
-          console.log(`DESKTOP_FULLSCREEN ${JSON.stringify(state)}`)
-          expect(state.fullscreen).toBe(enabled)
+          await expect
+            .poll(
+              () =>
+                transition.evaluate((value) => ({
+                  completed: value.state.completed,
+                  fullscreen: value.win.isFullScreen(),
+                  focused: value.win.isFocused(),
+                  visible: value.win.isVisible(),
+                })),
+              { timeout: 30000 },
+            )
+            .toMatchObject({ completed: true, fullscreen: enabled })
+          console.log(
+            `DESKTOP_FULLSCREEN ${JSON.stringify(
+              await transition.evaluate((value) => ({
+                completed: value.state.completed,
+                fullscreen: value.win.isFullScreen(),
+                bounds: value.win.getBounds(),
+              })),
+            )}`,
+          )
+          await transition.dispose()
           if (enabled) return await expect(chrome).toBeHidden()
           await expect(chrome).toBeVisible()
         } finally {
