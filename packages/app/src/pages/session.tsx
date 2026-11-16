@@ -2622,6 +2622,7 @@ export default function Page() {
                     openReviewPanel()
                   }}
                   floatingComposerChanges={floatingComposerChanges()}
+                  reverting={reverting()}
                   scroll={ui.scroll}
                   onResumeScroll={resumeScroll}
                   onPauseAutoScroll={() => {

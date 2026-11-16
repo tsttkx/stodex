@@ -282,6 +282,7 @@ export function MessageTimeline(props: {
   actions?: UserActions
   onOpenReview?: (file?: string, turn?: { messageID: string; diffs: SummaryDiff[] }) => void
   floatingComposerChanges?: boolean
+  reverting?: boolean
   scroll: { overflow: boolean; bottom: boolean; jump: boolean }
   onResumeScroll: () => void
   setScrollRef: (el: HTMLDivElement | undefined) => void
@@ -626,13 +627,23 @@ export function MessageTimeline(props: {
       // admits a reply space; restored historical content must not start a new turn.
       if (previous && (message.created < previous.created || (message.created === previous.created && message.id < previous.id))) return
       newestPrompt = { id: message.id, created: message.created }
-      pendingReply = previous && webLayout() && !prepend.loading && props.shouldAnchorBottom() ? message.id : undefined
-      if (message.id !== replySpace.messageID) setReplySpace({ messageID: undefined, size: 0 })
+      // Reserve below the new prompt even while the reader is inspecting history.
+      // The host owns following; replacing the old space before parts arrive
+      // shrinks the scroll range and lets the browser clamp the reading position.
+      pendingReply = previous && webLayout() && !prepend.loading ? message.id : undefined
     }
     if (!message.indexed || message.id !== pendingReply || message.id === replySpace.messageID) return
     setReplySpace("messageID", message.id)
     updateReplySpace(virtualizer)
   }))
+  createEffect(() => {
+    const id = replySpace.messageID
+    // A message may only be hidden optimistically until its rewind finishes.
+    if (!id || props.reverting || messageByID().has(id)) return
+    // Undo/removal retires this turn. Redo restores history, not a new admission.
+    pendingReply = undefined
+    setReplySpace({ messageID: undefined, size: 0 })
+  })
   const resizeItem = virtualizer.resizeItem
   let resizeAnchorFrame: number | undefined
   const anchorResizedBottom = () => {
