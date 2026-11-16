@@ -59,6 +59,8 @@ jobs:
         working-directory: packages/core
         run: bun test --timeout 30000 test/database-path.test.ts
       - run: bun run build
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
       - run: bun run test:e2e
       - name: Package
         run: bunx electron-builder ${{ matrix.flags }} --publish never --config electron-builder.config.ts
