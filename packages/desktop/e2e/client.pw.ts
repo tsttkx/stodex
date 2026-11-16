@@ -78,10 +78,26 @@ test("starts with an empty native profile", async ({}, info) => {
     expect(await desktop.page.evaluate(() =>
       (navigator as Navigator & { windowControlsOverlay?: { visible: boolean } }).windowControlsOverlay?.visible,
     )).toBe(true)
-    await desktop.application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setFullScreen(true))
-    await expect(chrome).toBeHidden()
-    await desktop.application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setFullScreen(false))
-    await expect(chrome).toBeVisible()
+    await test.step("enter native fullscreen completely", async () => {
+      await desktop.application.evaluate(async ({ BrowserWindow }) => {
+        const win = BrowserWindow.getAllWindows()[0]
+        await new Promise<void>((resolve) => {
+          win.once("enter-full-screen", () => resolve())
+          win.setFullScreen(true)
+        })
+      })
+      await expect(chrome).toBeHidden()
+    })
+    await test.step("leave native fullscreen completely", async () => {
+      await desktop.application.evaluate(async ({ BrowserWindow }) => {
+        const win = BrowserWindow.getAllWindows()[0]
+        await new Promise<void>((resolve) => {
+          win.once("leave-full-screen", () => resolve())
+          win.setFullScreen(false)
+        })
+      })
+      await expect(chrome).toBeVisible()
+    })
     expect(desktop.errors).toEqual([])
   } finally {
     await evidence(
