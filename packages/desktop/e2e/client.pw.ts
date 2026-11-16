@@ -1,5 +1,6 @@
 import { _electron, expect, test, type TestInfo } from "@playwright/test"
 import { createRequire } from "node:module"
+import { execFile } from "node:child_process"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { resolve } from "node:path"
 import { fixture } from "../../app/e2e/smoke/session-timeline.fixture"
@@ -93,38 +94,54 @@ test("starts with an empty native profile", async ({}, info) => {
     for (const enabled of [true, false]) {
       await test.step(`${enabled ? "enter" : "leave"} native fullscreen completely`, async () => {
         console.log(`DESKTOP_FULLSCREEN ${enabled ? "enter" : "leave"} requested`)
-        const state = await desktop.application.evaluate(async ({ BrowserWindow }, enabled) => {
-          const win = BrowserWindow.getAllWindows()[0]
-          const event = enabled ? "enter-full-screen" : "leave-full-screen"
-          await new Promise<void>((resolve, reject) => {
-            const complete = () => {
-              clearTimeout(timer)
-              resolve()
-            }
-            const timer = setTimeout(() => {
-              win.removeListener("enter-full-screen", complete)
-              win.removeListener("leave-full-screen", complete)
-              reject(
-                new Error(
-                  `Native ${event} timed out: ${JSON.stringify({
-                    focused: win.isFocused(),
-                    visible: win.isVisible(),
-                    fullscreen: win.isFullScreen(),
-                    bounds: win.getBounds(),
-                  })}`,
-                ),
-              )
-            }, 30000)
-            if (enabled) win.once("enter-full-screen", complete)
-            if (!enabled) win.once("leave-full-screen", complete)
-            win.setFullScreen(enabled)
-          })
-          return { focused: win.isFocused(), fullscreen: win.isFullScreen(), bounds: win.getBounds() }
-        }, enabled)
-        console.log(`DESKTOP_FULLSCREEN ${JSON.stringify(state)}`)
-        expect(state.fullscreen).toBe(enabled)
-        if (enabled) return await expect(chrome).toBeHidden()
-        await expect(chrome).toBeVisible()
+        const pid = await desktop.application.evaluate(() => process.pid)
+        const sample =
+          process.platform === "darwin"
+            ? setTimeout(() => {
+                execFile(
+                  "/usr/bin/sample",
+                  [String(pid), "2", "-file", info.outputPath("native-fullscreen.sample.txt")],
+                  () => {},
+                )
+              }, 20000)
+            : undefined
+        try {
+          const state = await desktop.application.evaluate(async ({ BrowserWindow }, enabled) => {
+            const win = BrowserWindow.getAllWindows()[0]
+            const event = enabled ? "enter-full-screen" : "leave-full-screen"
+            await new Promise<void>((resolve, reject) => {
+              const complete = () => {
+                clearTimeout(timer)
+                resolve()
+              }
+              const timer = setTimeout(() => {
+                win.removeListener("enter-full-screen", complete)
+                win.removeListener("leave-full-screen", complete)
+                reject(
+                  new Error(
+                    `Native ${event} timed out: ${JSON.stringify({
+                      focused: win.isFocused(),
+                      visible: win.isVisible(),
+                      fullscreen: win.isFullScreen(),
+                      bounds: win.getBounds(),
+                    })}`,
+                  ),
+                )
+              }, 30000)
+              if (enabled) win.once("enter-full-screen", complete)
+              if (!enabled) win.once("leave-full-screen", complete)
+              // Dispatch through the normal event loop, as native menu actions do.
+              setImmediate(() => win.setFullScreen(enabled))
+            })
+            return { focused: win.isFocused(), fullscreen: win.isFullScreen(), bounds: win.getBounds() }
+          }, enabled)
+          console.log(`DESKTOP_FULLSCREEN ${JSON.stringify(state)}`)
+          expect(state.fullscreen).toBe(enabled)
+          if (enabled) return await expect(chrome).toBeHidden()
+          await expect(chrome).toBeVisible()
+        } finally {
+          clearTimeout(sample)
+        }
       })
     }
     expect(desktop.errors).toEqual([])

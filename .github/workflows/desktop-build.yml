@@ -91,4 +91,5 @@ jobs:
             packages/desktop/test-results/desktop/**/desktop-long-conversation.json
             packages/desktop/test-results/desktop/**/empty-profile-state.json
             packages/desktop/test-results/desktop/**/desktop-session-details.json
+            packages/desktop/test-results/desktop/**/native-fullscreen.sample.txt
           if-no-files-found: ignore
