@@ -3,7 +3,7 @@ import { useSearchParams } from "@solidjs/router"
 import { useLocal } from "@/context/local"
 import { useSDK } from "@/context/sdk"
 import { usePermission } from "@/context/permission"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { ModelEffort } from "@stodex-ai/schema/model-effort"
 import { showToast } from "@/utils/toast"
@@ -119,7 +119,7 @@ export function useWebContextPlanEffortCommands() {
     )
   }
   command.register("web.context-plan-effort", () =>
-    platform.platform !== "web"
+    !isWebInterface(platform)
       ? []
       : [
           {

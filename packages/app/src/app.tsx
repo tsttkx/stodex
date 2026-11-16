@@ -44,7 +44,7 @@ import { LayoutProvider, useLayout } from "@/context/layout"
 import { ModelsProvider } from "@/context/models"
 import { NotificationProvider } from "@/context/notification"
 import { PermissionProvider } from "@/context/permission"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { PromptProvider } from "@/context/prompt"
 import { ServerConnection, ServerProvider, serverName, useServer } from "@/context/server"
 import { SettingsProvider, useSettings } from "@/context/settings"
@@ -135,7 +135,7 @@ const SessionRoute = () => {
   })
 
   return (
-    <Show when={platform.platform !== "web" || !settings.general.newLayoutDesigns() || params.id || search.draftId}>
+    <Show when={!isWebInterface(platform) || !settings.general.newLayoutDesigns() || params.id || search.draftId}>
       <SessionRouteErrorBoundary sessionID={params.id}>
         <WebSessionTransport>
           <SessionPage />
@@ -215,7 +215,9 @@ function AppSettings(props: ParentProps) {
   const language = useLanguage()
   return (
     <SettingsProvider
-      fontClient={() => server.current && server.isLocal() ? global.ensureServerCtx(server.current).sdk.client : undefined}
+      fontClient={() =>
+        server.current && server.isLocal() ? global.ensureServerCtx(server.current).sdk.client : undefined
+      }
       onFontSaveError={() => showToast({ variant: "error", title: language.t("web.settings.fontSyncFailed") })}
     >
       {props.children}
@@ -683,15 +685,17 @@ function Routes(props: { serverScoped?: JSX.Element }) {
     <>
       <Route
         component={(routeProps) =>
-          platform.platform === "web" && settings.general.newLayoutDesigns()
-            ? routeProps.children
-            : <LegacyServerLayout serverScoped={props.serverScoped}>{routeProps.children}</LegacyServerLayout>
+          isWebInterface(platform) && settings.general.newLayoutDesigns() ? (
+            routeProps.children
+          ) : (
+            <LegacyServerLayout serverScoped={props.serverScoped}>{routeProps.children}</LegacyServerLayout>
+          )
         }
       >
         <Show when={!settings.general.newLayoutDesigns()}>
           {
             <>
-              <Route path="/" component={platform.platform === "web" ? WebStart : LegacyHome} />
+              <Route path="/" component={isWebInterface(platform) ? WebStart : LegacyHome} />
               <Route path="/server/:serverKey/session/:id" component={LegacyTargetSessionRoute} />
             </>
           }
@@ -702,7 +706,7 @@ function Routes(props: { serverScoped?: JSX.Element }) {
         </Route>
       </Route>
       <Show when={settings.general.newLayoutDesigns()}>
-        <Route path="/" component={platform.platform === "web" ? WebStart : NewHome} />
+        <Route path="/" component={isWebInterface(platform) ? WebStart : NewHome} />
         <Route path="/:dir/session/:id" component={NewLayoutLegacySessionRedirect} />
         <Route path="/server/:serverKey/session/:id" component={TargetSessionRoute} />
       </Show>

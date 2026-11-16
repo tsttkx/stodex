@@ -3,7 +3,7 @@ import { Dialog } from "@stodex-ai/ui/dialog"
 import { Tabs } from "@stodex-ai/ui/tabs"
 import { Icon } from "@stodex-ai/ui/icon"
 import { useLanguage } from "@/context/language"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { SettingsGeneral } from "./settings-general"
 import { SettingsKeybinds } from "./settings-keybinds"
@@ -75,7 +75,7 @@ export const DialogSettings: Component<{ defaultValue?: string }> = (props) => {
               </div>
             </div>
             <div class="flex flex-col gap-1 pl-1 py-1 text-12-medium text-text-weak">
-              <span>{platform.platform === "web" ? "Stodex" : language.t("app.name.desktop")}</span>
+              <span>{isWebInterface(platform) ? "Stodex" : language.t("app.name.desktop")}</span>
               <Show when={version()}>{(value) => <span class="text-11-regular">v{value()}</span>}</Show>
             </div>
           </div>

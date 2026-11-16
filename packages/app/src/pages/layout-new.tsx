@@ -3,7 +3,7 @@ import { useNavigate } from "@solidjs/router"
 import { DebugBar } from "@/components/debug-bar"
 import { HelpButton } from "@/components/help-button"
 import { Titlebar, type TitlebarUpdate } from "@/components/titlebar"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { setNavigate } from "@/utils/notification-click"
 import { setV2Toast, ToastRegion } from "@/utils/toast"
 import { useSettingsCommand } from "@/components/settings-dialog"
@@ -36,7 +36,7 @@ export default function NewLayout(props: ParentProps) {
       }}
     >
       <Show
-        when={platform.platform === "web"}
+        when={isWebInterface(platform)}
         fallback={
           <>
             <Titlebar update={update} />
@@ -48,7 +48,7 @@ export default function NewLayout(props: ParentProps) {
       >
         <WebLayout update={update}>{props.children}</WebLayout>
       </Show>
-      {platform.platform !== "web" && import.meta.env.DEV && <DebugBar inline />}
+      {!isWebInterface(platform) && import.meta.env.DEV && <DebugBar inline />}
       <HelpButton />
       <ToastRegion v2 />
     </div>

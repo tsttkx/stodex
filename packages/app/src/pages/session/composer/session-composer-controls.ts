@@ -20,7 +20,7 @@ import { useTabs } from "@/context/tabs"
 import { useProviders } from "@/hooks/use-providers"
 import { pathKey } from "@/utils/path-key"
 import { projectMetadata } from "@/utils/project-metadata"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { localWebDirectoryPicker } from "@/components/directory-picker-native"
 
 export function createPromptInputController(input: {
@@ -36,7 +36,8 @@ export function createPromptInputController(input: {
   const sdk = useSDK()
   const platform = usePlatform()
   const directoryReady = () =>
-    platform.platform !== "web" || (input.sessionID()
+    !isWebInterface(platform) ||
+    (input.sessionID()
       ? webDirectoryAllowsChat(sync().data.path, sdk().directory)
       : webDirectoryStatus(sync().data.path, sdk().directory) === "available")
   const view = layout.view(input.sessionKey)
@@ -106,26 +107,23 @@ export function createPromptProjectControls() {
               .map((project) => ({ ...project, server: item }))
           })
     const key = ServerConnection.key(projectServer())
-    const ordered =
-      platform.platform === "web"
-        ? [
-            ...listed.filter((project) => !project.server || project.server.key === key),
-            ...listed.filter((project) => project.server && project.server.key !== key),
-          ]
-        : listed
+    const ordered = isWebInterface(platform)
+      ? [
+          ...listed.filter((project) => !project.server || project.server.key === key),
+          ...listed.filter((project) => project.server && project.server.key !== key),
+        ]
+      : listed
     // Local CLI hosts share projects; their ephemeral ports are not separate projects.
     const seen = new Set<string>()
-    const available =
-      platform.platform === "web"
-        ? ordered.filter((project) => {
-            const conn =
-              server.list.find((conn) => ServerConnection.key(conn) === project.server?.key) ?? projectServer()
-            const identity = `${localWebDirectoryPicker(conn, window.location.href) ? "local" : ServerConnection.key(conn)}:${pathKey(project.worktree)}`
-            if (seen.has(identity)) return false
-            seen.add(identity)
-            return true
-          })
-        : listed
+    const available = isWebInterface(platform)
+      ? ordered.filter((project) => {
+          const conn = server.list.find((conn) => ServerConnection.key(conn) === project.server?.key) ?? projectServer()
+          const identity = `${localWebDirectoryPicker(conn, window.location.href) ? "local" : ServerConnection.key(conn)}:${pathKey(project.worktree)}`
+          if (seen.has(identity)) return false
+          seen.add(identity)
+          return true
+        })
+      : listed
     const directory = sdk().directory
     if (!search.draftId || !directory) return available
     if (
@@ -192,7 +190,7 @@ export function createPromptProjectControls() {
       location.pathname === target.pathname &&
       location.search === target.search &&
       ServerConnection.key(projectServer()) === target.server
-    if (platform.platform === "web") {
+    if (isWebInterface(platform)) {
       void import("@/components/dialog-web-create-project").then(({ DialogWebCreateProject }) => {
         if (!current()) return
         const context = global.ensureServerCtx(conn)
@@ -229,7 +227,7 @@ export function createPromptProjectControls() {
   }
 
   return createMemo<PromptProjectControls>(() => ({
-    web: platform.platform === "web",
+    web: isWebInterface(platform),
     available: projects(),
     directory: sdk().directory,
     server: server.list.length > 1 ? ServerConnection.key(projectServer()) : undefined,

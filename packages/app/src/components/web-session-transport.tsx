@@ -4,7 +4,7 @@ import { useParams } from "@solidjs/router"
 import { ServerSDKProvider, useServerSDK } from "@/context/server-sdk"
 import { ServerSyncProvider } from "@/context/server-sync"
 import type { ServerConnection } from "@/context/server"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { useGlobal } from "@/context/global"
 import { webDirectoryStatus } from "@/utils/web-directory-status"
 import { WebSessionConnectionError } from "@/utils/web-session-connect"
@@ -47,7 +47,7 @@ export function WebSessionTransport(props: ParentProps) {
   const sdk = useServerSDK()
   const platform = usePlatform()
   const global = useGlobal()
-  const key = createMemo(() => (platform.platform === "web" && params.id ? `${sdk().scope}/${params.id}` : ""))
+  const key = createMemo(() => (isWebInterface(platform) && params.id ? `${sdk().scope}/${params.id}` : ""))
   const availability = createMemo(() => {
     if (!key()) return
     const context = global.ensureServerCtx(sdk().server)

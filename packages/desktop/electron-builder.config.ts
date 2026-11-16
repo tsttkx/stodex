@@ -18,6 +18,8 @@ const legacyDesktopEntryFpm = `${legacyDesktopEntry}=/usr/share/applications/sto
 async function signWindows(configuration: { path: string }) {
   if (process.platform !== "win32") return
   if (process.env.GITHUB_ACTIONS !== "true") return
+  if (!process.env.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME) return
+  if (process.env.STODEX_DESKTOP_UNSIGNED === "1") return
 
   await execFileAsync(
     "pwsh",
@@ -29,6 +31,7 @@ async function signWindows(configuration: { path: string }) {
 const channel = (() => {
   const raw = process.env.STODEX_CHANNEL
   if (raw === "dev" || raw === "beta" || raw === "prod") return raw
+  if (raw === "latest") return "prod"
   return "dev"
 })()
 
@@ -37,6 +40,8 @@ const APP_IDS = {
   beta: "ai.stodex.desktop.beta",
   prod: "ai.stodex.desktop",
 } as const
+
+const unsigned = process.env.STODEX_DESKTOP_UNSIGNED === "1" || channel === "dev"
 
 const getBase = (appId: string): Configuration => ({
   artifactName: "stodex-desktop-${os}-${arch}.${ext}",
@@ -52,33 +57,38 @@ const getBase = (appId: string): Configuration => ({
   extraMetadata: {
     desktopName: `${appId}.desktop`,
   },
-  files: ["out/**/*", "resources/**/*"],
+  files: ["out/**/*", "!out/**/*.map"],
   extraResources: [
     {
-      from: "native/",
-      to: "native/",
-      filter: ["index.js", "index.d.ts", "build/Release/mac_window.node", "swift-build/**"],
+      from: `resources/stodex-cli${process.platform === "win32" ? ".exe" : ""}`,
+      to: `stodex-cli${process.platform === "win32" ? ".exe" : ""}`,
+    },
+    {
+      from: "resources/icons/",
+      to: "icons/",
+      filter: ["icon.png", "dock.png"],
     },
   ],
   mac: {
     category: "public.app-category.developer-tools",
-    icon: `resources/icons/icon.icns`,
+    icon: `resources/icons/icon.png`,
     hardenedRuntime: true,
     gatekeeperAssess: false,
     entitlements: "resources/entitlements.plist",
     entitlementsInherit: "resources/entitlements.plist",
-    notarize: true,
+    ...(unsigned ? { identity: "-" } : {}),
+    notarize: !unsigned,
     target: ["dmg", "zip"],
   },
   dmg: {
-    sign: true,
+    sign: !unsigned,
   },
   protocols: {
     name: "Stodex",
     schemes: ["stodex"],
   },
   win: {
-    icon: `resources/icons/icon.ico`,
+    icon: `resources/icons/icon.png`,
     signtoolOptions: {
       sign: signWindows,
     },
@@ -88,8 +98,6 @@ const getBase = (appId: string): Configuration => ({
   nsis: {
     oneClick: true,
     perMachine: false,
-    installerIcon: `resources/icons/icon.ico`,
-    installerHeaderIcon: `resources/icons/icon.ico`,
   },
   linux: {
     icon: `resources/icons`,
@@ -125,7 +133,7 @@ function getConfig() {
         appId,
         productName: "Stodex Beta",
         protocols: { name: "Stodex Beta", schemes: ["stodex"] },
-        publish: { provider: "github", owner: "anomalyco", repo: "stodex-beta", channel: "latest" },
+        publish: { provider: "github", owner: "tsttkx", repo: "stodex", channel: "beta" },
         rpm: { packageName: "stodex-beta" },
       }
     }
@@ -135,7 +143,7 @@ function getConfig() {
         appId,
         productName: "Stodex",
         protocols: { name: "Stodex", schemes: ["stodex"] },
-        publish: { provider: "github", owner: "anomalyco", repo: "stodex", channel: "latest" },
+        publish: { provider: "github", owner: "tsttkx", repo: "stodex", channel: "latest" },
         deb: { fpm: [legacyDesktopEntryFpm] },
         rpm: { packageName: "stodex", fpm: [legacyDesktopEntryFpm] },
       }

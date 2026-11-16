@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { mkdirSync, rmSync } from "node:fs"
+import { mkdirSync } from "node:fs"
 import * as http from "node:http"
 import { createServer } from "node:net"
 import { homedir, tmpdir } from "node:os"
@@ -118,8 +118,7 @@ const main = Effect.gen(function* () {
   const onboardingTestRoot = ((): string | undefined => {
     if (!TEST_ONBOARDING) return
 
-    const root = join(tmpdir(), `stodex-onboarding-${randomUUID()}`)
-    rmSync(root, { recursive: true, force: true })
+    const root = process.env.STODEX_TEST_ROOT ?? join(tmpdir(), `stodex-onboarding-${randomUUID()}`)
     ;["data", "config", "cache", "state", "desktop", "session"].forEach((dir) =>
       mkdirSync(join(root, dir), { recursive: true }),
     )
@@ -184,14 +183,11 @@ const main = Effect.gen(function* () {
   app.commandLine.appendSwitch("proxy-bypass-list", "<-loopback>")
   const features = app.commandLine.getSwitchValue("enable-features")
   app.commandLine.appendSwitch("enable-features", features ? `${jsCallStackFeature},${features}` : jsCallStackFeature)
-  if (!app.isPackaged) app.commandLine.appendSwitch("remote-debugging-port", "9222")
 
   if (!app.requestSingleInstanceLock()) {
     app.quit()
     return
   }
-
-  preferAppEnv(app.getPath("userData"))
 
   app.on("second-instance", (_event: Event, argv: string[]) => {
     const urls = argv.filter((arg: string) => arg.startsWith("stodex://"))
@@ -212,9 +208,16 @@ const main = Effect.gen(function* () {
     emitDeepLinks([url])
   })
 
-  app.on("before-quit", () => {
+  let shutdown: Promise<void> | undefined
+  let shutdownComplete = false
+  app.on("before-quit", (event) => {
     setAppQuitting()
-    void stopSidecars()
+    if (shutdownComplete) return
+    event.preventDefault()
+    shutdown ??= stopSidecars().finally(() => {
+      shutdownComplete = true
+      app.quit()
+    })
   })
 
   app.on("will-quit", () => {
@@ -333,6 +336,7 @@ const main = Effect.gen(function* () {
 
   const loadingTask = yield* Effect.gen(function* () {
     logger.log("sidecar connection started", { url })
+    yield* Effect.promise(() => preferAppEnv(app.getPath("userData")))
 
     ensureLoopbackNoProxy()
     useEnvProxy()
@@ -369,8 +373,6 @@ const main = Effect.gen(function* () {
     logger.log("loading task finished")
   }).pipe(forwardInitializationFailure(serverReady), Effect.forkChild)
 
-  yield* Fiber.await(loadingTask)
-
   const windows = restoreMainWindows()
   if (windows.length) {
     createMenu({
@@ -386,6 +388,7 @@ const main = Effect.gen(function* () {
       },
     })
   }
+  yield* Fiber.await(loadingTask)
 })
 
 Effect.runFork(main)

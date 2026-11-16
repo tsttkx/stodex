@@ -2,7 +2,7 @@ import { useMutation } from "@tanstack/solid-query"
 import { useLanguage } from "@/context/language"
 import { useSync } from "@/context/sync"
 import { useSDK } from "@/context/sdk"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { useQueryClient } from "@tanstack/solid-query"
 import { createComponent } from "solid-js"
@@ -19,7 +19,7 @@ export function useMcpToggle() {
 
   return useMutation(() => ({
     mutationFn: async (name: string) => {
-      if (platform.platform !== "web") return sync().mcp.toggle(name)
+      if (!isWebInterface(platform)) return sync().mcp.toggle(name)
       const owner = sdk()
       const status = sync().data.mcp[name]?.status
       if (!status) throw new Error(`MCP server "${name}" not found`)

@@ -2,7 +2,7 @@ import { WebLoading } from "@/components/web-loading"
 import { Show, type JSX } from "solid-js"
 import { useLanguage } from "@/context/language"
 import { useSettings } from "@/context/settings"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { WebRequestStop } from "./web-request-stop"
 import { SessionPermissionDock } from "@/pages/session/composer/session-permission-dock"
 import { SessionQuestionDock } from "@/pages/session/composer/session-question-dock"
@@ -43,7 +43,10 @@ export function SessionComposerRegion(props: {
         <Show when={controller.state.questionRequest()} keyed>
           {(request) => (
             <div>
-              <SessionQuestionDock request={request} onSubmit={platform.platform === "web" ? undefined : controller.onResponseSubmit} />
+              <SessionQuestionDock
+                request={request}
+                onSubmit={isWebInterface(platform) ? undefined : controller.onResponseSubmit}
+              />
             </div>
           )}
         </Show>
@@ -63,7 +66,7 @@ export function SessionComposerRegion(props: {
           )}
         </Show>
 
-        <Show when={platform.platform === "web" && controller.state.blocked()}>
+        <Show when={isWebInterface(platform) && controller.state.blocked()}>
           <WebRequestStop />
         </Show>
 
@@ -91,7 +94,7 @@ export function SessionComposerRegion(props: {
             </div>
           </Show>
           <Show
-            when={platform.platform === "web" || controller.promptReady()}
+            when={isWebInterface(platform) || controller.promptReady()}
             fallback={
               <>
                 <Show when={rolled()} keyed>

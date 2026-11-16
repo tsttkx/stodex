@@ -9,7 +9,7 @@ import { getFilename } from "@stodex-ai/core/util/path"
 import { useSDK } from "./sdk"
 import { useSync } from "./sync"
 import { useLanguage } from "@/context/language"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { useLayout } from "@/context/layout"
 import { createPathHelpers } from "./file/path"
 import {
@@ -71,7 +71,7 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
 
     const scope = createMemo(() => sdk().directory)
     const directoryReady = () =>
-      platform.platform !== "web" || webDirectoryStatus(sync().data.path, scope()) === "available"
+      !isWebInterface(platform) || webDirectoryStatus(sync().data.path, scope()) === "available"
     const path = createPathHelpers(scope)
     const tabs = layout.tabs(() =>
       SessionStateKey.from(serverSDK().scope, SessionRouteKey.fromRoute(base64Encode(sdk().directory), params.id)),
@@ -259,7 +259,7 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
     ) => {
       if (!directoryReady()) return Promise.resolve([])
       const client = sdk().client
-      const fresh = platform.platform === "web"
+      const fresh = isWebInterface(platform)
       const request = (signal?: AbortSignal) =>
         client.find
           .files(
@@ -369,7 +369,7 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
     const dirty = () =>
       Object.keys(store.file).filter((key) => store.file[key]?.draft !== undefined || store.file[key]?.saving)
     useBeforeLeave((event) => {
-      if (platform.platform !== "web" || dirty().length === 0) return
+      if (!isWebInterface(platform) || dirty().length === 0) return
       event.preventDefault()
       void Promise.all(dirty().map(save)).then((results) => {
         if (results.every(Boolean)) event.retry(true)
@@ -381,7 +381,7 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
       event.preventDefault()
       event.returnValue = ""
     }
-    if (platform.platform === "web") window.addEventListener("beforeunload", beforeUnload)
+    if (isWebInterface(platform)) window.addEventListener("beforeunload", beforeUnload)
 
     function withPath(input: string, action: (file: string) => unknown) {
       return action(path.normalize(input))

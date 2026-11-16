@@ -66,7 +66,7 @@ import { ModelsProvider } from "@/context/models"
 import { useNotification } from "@/context/notification"
 import { PermissionProvider, usePermission } from "@/context/permission"
 import { PromptProvider, usePrompt } from "@/context/prompt"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { SDKProvider, useSDK } from "@/context/sdk"
 import { useServerSDK } from "@/context/server-sdk"
 import { ServerConnection, serverName, useServer } from "@/context/server"
@@ -203,7 +203,7 @@ export function SessionRouteErrorBoundary(
     <ErrorBoundary
       fallback={(error, reset) => {
         createEffect(on(() => [props.sessionID, props.serverKey] as const, reset, { defer: true }))
-        return settings.general.newLayoutDesigns() || (platform.platform === "web" && isTransientError(error)) ? (
+        return settings.general.newLayoutDesigns() || (isWebInterface(platform) && isTransientError(error)) ? (
           <SessionRouteFrame padded={props.padded}>
             <SessionPanelFrame newLayout raised={!!props.sessionID}>
               <SessionErrorFallback
@@ -277,8 +277,7 @@ function SessionErrorFallback(props: {
     if (!props.sessionID) return
     tabs.removeSessionTab({ server: props.serverKey ?? server.key, sessionId: props.sessionID })
   }
-  if (platform.platform === "web" && isTransientError(props.error))
-    return <SessionReadRecovery onRetry={props.onRetry} />
+  if (isWebInterface(platform) && isTransientError(props.error)) return <SessionReadRecovery onRetry={props.onRetry} />
   if (isCurrentSessionNotFoundError(props.error, props.sessionID)) {
     return (
       <div class="flex-1 min-h-0 overflow-hidden">
@@ -340,7 +339,7 @@ function ResolvedTargetSessionRoute() {
       <Show
         when={directory()}
         fallback={
-          <Show when={platform.platform === "web"}>
+          <Show when={isWebInterface(platform)}>
             <WebSessionLoading />
           </Show>
         }
@@ -452,11 +451,11 @@ export default function Page() {
   const sessionOwnership = createSessionOwnership(sessionKey)
   const directoryStatus = () => webDirectoryStatus(sync().data.path, sdk().directory)
   const transport = useWebSessionTransport()
-  const directoryReady = () => transport.ready() && (platform.platform !== "web" || directoryStatus() === "available")
+  const directoryReady = () => transport.ready() && (!isWebInterface(platform) || directoryStatus() === "available")
   const chatReady = () =>
-    transport.ready() && (platform.platform !== "web" || webDirectoryAllowsChat(sync().data.path, sdk().directory))
+    transport.ready() && (!isWebInterface(platform) || webDirectoryAllowsChat(sync().data.path, sdk().directory))
   const directoryUnavailable = () =>
-    platform.platform === "web" && !!directoryStatus() && directoryStatus() !== "available"
+    isWebInterface(platform) && !!directoryStatus() && directoryStatus() !== "available"
   const newSessionDesign = createMemo(() => settings.general.newLayoutDesigns())
 
   createEffect(() => {
@@ -549,7 +548,7 @@ export default function Page() {
       () => [sdk().scope, sdk().directory, params.id],
       // A restored desktop tab is already visible. Do not disable its history
       // loader when the session owner is initialized after tab hydration.
-      () => setUi("subagentsOpen", platform.platform === "web" && isDesktop() && subagentsTabOpen()),
+      () => setUi("subagentsOpen", isWebInterface(platform) && isDesktop() && subagentsTabOpen()),
     ),
   )
   const openSubagents = (open: boolean) => {
@@ -576,7 +575,7 @@ export default function Page() {
         opened: subagentsTabOpen(),
       }),
       (current, previous) => {
-        if (platform.platform !== "web") return
+        if (!isWebInterface(platform)) return
         if (!current.desktop) return
         if (current.tab === "subagents" || current.tab === "workflows") setUi("subagentsKind", current.tab)
         if (previous?.desktop === false && ui.subagentsOpen) {
@@ -592,7 +591,7 @@ export default function Page() {
     ),
   )
   const size = createSizing()
-  const webTerminalTabs = () => platform.platform === "web" && newSessionDesign() && isDesktop()
+  const webTerminalTabs = () => isWebInterface(platform) && newSessionDesign() && isDesktop()
   // PTYs belong to the workspace and remain mounted during a session host handoff.
   const desktopReviewOpen = createMemo(
     () =>
@@ -629,7 +628,7 @@ export default function Page() {
     newSessionDesign() ? desktopV2ReviewOpen() || desktopTerminalOpen() : desktopReviewOpen(),
   )
   const desktopSidePanelOpen = createMemo(() => desktopSessionResizeOpen() || desktopFileTreeOpen())
-  const webWorkbench = createMemo(() => platform.platform === "web" && newSessionDesign() && desktopSidePanelOpen())
+  const webWorkbench = createMemo(() => isWebInterface(platform) && newSessionDesign() && desktopSidePanelOpen())
   createEffect(() => {
     if (!webWorkbench()) setUi("workbenchExpanded", false)
   })
@@ -659,30 +658,31 @@ export default function Page() {
     () =>
       (newSessionDesign() ? desktopV2ReviewOpen() : desktopReviewOpen()) &&
       layout.review.diffStyle() === "split" &&
-      (platform.platform !== "web" || !newSessionDesign() || !tabs().active() || tabs().active() === "review"),
+      (!isWebInterface(platform) || !newSessionDesign() || !tabs().active() || tabs().active() === "review"),
   )
   // The observer reports the content-box width, which already excludes the row
   // padding; only the flex gap between the panels remains to subtract.
   const sessionPanelAvailable = createMemo(() => {
     const width = panelRowWidth()
     if (width === undefined) return undefined
-    return width - (settings.general.newLayoutDesigns() && platform.platform !== "web" ? 8 : 0)
+    return width - (settings.general.newLayoutDesigns() && !isWebInterface(platform) ? 8 : 0)
   })
   const sessionPanelMax = createMemo(() => {
     const available = sessionPanelAvailable()
     if (available === undefined) return 1000
-    if (platform.platform === "web") return available - Math.min(280, available / 2)
+    if (isWebInterface(platform)) return available - Math.min(280, available / 2)
     return sessionPanelWidthMax({ available, split: splitReview() })
   })
   const sessionPanelMin = () =>
-    platform.platform === "web" ? Math.min(320, (sessionPanelAvailable() ?? 1000) / 2) : SESSION_PANEL_WIDTH_MIN
+    isWebInterface(platform) ? Math.min(320, (sessionPanelAvailable() ?? 1000) / 2) : SESSION_PANEL_WIDTH_MIN
   // Clamp at render time so window or sidebar resizes squeeze the chat panel
   // instead of the review pane, without overwriting the persisted width.
   const sessionPanelResizedWidth = createMemo(() => {
     const available = sessionPanelAvailable() ?? 1000
-    const browser = platform.platform === "web" && tabs().active()?.startsWith("browser:")
-    const width = ui.webResizeWidth ?? (browser ? available * (ui.browserChatFraction ?? 0.525) : layout.session.width())
-    if (platform.platform === "web") return Math.max(sessionPanelMin(), Math.min(width, sessionPanelMax()))
+    const browser = isWebInterface(platform) && tabs().active()?.startsWith("browser:")
+    const width =
+      ui.webResizeWidth ?? (browser ? available * (ui.browserChatFraction ?? 0.525) : layout.session.width())
+    if (isWebInterface(platform)) return Math.max(sessionPanelMin(), Math.min(width, sessionPanelMax()))
     return clampSessionPanelWidth({
       width,
       available: sessionPanelAvailable(),
@@ -727,8 +727,8 @@ export default function Page() {
   const info = createMemo(() => (params.id ? sync().session.get(params.id) : undefined))
   const isChildSession = createMemo(() => !!info()?.parentID)
   const diffs = createMemo(() => (params.id ? list(sync().data.session_diff[params.id]) : []))
-  const canReview = createMemo(() => (platform.platform === "web" ? directoryReady() : !!sync().project))
-  const reviewTab = createMemo(() => isDesktop() && (platform.platform !== "web" || tabs().showReviewTab()))
+  const canReview = createMemo(() => (isWebInterface(platform) ? directoryReady() : !!sync().project))
+  const reviewTab = createMemo(() => isDesktop() && (!isWebInterface(platform) || tabs().showReviewTab()))
   const tabState = createSessionTabs({
     tabs,
     pathFromTab: file.pathFromTab,
@@ -773,7 +773,7 @@ export default function Page() {
 
   createEffect(() => {
     const id = params.id
-    if (platform.platform !== "web" || !directoryReady() || !id || !messagesReady()) return
+    if (!isWebInterface(platform) || !directoryReady() || !id || !messagesReady()) return
     void webSessionRuntime(sdk().client, sdk().scope)
       .open(id)
       .catch((error: unknown) => {
@@ -807,13 +807,13 @@ export default function Page() {
   createEffect(
     on(
       () => {
-        if (platform.platform !== "web") return
+        if (!isWebInterface(platform)) return
         const current = info()
         return JSON.stringify([current?.id, current?.agent, current?.model])
       },
       () => {
         const current = info()
-        if (!current || platform.platform !== "web") return
+        if (!current || !isWebInterface(platform)) return
         local.session.reconcile({
           sessionID: current.id,
           agent: current.agent,
@@ -897,7 +897,7 @@ export default function Page() {
   }
   const turnDiffs = createMemo(() => {
     const last = lastUserMessage()
-    if (last?.summary?.diffs?.length || platform.platform !== "web") return list(last?.summary?.diffs)
+    if (last?.summary?.diffs?.length || !isWebInterface(platform)) return list(last?.summary?.diffs)
     return webTurnDiffs(
       messages().flatMap((message) =>
         message.role === "assistant" && message.parentID === last?.id ? sync().session.parts(message.id) : [],
@@ -906,7 +906,7 @@ export default function Page() {
   })
   const nogit = createMemo(() => {
     const project = sync().project
-    if (platform.platform === "web") {
+    if (isWebInterface(platform)) {
       const directoryVcs = sync().data.projectVcs
       if (directoryVcs !== undefined) return directoryVcs !== "git"
       if (!project && !sync().data.vcs?.branch)
@@ -916,12 +916,12 @@ export default function Page() {
   })
   const reviewMode = () => {
     const saved = view().review.mode()
-    if (platform.platform !== "web" || !nogit()) return saved ?? "git"
+    if (!isWebInterface(platform) || !nogit()) return saved ?? "git"
     if (saved === "session" || saved === "turn") return saved
     return turnDiffs().length ? "turn" : "session"
   }
   const changesOptions = createMemo<ChangeMode[]>(() => {
-    if (platform.platform === "web") return nogit() ? ["turn", "session"] : ["turn", "session", "git", "branch"]
+    if (isWebInterface(platform)) return nogit() ? ["turn", "session"] : ["turn", "session", "git", "branch"]
     const list: ChangeMode[] = []
     const project = sync().project
     const vcs = sync().data.vcs
@@ -974,7 +974,7 @@ export default function Page() {
     staleTime: 15000,
   }))
   const wantSessionChanges = () =>
-    platform.platform === "web" &&
+    isWebInterface(platform) &&
     directoryReady() &&
     ((ui.cardChanges && (sync().project?.vcs !== "git" || (projectChanges.isSuccess && !projectChanges.data.length))) ||
       (wantsReview() && reviewMode() === "session"))
@@ -984,7 +984,7 @@ export default function Page() {
     info,
     enabled: wantSessionChanges,
     loadArchive: () =>
-      platform.platform === "web" &&
+      isWebInterface(platform) &&
       wantsReview() &&
       reviewMode() === "session" &&
       historyMore() &&
@@ -1543,7 +1543,7 @@ export default function Page() {
     }
 
     if (reviewMode() === "turn") {
-      if (platform.platform !== "web" && nogit()) return createGit(input)
+      if (!isWebInterface(platform) && nogit()) return createGit(input)
       return empty(reviewEmptyText())
     }
 
@@ -1565,7 +1565,7 @@ export default function Page() {
     }
     if (reviewMode() === "session" && sessionChanges.archive.error)
       return <p role="alert">{formatServerError(sessionChanges.archive.error, language.t)}</p>
-    if (platform.platform !== "web" && reviewMode() === "turn" && nogit()) {
+    if (!isWebInterface(platform) && reviewMode() === "turn" && nogit()) {
       return <SessionReviewEmptyNoGitV2 pending={gitMutation.isPending} onInitGit={initGit} />
     }
     return <SessionReviewEmptyChangesV2 />
@@ -1872,7 +1872,7 @@ export default function Page() {
     overflowAnchor: "none",
     // Trackpads can stop just a few pixels above the end. Following from
     // there would pull the reader down on the next row measurement or token.
-    bottomThreshold: platform.platform === "web" ? 1 : undefined,
+    bottomThreshold: isWebInterface(platform) ? 1 : undefined,
   })
   createEffect(
     on(
@@ -1891,7 +1891,7 @@ export default function Page() {
   let fillFrame: number | undefined
 
   const jumpThreshold = (el: HTMLDivElement) =>
-    platform.platform === "web" && settings.general.newLayoutDesigns() ? 300 : Math.max(400, el.clientHeight)
+    isWebInterface(platform) && settings.general.newLayoutDesigns() ? 300 : Math.max(400, el.clientHeight)
 
   const updateScrollState = (el: HTMLDivElement) => {
     const max = el.scrollHeight - el.clientHeight
@@ -2026,7 +2026,7 @@ export default function Page() {
       if (!historyMore()) return
 
       // A short first turn needs only enough content to fill the viewport.
-      void loadOlder(platform.platform === "web" ? 8 : undefined)
+      void loadOlder(isWebInterface(platform) ? 8 : undefined)
     })
   }
 
@@ -2080,7 +2080,7 @@ export default function Page() {
     const session = target.session.get(sessionID)
     if (!session) return
     const revert =
-      platform.platform === "web" && next && !next.messageIDs
+      isWebInterface(platform) && next && !next.messageIDs
         ? {
             ...next,
             boundary: "before" as const,
@@ -2111,7 +2111,7 @@ export default function Page() {
       const item = (followup.items[input.sessionID] ?? []).find((entry) => entry.id === input.id)
       if (!item) return
 
-      if (platform.platform === "web") {
+      if (isWebInterface(platform)) {
         const saved = await permission.waitForMode(item.sessionID, item.sessionDirectory).then(
           () => true,
           (err) => {
@@ -2131,14 +2131,13 @@ export default function Page() {
         serverSync: serverSync(),
         draft: item,
         messageID: item.id,
-        web:
-          platform.platform === "web"
-            ? {
-                scope: sdk().scope,
-                system: permissionModeSystemPrompt(permission.mode(item.sessionID, item.sessionDirectory)),
-                delivery: input.manual ? "steer" : "queue",
-              }
-            : undefined,
+        web: isWebInterface(platform)
+          ? {
+              scope: sdk().scope,
+              system: permissionModeSystemPrompt(permission.mode(item.sessionID, item.sessionDirectory)),
+              delivery: input.manual ? "steer" : "queue",
+            }
+          : undefined,
         optimisticBusy: item.sessionDirectory === sdk().directory && !busy(input.sessionID),
       }).catch((err) => {
         setFollowup("failed", input.sessionID, input.id)
@@ -2194,14 +2193,16 @@ export default function Page() {
     setFollowup("paused", draft.sessionID, undefined)
   }
 
-  const followupDock = createMemo(mapArray(queuedFollowups, (item) => {
-    const image = item.prompt.find((part) => part.type === "image")
-    return {
-      id: item.id,
-      text: followupText(item),
-      thumbnail: image?.dataUrl.startsWith("data:image/") ? image.dataUrl : undefined,
-    }
-  }))
+  const followupDock = createMemo(
+    mapArray(queuedFollowups, (item) => {
+      const image = item.prompt.find((part) => part.type === "image")
+      return {
+        id: item.id,
+        text: followupText(item),
+        thumbnail: image?.dataUrl.startsWith("data:image/") ? image.dataUrl : undefined,
+      }
+    }),
+  )
 
   const sendFollowup = (sessionID: string, id: string, opts?: { manual?: boolean }) => {
     if (sync().session.get(sessionID)?.parentID) return Promise.resolve()
@@ -2210,7 +2211,8 @@ export default function Page() {
     if (followupBusy(sessionID)) return Promise.resolve()
 
     setSendingRow(sessionID, id)
-    return followupMutation.mutateAsync({ sessionID, id, manual: opts?.manual })
+    return followupMutation
+      .mutateAsync({ sessionID, id, manual: opts?.manual })
       .finally(() => setSendingRow(sessionID, undefined))
   }
 
@@ -2239,7 +2241,7 @@ export default function Page() {
 
   const halt = (sessionID: string) => {
     if (!busy(sessionID)) return Promise.resolve()
-    if (platform.platform === "web") return webSessionRuntime(sdk().client, sdk().scope).interrupt(sessionID)
+    if (isWebInterface(platform)) return webSessionRuntime(sdk().client, sdk().scope).interrupt(sessionID)
     return sdk()
       .client.session.abort({ sessionID })
       .catch(() => {})
@@ -2259,7 +2261,7 @@ export default function Page() {
           prompt.set(value)
         },
         request: async () => {
-          if (platform.platform !== "web") return halt(input.sessionID).then(() => client.session.revert(input))
+          if (!isWebInterface(platform)) return halt(input.sessionID).then(() => client.session.revert(input))
           const revert = await webSessionRuntime(client, scope).revert(input)
           const current = target.session.get(input.sessionID)
           return { data: current ? { ...current, revert } : undefined }
@@ -2282,10 +2284,9 @@ export default function Page() {
       const scope = sdk().scope
       const target = sync()
       const last = target.session.get(sessionID)?.revert
-      const next =
-        platform.platform === "web"
-          ? nextRevertedUser(userMessages(), last, id)
-          : userMessages().find((item) => item.id > id)
+      const next = isWebInterface(platform)
+        ? nextRevertedUser(userMessages(), last, id)
+        : userMessages().find((item) => item.id > id)
 
       await runPromptRollbackMutation({
         capturePrompt: prompt.capture,
@@ -2298,7 +2299,7 @@ export default function Page() {
           promptSession.reset()
         },
         request: async () => {
-          if (platform.platform === "web") {
+          if (isWebInterface(platform)) {
             const revert = await webSessionRuntime(client, scope).revert({
               sessionID,
               messageID: next?.id,
@@ -2336,7 +2337,7 @@ export default function Page() {
   const rolled = createMemo(() => {
     const id = revertMessageID()
     if (!id) return []
-    const hidden = platform.platform === "web" ? revertedMessageIDs(timeline.messages(), info()?.revert) : undefined
+    const hidden = isWebInterface(platform) ? revertedMessageIDs(timeline.messages(), info()?.revert) : undefined
     return userMessages()
       .filter((item) => (hidden ? hidden.has(item.id) : item.id >= id))
       .map((item) => ({ id: item.id, text: line(item.id) }))
@@ -2436,11 +2437,18 @@ export default function Page() {
   useUsageExceededDialogs()
 
   const showComposerChanges = createMemo(
-    () => platform.platform === "web" && newSessionDesign() && !!params.id && turnDiffs().length > 0,
+    () => isWebInterface(platform) && newSessionDesign() && !!params.id && turnDiffs().length > 0,
   )
   const floatingComposerChanges = createMemo(
-    () => showComposerChanges() && !isChildSession() && !composer.blocked() && !composer.dock() &&
-      !rolled().length && !followupDock().length && !sync().data.bootstrapError && !directoryUnavailable(),
+    () =>
+      showComposerChanges() &&
+      !isChildSession() &&
+      !composer.blocked() &&
+      !composer.dock() &&
+      !rolled().length &&
+      !followupDock().length &&
+      !sync().data.bootstrapError &&
+      !directoryUnavailable(),
   )
 
   const composerRegion = () => {
@@ -2466,7 +2474,7 @@ export default function Page() {
                 const sessionID = params.id
                 if (!sessionID || followupBusy(sessionID)) return
                 setFollowup("items", sessionID, (items) => items?.filter((entry) => entry.id !== id))
-                setFollowup("failed", sessionID, (failed) => failed === id ? undefined : failed)
+                setFollowup("failed", sessionID, (failed) => (failed === id ? undefined : failed))
               },
             }
           : undefined,
@@ -2502,9 +2510,7 @@ export default function Page() {
         promptInput={
           <Show
             when={
-              platform.platform === "web"
-                ? !directoryUnavailable() || directoryStatus() === "missing"
-                : directoryReady()
+              isWebInterface(platform) ? !directoryUnavailable() || directoryStatus() === "missing" : directoryReady()
             }
             fallback={
               <Show when={transport.ready()} fallback={<WebSessionConnectionNotice />}>
@@ -2517,7 +2523,7 @@ export default function Page() {
             <div
               class="contents"
               data-component="session-composer-availability"
-              inert={platform.platform === "web" && !prompt.ready()}
+              inert={isWebInterface(platform) && !prompt.ready()}
               aria-busy={!chatReady() || !prompt.ready()}
             >
               <Show when={showComposerChanges()}>
@@ -2543,7 +2549,7 @@ export default function Page() {
                 </div>
               </Show>
               <PromptInput
-                disabled={platform.platform === "web" && (!chatReady() || !prompt.ready())}
+                disabled={isWebInterface(platform) && (!chatReady() || !prompt.ready())}
                 controls={inputController()}
                 ref={(el) => {
                   inputRef = el
@@ -2565,7 +2571,7 @@ export default function Page() {
                 }}
               />
             </div>
-            <Show when={platform.platform === "web" && transport.failed()}>
+            <Show when={isWebInterface(platform) && transport.failed()}>
               <WebSessionConnectionNotice />
             </Show>
           </Show>
@@ -2621,10 +2627,10 @@ export default function Page() {
 
   const sessionPanelContent = () => (
     <Show
-      when={platform.platform !== "web" || !isTransientError(sessionSync.error) || messagesReady()}
+      when={!isWebInterface(platform) || !isTransientError(sessionSync.error) || messagesReady()}
       fallback={<SessionReadRecovery onRetry={() => void timeline.refetch()} />}
     >
-      {platform.platform === "web"
+      {isWebInterface(platform)
         ? (() => {
             // Reading the resource itself suspends the router transition and retains the old conversation.
             if (sessionSync.error && !isTransientError(sessionSync.error)) throw sessionSync.error
@@ -2639,9 +2645,9 @@ export default function Page() {
           <Match when={params.id && mobileChanges()}>
             <div class="relative h-full overflow-hidden">
               <Show
-                when={platform.platform === "web" && activePreviewPath() && activeFileTab()}
+                when={isWebInterface(platform) && activePreviewPath() && activeFileTab()}
                 fallback={
-                  platform.platform === "web"
+                  isWebInterface(platform)
                     ? activeTab() === "sources"
                       ? sourcesPanel()
                       : reviewPanelV2()
@@ -2666,7 +2672,7 @@ export default function Page() {
               when={messagesReady() ? params.id : undefined}
               keyed
               fallback={
-                <Show when={platform.platform === "web"}>
+                <Show when={isWebInterface(platform)}>
                   <div
                     class="web-session-loading"
                     data-component="web-session-loading"
@@ -2687,7 +2693,7 @@ export default function Page() {
                   }}
                   actions={actions}
                   onOpenReview={(path, turn) => {
-                    if (turn && platform.platform === "web") {
+                    if (turn && isWebInterface(platform)) {
                       batch(() => {
                         setUi({ webReviewOwner: params.id ?? "", webReviewMode: undefined, webReviewCommit: "" })
                         reviewV2State.setFilter("")
@@ -2742,7 +2748,7 @@ export default function Page() {
                   }}
                   userMessages={visibleUserMessages()}
                   promptLabel={line}
-                  onSelectPrompt={id => {
+                  onSelectPrompt={(id) => {
                     autoScroll.pause(true)
                     selectPrompt(id)
                   }}
@@ -2770,7 +2776,7 @@ export default function Page() {
       <Show when={directoryUnavailable() && directoryStatus() !== "missing"}>
         <WebDirectoryUnavailable directory={sdk().directory} status={directoryStatus()} />
       </Show>
-      <Show when={platform.platform === "web" && sync().data.bootstrapError}>
+      <Show when={isWebInterface(platform) && sync().data.bootstrapError}>
         <WebDirectoryUnavailable
           directory={sdk().directory}
           error={sync().data.bootstrapError}
@@ -2796,7 +2802,12 @@ export default function Page() {
   }
 
   return (
-    <WebFileLinksProvider enabled={platform.platform === "web"} sessionID={params.id} references={referenceFiles()} onOpen={openWebFile}>
+    <WebFileLinksProvider
+      enabled={isWebInterface(platform)}
+      sessionID={params.id}
+      references={referenceFiles()}
+      onOpen={openWebFile}
+    >
       <SessionRouteFrame>
         <SessionHeader />
         <Show when={webWorkbench()}>
@@ -2823,11 +2834,11 @@ export default function Page() {
           <Show when={!isDesktop() && !!params.id && !settings.general.newLayoutDesigns()}>{mobileTabs()}</Show>
 
           <div
-            data-component={platform.platform === "web" ? "session-conversation" : undefined}
+            data-component={isWebInterface(platform) ? "session-conversation" : undefined}
             classList={{
               "@container relative shrink-0 flex flex-col min-h-0 h-full flex-1 md:flex-none transition-[width]": true,
               "duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[width] motion-reduce:transition-none":
-                platform.platform !== "web" && !size.active() && !ui.reviewSnap && !desktopInlineTerminalOnlyOpen(),
+                !isWebInterface(platform) && !size.active() && !ui.reviewSnap && !desktopInlineTerminalOnlyOpen(),
             }}
             style={{
               width: sessionPanelWidth(),
@@ -2835,7 +2846,7 @@ export default function Page() {
             }}
           >
             {settings.general.newLayoutDesigns() ? (
-              <Show when={platform.platform === "web" ? !!sessionPanelKey() : sessionPanelKey()} keyed>
+              <Show when={isWebInterface(platform) ? !!sessionPanelKey() : sessionPanelKey()} keyed>
                 {(_) => (
                   <SessionPanelFrame newLayout raised={!!params.id}>
                     <ErrorBoundary fallback={sessionErrorFallback}>{sessionPanelContent()}</ErrorBoundary>
@@ -2850,7 +2861,7 @@ export default function Page() {
 
             <Show when={desktopSessionResizeOpen()}>
               <Show
-                when={platform.platform === "web"}
+                when={isWebInterface(platform)}
                 fallback={
                   <div onPointerDown={() => size.start()}>
                     <ResizeHandle
@@ -2888,7 +2899,8 @@ export default function Page() {
                     }
                     const width = ui.webResizeWidth
                     if (width === undefined) return
-                    if (tabs().active()?.startsWith("browser:")) setUi("browserChatFraction",width / Math.max(1,sessionPanelAvailable() ?? width))
+                    if (tabs().active()?.startsWith("browser:"))
+                      setUi("browserChatFraction", width / Math.max(1, sessionPanelAvailable() ?? width))
                     else layout.session.resize(width)
                     setUi("webResizeWidth", undefined)
                   }}
@@ -2901,7 +2913,7 @@ export default function Page() {
             <SessionSidePanel
               sourcesPanel={sourcesPanel}
               subagentsKind={ui.subagentsKind}
-              subagentsMount={platform.platform === "web" ? (element) => setUi("subagentsMount", element) : undefined}
+              subagentsMount={isWebInterface(platform) ? (element) => setUi("subagentsMount", element) : undefined}
               canReview={canReview}
               diffs={reviewDiffs}
               diffsReady={reviewReady}
@@ -2934,9 +2946,9 @@ export default function Page() {
                       sourcesPanel={sourcesPanel}
                       subagentsKind={ui.subagentsKind}
                       workbenchTerminals={webTerminalTabs()}
-                      tabMount={platform.platform === "web" ? ui.workbenchTabs : undefined}
+                      tabMount={isWebInterface(platform) ? ui.workbenchTabs : undefined}
                       subagentsMount={
-                        platform.platform === "web" ? (element) => setUi("subagentsMount", element) : undefined
+                        isWebInterface(platform) ? (element) => setUi("subagentsMount", element) : undefined
                       }
                       canReview={canReview}
                       diffs={reviewDiffs}
@@ -2985,7 +2997,7 @@ export default function Page() {
               </div>
             </Show>
           </Show>
-          <Show when={platform.platform === "web" && directoryReady() && params.id}>
+          <Show when={isWebInterface(platform) && directoryReady() && params.id}>
             <WebSubagents
               requestedAgent={agentRequest()?.owner === sessionOwnership.key() ? agentRequest() : undefined}
               onAgentRequestHandled={() => setAgentRequest(undefined)}

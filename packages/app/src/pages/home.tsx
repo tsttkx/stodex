@@ -33,7 +33,7 @@ import { getProjectAvatarVariant, useLayout, type HomeProjectSelection, type Loc
 import { useNavigate } from "@solidjs/router"
 import { base64Encode } from "@stodex-ai/core/util/encode"
 import { Icon } from "@stodex-ai/ui/icon"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { DateTime } from "luxon"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { useDirectoryPicker } from "@/components/directory-picker"
@@ -620,7 +620,7 @@ export function NewHome() {
     const ctx = global.ensureServerCtx(conn)
     const cached = ctx.sync.cachedPath(directory)
     const status = cached && webDirectoryStatus(cached, directory)
-    if (platform.platform === "web" && status && status !== "available") {
+    if (isWebInterface(platform) && status && status !== "available") {
       const owner = directoryPickerOwnership.capture()
       pickDirectory({
         server: conn,
@@ -867,7 +867,7 @@ export function NewHome() {
             </Show>
           </ScrollView>
         </section>
-        <Show when={platform.platform !== "web"}>
+        <Show when={!isWebInterface(platform)}>
           <HomeUtilityNav
             class="flex lg:hidden"
             openSettings={openSettings}

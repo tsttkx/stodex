@@ -1,9 +1,8 @@
 import { sentryVitePlugin } from "@sentry/vite-plugin"
 import { defineConfig } from "electron-vite"
 import appPlugin from "@stodex-ai/app/vite"
-import * as fs from "node:fs/promises"
 
-const STODEX_SERVER_DIST = "../stodex/dist/node"
+const nodePtyPkg = `@lydell/node-pty-${process.platform}-${process.arch}`
 
 const channel = (() => {
   const raw = process.env.STODEX_CHANNEL
@@ -11,8 +10,6 @@ const channel = (() => {
   if (process.env.STODEX_CHANNEL === "latest") return "prod"
   return "dev"
 })()
-
-const nodePtyPkg = `@lydell/node-pty-${process.platform}-${process.arch}`
 
 const sentry =
   process.env.SENTRY_AUTH_TOKEN && process.env.SENTRY_ORG && process.env.SENTRY_PROJECT
@@ -38,7 +35,7 @@ export default defineConfig({
     },
     build: {
       rollupOptions: {
-        input: { index: "src/main/index.ts", sidecar: "src/main/sidecar.ts" },
+        input: { index: "src/main/index.ts" },
         // Keep this identical to electron-vite's Node 20.11+ shim. Its regex insertion can
         // corrupt bundled TypeScript, while a Rollup banner places the shim safely.
         output: {
@@ -57,24 +54,8 @@ const require = __cjs_mod__.createRequire(import.meta.url);
       {
         name: "stodex:node-pty-narrower",
         enforce: "pre",
-        resolveId(s) {
-          if (s === "@lydell/node-pty") return nodePtyPkg
-        },
-      },
-      {
-        name: "stodex:virtual-server-module",
-        enforce: "pre",
         resolveId(id) {
-          if (id === "virtual:stodex-server") return this.resolve(`${STODEX_SERVER_DIST}/node.js`)
-        },
-      },
-      {
-        name: "stodex:copy-server-assets",
-        async writeBundle() {
-          for (const l of await fs.readdir(STODEX_SERVER_DIST)) {
-            if (!l.endsWith(".wasm")) continue
-            await fs.writeFile(`./out/main/chunks/${l}`, await fs.readFile(`${STODEX_SERVER_DIST}/${l}`))
-          }
+          if (id === "@lydell/node-pty") return nodePtyPkg
         },
       },
     ],
@@ -95,7 +76,8 @@ const require = __cjs_mod__.createRequire(import.meta.url);
     publicDir: "../../../app/public",
     root: "src/renderer",
     build: {
-      sourcemap: true,
+      minify: "esbuild",
+      sourcemap: Boolean(sentry),
       rollupOptions: {
         input: {
           main: "src/renderer/index.html",

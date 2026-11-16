@@ -1,6 +1,6 @@
 import { webDirectoryStatus } from "@/utils/web-directory-status"
 import { useSync } from "./sync"
-import { usePlatform } from "./platform"
+import { isWebInterface, usePlatform } from "./platform"
 import { createStore, produce } from "solid-js/store"
 import { createSimpleContext } from "@stodex-ai/ui/context"
 import { batch, createEffect, createMemo, createRoot, on, onCleanup } from "solid-js"
@@ -487,7 +487,7 @@ export const { use: useTerminal, provider: TerminalProvider } = createSimpleCont
           serverScope,
           legacySessionID,
           () =>
-            platform.platform !== "web" ||
+            !isWebInterface(platform) ||
             (directory() === dir &&
               scope() === serverScope &&
               webDirectoryStatus(sync().data.path, sdk().directory) === "available"),

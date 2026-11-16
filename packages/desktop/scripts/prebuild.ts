@@ -1,5 +1,7 @@
 #!/usr/bin/env bun
 import { $ } from "bun"
+import { copyFile } from "node:fs/promises"
+import pkg from "../package.json"
 
 import { resolveChannel } from "./utils"
 
@@ -7,4 +9,10 @@ const channel = resolveChannel()
 await $`bun ./scripts/copy-icons.ts ${channel}`
 await $`bun ./scripts/copy-metainfo.ts ${channel}`
 
-await $`cd ../stodex && bun script/build-node.ts`
+await $`bun script/build.ts --single --skip-install --skip-embed-web-ui`
+  .cwd("../stodex")
+  .env({ ...process.env, STODEX_VERSION: pkg.version, STODEX_CHANNEL: channel, STODEX_RELEASE: "" })
+await copyFile(
+  `../stodex/dist/stodex-${process.platform === "win32" ? "windows" : process.platform}-${process.arch}/bin/stodex${process.platform === "win32" ? ".exe" : ""}`,
+  `resources/stodex-cli${process.platform === "win32" ? ".exe" : ""}`,
+)

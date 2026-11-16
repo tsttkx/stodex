@@ -40,7 +40,7 @@ import type { ServerScope } from "@/utils/server-scope"
 import { persisted } from "@/utils/persist"
 import { toggleMcp } from "./global-sync/mcp"
 import { createServerSession } from "./server-session"
-import { usePlatform } from "./platform"
+import { isWebInterface, usePlatform } from "./platform"
 import { observeWebSessionInput } from "@/utils/web-session-runtime"
 
 type GlobalStore = {
@@ -208,7 +208,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
   })
 
   const session = createServerSession(serverSDK.client, {
-    v2: platform.platform === "web",
+    v2: isWebInterface(platform),
     observe: (sessionID, messageID, decided) => observeWebSessionInput(serverSDK.scope, sessionID, messageID, decided),
     onSession: (info) => {
       const child = children.children[directoryKey(info.directory)]
@@ -222,7 +222,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
   })
 
   createEffect(() => {
-    if (platform.platform !== "web") return
+    if (!isWebInterface(platform)) return
     const busy = Object.keys(session.data.session_status).filter(
       (id) => session.data.session_status[id]?.type !== "idle",
     )
@@ -438,7 +438,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
         for (const directory of Object.keys(children.children)) {
           queue.push(directory)
         }
-        if (platform.platform === "web") session.reconnect()
+        if (isWebInterface(platform)) session.reconnect()
       }
       return
     }

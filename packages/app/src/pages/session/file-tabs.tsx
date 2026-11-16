@@ -16,7 +16,7 @@ import { showToast } from "@/utils/toast"
 import { selectionFromLines, useFile, type FileSelection, type SelectedLineRange } from "@/context/file"
 import { useComments } from "@/context/comments"
 import { useLanguage } from "@/context/language"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { usePrompt } from "@/context/prompt"
 import { getSessionHandoff } from "@/pages/session/handoff"
 import { useSessionLayout } from "@/pages/session/session-layout"
@@ -195,7 +195,7 @@ export function SessionFileView(props: { tab: string }) {
   const prompt = usePrompt()
   const fileComponent = useFileComponent()
   const { sessionKey, tabs, view } = useSessionLayout()
-  const [webView, setWebView] = createStore({preview:true})
+  const [webView, setWebView] = createStore({ preview: true })
   const activeFileTab = createSessionTabs({
     tabs,
     pathFromTab: file.pathFromTab,
@@ -213,7 +213,7 @@ export function SessionFileView(props: { tab: string }) {
   const path = createMemo(() => file.pathFromTab(props.tab))
   createEffect(() => {
     const target = path()
-    if (platform.platform !== "web" || !target || activeFileTab() !== props.tab) return
+    if (!isWebInterface(platform) || !target || activeFileTab() !== props.tab) return
     // Load the selected viewer alongside the file request, not after its data arrives.
     const viewer =
       /\.(md|markdown|html|htm)$/i.test(target) && !target.startsWith("__attachments__/")
@@ -373,7 +373,7 @@ export function SessionFileView(props: { tab: string }) {
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (activeFileTab() !== props.tab) return
-      if (platform.platform === "web" && state()?.loaded && state()?.content?.type === "text") return
+      if (isWebInterface(platform) && state()?.loaded && state()?.content?.type === "text") return
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return
       if (event.key.toLowerCase() !== "f") return
 
@@ -490,19 +490,19 @@ export function SessionFileView(props: { tab: string }) {
   const render = () => (
     <Show
       when={
-        platform.platform === "web" &&
+        isWebInterface(platform) &&
         /\.(md|markdown|html|htm)$/i.test(path() ?? "") &&
         !path()?.startsWith("__attachments__/")
       }
       fallback={
         <Show
           when={
-            platform.platform === "web" &&
+            isWebInterface(platform) &&
             ((path() && file.isPreview(path()!) && !sourceFile(path()!)) || path()?.toLowerCase().endsWith(".pdf"))
           }
           fallback={
             <Show
-              when={platform.platform === "web" && state()?.loaded && state()?.content?.type === "text"}
+              when={isWebInterface(platform) && state()?.loaded && state()?.content?.type === "text"}
               fallback={content()}
             >
               <Suspense fallback={<WebLoading fill />}>
@@ -523,19 +523,28 @@ export function SessionFileView(props: { tab: string }) {
     >
       <Suspense fallback={<WebLoading fill />}>
         <Show when={path()} keyed>
-                  {(path) => <WebMarkdownFile path={path} active={activeFileTab() === props.tab} preview={webView.preview} toolbar={false} />}
+          {(path) => (
+            <WebMarkdownFile
+              path={path}
+              active={activeFileTab() === props.tab}
+              preview={webView.preview}
+              toolbar={false}
+            />
+          )}
         </Show>
       </Suspense>
     </Show>
   )
-  if (platform.platform !== "web") return render()
+  if (!isWebInterface(platform)) return render()
   return (
     <WebFileWorkbench
       path={path() ?? ""}
       preview={webView.preview}
-      onPreview={/\.(md|markdown|html|htm)$/i.test(path() ?? "") && !path()?.startsWith("__attachments__/")
-        ? (value) => setWebView("preview", value)
-        : undefined}
+      onPreview={
+        /\.(md|markdown|html|htm)$/i.test(path() ?? "") && !path()?.startsWith("__attachments__/")
+          ? (value) => setWebView("preview", value)
+          : undefined
+      }
     >
       {render()}
     </WebFileWorkbench>

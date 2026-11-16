@@ -3,7 +3,7 @@ import { useSearchParams } from "@solidjs/router"
 import { useLanguage } from "@/context/language"
 import { useLocal } from "@/context/local"
 import { useSettings } from "@/context/settings"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { getCursorPosition, setCursorPosition } from "@/components/prompt-input/editor-dom"
 import { useSessionLayout } from "./session-layout"
@@ -64,7 +64,7 @@ export const useComposerCommands = (options?: { onOpenWorkflows?: () => void }) 
   }
 
   command.register("composer", () => [
-    ...(platform.platform === "web" && !params.id
+    ...(isWebInterface(platform) && !params.id
       ? (["compact", "undo", "redo", "rewind"] as const).map((slash) => ({
           id: `session.${slash}`,
           title: slash === "rewind" ? language.t("web.rewind.title") : language.t(`command.session.${slash}`),
@@ -81,7 +81,7 @@ export const useComposerCommands = (options?: { onOpenWorkflows?: () => void }) 
       slash: "model",
       onSelect: chooseModel,
     }),
-    ...(platform.platform === "web"
+    ...(isWebInterface(platform)
       ? [
           ...["agents", "agent"].map((slash) =>
             agentCommand({
@@ -114,7 +114,7 @@ export const useComposerCommands = (options?: { onOpenWorkflows?: () => void }) 
       title: language.t("command.agent.cycle"),
       description: language.t("command.agent.cycle.description"),
       keybind: "mod+.",
-      slash: platform.platform === "web" ? undefined : "agent",
+      slash: isWebInterface(platform) ? undefined : "agent",
       disabled: !settings.visibility.customAgents(),
       onSelect: () => local.agent.move(1),
     }),

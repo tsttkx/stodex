@@ -4,12 +4,12 @@
   "version": "1.17.15",
   "type": "module",
   "license": "MIT",
-  "homepage": "https://github.com/tsttkx/tech",
+  "homepage": "https://github.com/tsttkx/stodex",
   "author": {
     "name": "Stodex"
   },
   "scripts": {
-    "typecheck": "tsgo -b",
+    "typecheck": "tsgo -b && tsgo -p e2e/tsconfig.json",
     "predev": "bun ./scripts/predev.ts",
     "dev": "electron-vite dev",
     "prebuild": "bun ./scripts/prebuild.ts",
@@ -19,7 +19,8 @@
     "package:mac": "electron-builder --mac --config electron-builder.config.ts",
     "package:win": "electron-builder --win --config electron-builder.config.ts",
     "package:linux": "electron-builder --linux --config electron-builder.config.ts",
-    "native:build": "bun install --cwd native"
+    "test": "bun test",
+    "test:e2e": "playwright test --config e2e/playwright.config.ts"
   },
   "main": "./out/main/index.js",
   "dependencies": {
@@ -34,7 +35,6 @@
   },
   "devDependencies": {
     "@actions/artifact": "4.0.0",
-    "@lydell/node-pty": "catalog:",
     "@stodex-ai/app": "workspace:*",
     "@stodex-ai/ui": "workspace:*",
     "@sentry/solid": "catalog:",
@@ -54,7 +54,10 @@
     "sury": "11.0.0-alpha.4",
     "typescript": "~5.6.2",
     "vite": "catalog:",
-    "zod-openapi": "5.4.6"
+    "zod-openapi": "5.4.6",
+    "@lydell/node-pty": "catalog:",
+    "sharp": "0.33.5",
+    "@playwright/test": "catalog:"
   },
   "optionalDependencies": {
     "@lydell/node-pty-darwin-arm64": "1.2.0-beta.12",
@@ -62,14 +65,6 @@
     "@lydell/node-pty-linux-arm64": "1.2.0-beta.12",
     "@lydell/node-pty-linux-x64": "1.2.0-beta.12",
     "@lydell/node-pty-win32-arm64": "1.2.0-beta.12",
-    "@lydell/node-pty-win32-x64": "1.2.0-beta.12",
-    "@parcel/watcher-darwin-arm64": "2.5.1",
-    "@parcel/watcher-darwin-x64": "2.5.1",
-    "@parcel/watcher-linux-arm64-glibc": "2.5.1",
-    "@parcel/watcher-linux-arm64-musl": "2.5.1",
-    "@parcel/watcher-linux-x64-glibc": "2.5.1",
-    "@parcel/watcher-linux-x64-musl": "2.5.1",
-    "@parcel/watcher-win32-arm64": "2.5.1",
-    "@parcel/watcher-win32-x64": "2.5.1"
+    "@lydell/node-pty-win32-x64": "1.2.0-beta.12"
   }
 }

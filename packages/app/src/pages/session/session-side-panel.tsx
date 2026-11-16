@@ -29,7 +29,7 @@ import { useTerminal } from "@/context/terminal"
 import { TerminalPanelV2 } from "@/pages/session/terminal-panel-v2"
 import { terminalTabLabel } from "@/pages/session/terminal-label"
 import { useSettings } from "@/context/settings"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { WebBrowserTab, BrowserTabIcon, browserLocation } from "@/components/session/web-browser-tab"
 import { WebSessionCardIcon } from "@/components/web-session-card-icon"
 import { createFileTabListSync } from "@/pages/session/file-tab-scroll"
@@ -96,7 +96,7 @@ export function SessionSidePanel(props: {
       }),
   )
   const open = createMemo(() => reviewOpen() || fileOpen())
-  const reviewTab = createMemo(() => isDesktop() && (platform.platform !== "web" || tabs().showReviewTab()))
+  const reviewTab = createMemo(() => isDesktop() && (!isWebInterface(platform) || tabs().showReviewTab()))
   const panelWidth = createMemo(() => {
     if (!open()) return "0px"
     if (reviewOpen()) return "auto"
@@ -238,7 +238,7 @@ export function SessionSidePanel(props: {
     previewTab(SESSION_OPEN_FILE_TAB)
     queueMicrotask(() => fileFilter?.focus())
   }
-  const hasDynamicTabs = () => tabs().all().includes("sources") || (platform.platform === "web" && reviewTab())
+  const hasDynamicTabs = () => tabs().all().includes("sources") || (isWebInterface(platform) && reviewTab())
   const activateTab = (value: string, fromTab = false) => {
     // While Sources or Changes registers, the tab collection can report the old
     // selection. The session owns programmatic changes, the tab strip owns user input.
@@ -333,19 +333,26 @@ export function SessionSidePanel(props: {
             value="review"
             id={reviewTabID}
             aria-controls={activeTab() === "review" ? reviewTabPanelID : undefined}
-            onMiddleClick={() => platform.platform === "web" && tabs().close("review")}
-            closeButton={platform.platform === "web" && (
-              <IconButton icon="close-small" variant="ghost" class="h-5 w-5"
-                data-action="workbench-tab-close" aria-label={language.t("common.closeTab")}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => tabs().close("review")} />
-            )}
+            onMiddleClick={() => isWebInterface(platform) && tabs().close("review")}
+            closeButton={
+              isWebInterface(platform) && (
+                <IconButton
+                  icon="close-small"
+                  variant="ghost"
+                  class="h-5 w-5"
+                  data-action="workbench-tab-close"
+                  aria-label={language.t("common.closeTab")}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => tabs().close("review")}
+                />
+              )
+            }
           >
             <div class="flex items-center gap-1.5">
-              <Show when={platform.platform === "web"}>
+              <Show when={isWebInterface(platform)}>
                 <WebSessionCardIcon kind="changes" />
               </Show>
-              <div>{language.t(platform.platform === "web" ? "web.sessionCard.changes" : "session.tab.review")}</div>
+              <div>{language.t(isWebInterface(platform) ? "web.sessionCard.changes" : "session.tab.review")}</div>
               <Show when={props.hasReview()}>
                 <div>{props.reviewCount()}</div>
               </Show>
@@ -437,35 +444,37 @@ export function SessionSidePanel(props: {
                       }
                     >
                       <span class="flex items-center gap-1.5">
-                        <Show when={!tab.startsWith("browser:")} fallback={<BrowserTabIcon tab={tab}/>}>
-                        <WebSessionCardIcon
-                          kind={
-                            tab === "sources"
-                              ? "sources"
-                              : tab === "workflows"
-                                ? "workflow"
-                                : tab === "subagents"
-                                  ? "subagents"
-                                  : tab.startsWith("browser:")
-                                    ? "preview"
-                                    : tab.startsWith("terminal:")
-                                      ? "terminal"
-                                      : "changes"
-                          }
-                        />
+                        <Show when={!tab.startsWith("browser:")} fallback={<BrowserTabIcon tab={tab} />}>
+                          <WebSessionCardIcon
+                            kind={
+                              tab === "sources"
+                                ? "sources"
+                                : tab === "workflows"
+                                  ? "workflow"
+                                  : tab === "subagents"
+                                    ? "subagents"
+                                    : tab.startsWith("browser:")
+                                      ? "preview"
+                                      : tab.startsWith("terminal:")
+                                        ? "terminal"
+                                        : "changes"
+                            }
+                          />
                         </Show>
                         <span class="sidebar-browser-tab-title">
-                        {tab.startsWith("terminal:")
-                          ? terminalLabel(tab)
-                          : tab.startsWith("browser:") && browserLocation(tab)?.title ? browserLocation(tab)?.title : language.t(
-                              tab === "sources"
-                                ? "web.sessionCard.sources"
-                                : tab === "workflows"
-                                  ? "web.workflow.title"
-                                  : tab === "subagents"
-                                    ? "web.subagents.title"
-                                    : "session.workbench.browser",
-                            )}
+                          {tab.startsWith("terminal:")
+                            ? terminalLabel(tab)
+                            : tab.startsWith("browser:") && browserLocation(tab)?.title
+                              ? browserLocation(tab)?.title
+                              : language.t(
+                                  tab === "sources"
+                                    ? "web.sessionCard.sources"
+                                    : tab === "workflows"
+                                      ? "web.workflow.title"
+                                      : tab === "subagents"
+                                        ? "web.subagents.title"
+                                        : "session.workbench.browser",
+                                )}
                         </span>
                       </span>
                     </Tabs.Trigger>

@@ -24,7 +24,7 @@ import { useSync } from "@/context/sync"
 import { useServerSync } from "@/context/server-sync"
 import { useLanguage } from "@/context/language"
 import { useSettings } from "@/context/settings"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { createPromptInputController, createPromptProjectControls } from "@/pages/session/composer"
 import { useSessionKey } from "@/pages/session/session-layout"
 import { useComposerCommands } from "@/pages/session/use-composer-commands"
@@ -61,10 +61,10 @@ export default function NewSessionPage() {
   const [searchParams, setSearchParams] = useSearchParams<{ draftId?: string; prompt?: string }>()
 
   const directoryStatus = () => webDirectoryStatus(sync().data.path, sdk().directory)
-  const directoryReady = () => platform.platform !== "web" || directoryStatus() === "available"
+  const directoryReady = () => !isWebInterface(platform) || directoryStatus() === "available"
   createEffect(
     on([() => sdk().scope, () => sdk().directory, directoryStatus], ([, directory, status]) => {
-      if (platform.platform !== "web" || status !== "available") return
+      if (!isWebInterface(platform) || status !== "available") return
       // Prepare the shared tool catalog while the user composes the first prompt.
       void serverSync()
         .mcp.preload(directory)
@@ -140,20 +140,20 @@ export default function NewSessionPage() {
       <Show when={directoryReady()}>
         <DirectoryCommands />
       </Show>
-      <Show when={platform.platform === "web" && directoryStatus() && directoryStatus() !== "available"}>
+      <Show when={isWebInterface(platform) && directoryStatus() && directoryStatus() !== "available"}>
         <WebDirectoryUnavailable directory={sdk().directory} status={directoryStatus()} />
       </Show>
-      <Show when={platform.platform === "web" && sync().data.bootstrapError}>
+      <Show when={isWebInterface(platform) && sync().data.bootstrapError}>
         <WebDirectoryUnavailable
           directory={sdk().directory}
           error={sync().data.bootstrapError}
           onRetry={() => void serverSync().retryDirectory(sdk().directory)}
         />
       </Show>
-      <Show when={platform.platform === "web"}>
+      <Show when={isWebInterface(platform)}>
         <WebSessionHeader />
       </Show>
-      <Show when={platform.platform !== "web" && rightMount()}>
+      <Show when={!isWebInterface(platform) && rightMount()}>
         {(mount) => (
           <Portal mount={mount()}>
             <Show when={directoryReady() && settings.visibility.status()}>
@@ -168,7 +168,7 @@ export default function NewSessionPage() {
         <div class="@container relative flex flex-col min-h-0 h-full flex-1">
           <div data-component="session-panel" class="flex-1 min-h-0 overflow-hidden rounded-[10px]">
             <NewSessionDesignView
-              web={platform.platform === "web"}
+              web={isWebInterface(platform)}
               directory={sdk().directory}
               projectName={projectController.selected()?.name}
             >
@@ -213,10 +213,10 @@ export default function NewSessionPage() {
                         <PromptProjectSelector
                           controller={projectController}
                           placement={
-                            platform.platform === "web" ? "top-start" : showWorkspaceBar() ? "bottom" : "bottom-start"
+                            isWebInterface(platform) ? "top-start" : showWorkspaceBar() ? "bottom" : "bottom-start"
                           }
                         />
-                        <Show when={platform.platform === "web"}>
+                        <Show when={isWebInterface(platform)}>
                           <span class="web-new-session-computer">
                             <IconV2 name="monitor" />
                             {language.t("web.project.computer")}

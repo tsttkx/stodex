@@ -1,7 +1,6 @@
 import { spawn } from "node:child_process"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
-import * as pty from "@lydell/node-pty"
 import type { WslDistroProbe, WslInstalledDistro, WslOnlineDistro, WslRuntimeCheck } from "../../preload/types"
 import { wslTerminalArgs } from "./policy"
 
@@ -110,10 +109,17 @@ function runCommand(command: string, args: string[], opts: RunWslOptions = {}) {
   })
 }
 
-function runInteractiveCommand(command: string, args: string[], opts: RunWslOptions = {}, defaultTimeoutMs: number) {
+async function runInteractiveCommand(
+  command: string,
+  args: string[],
+  opts: RunWslOptions = {},
+  defaultTimeoutMs: number,
+) {
+  opts.signal?.throwIfAborted()
+  const { spawn } = await import("@lydell/node-pty")
   return new Promise<WslCommandResult>((resolve, reject) => {
     opts.signal?.throwIfAborted()
-    const child = pty.spawn(command, args, {
+    const child = spawn(command, args, {
       name: "xterm-color",
       cols: 80,
       rows: 24,
@@ -264,7 +270,11 @@ export async function installWslStodex(version: string, distro: string, opts?: R
   return runInteractiveCommand(
     resolveSystem32Command("wsl.exe"),
     wslArgs(
-      ["bash", "-lc", `curl -fsSL https://raw.githubusercontent.com/tsttkx/tech/dev/install | bash -s -- --version ${shellEscape(version)}`],
+      [
+        "bash",
+        "-lc",
+        `curl -fsSL https://raw.githubusercontent.com/tsttkx/tech/dev/install | bash -s -- --version ${shellEscape(version)}`,
+      ],
       distro,
     ),
     withTimeout(opts, DEFAULT_WSL_INSTALL_TIMEOUT_MS),

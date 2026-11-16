@@ -13,7 +13,7 @@ import {
   Show,
   Suspense,
 } from "solid-js"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { WebSessionLoading } from "@/components/web-session-loading"
 import { useLanguage } from "@/context/language"
 import { LocalProvider } from "@/context/local"
@@ -43,7 +43,7 @@ export function DirectoryDataProvider(
   const settings = useSettings()
   const platform = usePlatform()
   const [query, setQuery] = useSearchParams<{ activity?: string }>()
-  const managing = () => platform.platform === "web" && query.activity === "agents"
+  const managing = () => isWebInterface(platform) && query.activity === "agents"
   const directory = () => (typeof props.directory === "function" ? props.directory() : props.directory)
   const slug = createMemo(() => base64Encode(directory()))
   const href = (sessionID: string) => {

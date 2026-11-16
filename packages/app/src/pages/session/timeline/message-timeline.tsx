@@ -16,7 +16,14 @@ import { Binary } from "@stodex-ai/core/util/binary"
 import { Dynamic, Portal } from "solid-js/web"
 import { useNavigate } from "@solidjs/router"
 import { useMutation } from "@tanstack/solid-query"
-import { createVirtualizer, defaultRangeExtractor, elementScroll, measureElement, type VirtualItem, type Virtualizer } from "@tanstack/solid-virtual"
+import {
+  createVirtualizer,
+  defaultRangeExtractor,
+  elementScroll,
+  measureElement,
+  type VirtualItem,
+  type Virtualizer,
+} from "@tanstack/solid-virtual"
 import { Accordion } from "@stodex-ai/ui/accordion"
 import { Button } from "@stodex-ai/ui/button"
 import { Card } from "@stodex-ai/ui/card"
@@ -72,7 +79,7 @@ import { useLanguage } from "@/context/language"
 import { useI18n } from "@stodex-ai/ui/context/i18n"
 import { useSessionKey } from "@/pages/session/session-layout"
 import { useServerSDK } from "@/context/server-sdk"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { useSettings } from "@/context/settings"
 import { useTabs } from "@/context/tabs"
 import { legacySessionHref, requireServerKey, sessionHref } from "@/utils/session-route"
@@ -107,11 +114,14 @@ const isAssistantRow = (row: TimelineRow.TimelineRow) =>
 
 const timelineFallbackItemSize = 60
 const historyGutter = 224
-const timelineCache = new Map<string, {
-  measurements: VirtualItem[]
-  toolOpen: Record<string, boolean | undefined>
-  replySpace?: { messageID: string; size: number }
-}>()
+const timelineCache = new Map<
+  string,
+  {
+    measurements: VirtualItem[]
+    toolOpen: Record<string, boolean | undefined>
+    replySpace?: { messageID: string; size: number }
+  }
+>()
 
 const taskDescription = (part: PartType, sessionID: string) => {
   if (part.type !== "tool" || part.tool !== "task") return
@@ -139,47 +149,111 @@ function TimelineDiffSummaryRow(props: {
   const overflow = createMemo(() => Math.max(0, props.diffs.length - maxFiles))
   const visible = createMemo(() => (showAll() ? props.diffs : props.diffs.slice(0, maxFiles)))
 
-  if (props.web) return (
-    <div class="web-edit-summary" data-slot="session-turn-diffs" data-component="session-turn-diffs-group" data-single={props.diffs.length === 1 || undefined}>
-      <div data-slot="session-turn-diffs-header">
-        <button type="button" class="web-edit-summary-main" onClick={() => props.onOpenReview?.(props.diffs[0]?.file)}>
-          <span class="web-edit-summary-icon"><WebSessionCardIcon kind="changes" /></span>
-          <span class="web-edit-summary-description">
-            <span data-slot="session-turn-diffs-label">
-              {props.diffs.length === 1 ? language.t("web.changes.editedFile", { file: getFilename(props.diffs[0].file) }) : language.t("web.changes.editedFiles", { count: props.diffs.length })}
+  if (props.web)
+    return (
+      <div
+        class="web-edit-summary"
+        data-slot="session-turn-diffs"
+        data-component="session-turn-diffs-group"
+        data-single={props.diffs.length === 1 || undefined}
+      >
+        <div data-slot="session-turn-diffs-header">
+          <button
+            type="button"
+            class="web-edit-summary-main"
+            onClick={() => props.onOpenReview?.(props.diffs[0]?.file)}
+          >
+            <span class="web-edit-summary-icon">
+              <WebSessionCardIcon kind="changes" />
             </span>
-            <span class="web-edit-summary-counts"><DiffChanges changes={props.diffs} /></span>
-            <Show when={props.diffs.length === 1}><span class="web-edit-summary-hint">{language.t("web.subagents.viewChanges")} ↗</span></Show>
-          </span>
-        </button>
-        <div class="web-edit-summary-actions">
-          <Show when={props.onUndo}>
-              <button type="button" onClick={props.onUndo}>{language.t("command.session.undo")} <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3 2 6l3 3M2 6h7a4 4 0 0 1 0 8H7" /></svg></button>
-          </Show>
-          <button type="button" class="web-change-summary" onClick={() => props.onOpenReview?.(props.diffs[0]?.file)}>{language.t("web.subagents.viewChanges")}</button>
-        </div>
-      </div>
-      <Show when={props.diffs.length > 1}>
-        <div data-component="session-turn-diffs-content">
-          <For each={visible()}>{diff => (
-            <button type="button" data-slot="session-turn-diff-trigger" title={diff.file} onClick={() => props.onOpenReview?.(diff.file)}>
-              <span data-slot="session-turn-diff-path">
-                <span data-slot="session-turn-diff-directory">{`\u202A${getDirectory(diff.file)}\u202C`}</span>
-                <span data-slot="session-turn-diff-filename">{getFilename(diff.file)}</span>
+            <span class="web-edit-summary-description">
+              <span data-slot="session-turn-diffs-label">
+                {props.diffs.length === 1
+                  ? language.t("web.changes.editedFile", { file: getFilename(props.diffs[0].file) })
+                  : language.t("web.changes.editedFiles", { count: props.diffs.length })}
               </span>
-              <span data-slot="session-turn-diff-meta"><DiffChanges changes={diff} /></span>
+              <span class="web-edit-summary-counts">
+                <DiffChanges changes={props.diffs} />
+              </span>
+              <Show when={props.diffs.length === 1}>
+                <span class="web-edit-summary-hint">{language.t("web.subagents.viewChanges")} ↗</span>
+              </Show>
+            </span>
+          </button>
+          <div class="web-edit-summary-actions">
+            <Show when={props.onUndo}>
+              <button type="button" onClick={props.onUndo}>
+                {language.t("command.session.undo")}{" "}
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.1"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M5 3 2 6l3 3M2 6h7a4 4 0 0 1 0 8H7" />
+                </svg>
+              </button>
+            </Show>
+            <button type="button" class="web-change-summary" onClick={() => props.onOpenReview?.(props.diffs[0]?.file)}>
+              {language.t("web.subagents.viewChanges")}
             </button>
-          )}</For>
-          <Show when={overflow() > 0}>
-            <button type="button" data-slot="session-turn-diffs-more" aria-expanded={showAll()} onClick={() => setState("showAll", !showAll())}>
-              {showAll() ? i18n.t("ui.sessionTurn.diffs.showLess") : language.t("web.changes.moreFiles", { count: overflow() })}
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" classList={{ "rotate-180": showAll() }} aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
-            </button>
-          </Show>
+          </div>
         </div>
-      </Show>
-    </div>
-  )
+        <Show when={props.diffs.length > 1}>
+          <div data-component="session-turn-diffs-content">
+            <For each={visible()}>
+              {(diff) => (
+                <button
+                  type="button"
+                  data-slot="session-turn-diff-trigger"
+                  title={diff.file}
+                  onClick={() => props.onOpenReview?.(diff.file)}
+                >
+                  <span data-slot="session-turn-diff-path">
+                    <span data-slot="session-turn-diff-directory">{`\u202A${getDirectory(diff.file)}\u202C`}</span>
+                    <span data-slot="session-turn-diff-filename">{getFilename(diff.file)}</span>
+                  </span>
+                  <span data-slot="session-turn-diff-meta">
+                    <DiffChanges changes={diff} />
+                  </span>
+                </button>
+              )}
+            </For>
+            <Show when={overflow() > 0}>
+              <button
+                type="button"
+                data-slot="session-turn-diffs-more"
+                aria-expanded={showAll()}
+                onClick={() => setState("showAll", !showAll())}
+              >
+                {showAll()
+                  ? i18n.t("ui.sessionTurn.diffs.showLess")
+                  : language.t("web.changes.moreFiles", { count: overflow() })}
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  classList={{ "rotate-180": showAll() }}
+                  aria-hidden="true"
+                >
+                  <path d="m4 6 4 4 4-4" />
+                </svg>
+              </button>
+            </Show>
+          </div>
+        </Show>
+      </div>
+    )
 
   return (
     <div
@@ -378,7 +452,7 @@ export function MessageTimeline(props: {
     if (value) return value
     return language.t("command.session.new")
   })
-  const webLayout = () => platform.platform === "web" && settings.general.newLayoutDesigns()
+  const webLayout = () => isWebInterface(platform) && settings.general.newLayoutDesigns()
   const compaction = createMemo(() => {
     const id = sessionID()
     const value = webLayout() && id ? sync().data.session_compaction?.[id] : undefined
@@ -388,7 +462,7 @@ export function MessageTimeline(props: {
   createEffect(() => {
     const value = compaction()
     if (value?.status !== "completed") return
-    if (!sessionMessages().some(message => message.id === value.messageID && webCompaction(message))) return
+    if (!sessionMessages().some((message) => message.id === value.messageID && webCompaction(message))) return
     const id = sessionID()
     if (id) sync().set("session_compaction", id, undefined)
   })
@@ -396,9 +470,8 @@ export function MessageTimeline(props: {
     messageID: cached?.replySpace?.messageID,
     size: cached?.replySpace?.size ?? 0,
   })
-  const tailSpace = () => webLayout()
-    ? Math.max(props.floatingComposerChanges ? 50 : 8, replySpace.messageID ? replySpace.size : 0)
-    : 64
+  const tailSpace = () =>
+    webLayout() ? Math.max(props.floatingComposerChanges ? 50 : 8, replySpace.messageID ? replySpace.size : 0) : 64
   const showHeader = createMemo(() => !!parentID() || (!webLayout() && !!titleValue()))
   const projection = createTimelineProjection({
     messages: sessionMessages,
@@ -408,8 +481,8 @@ export function MessageTimeline(props: {
     showReasoningSummaries: settings.general.showReasoningSummaries,
     groupProcess: webLayout,
     compacting,
-    savedRecap: id => {
-      if (platform.platform !== "web" || sync().data.config.showRecaps === false) return
+    savedRecap: (id) => {
+      if (!isWebInterface(platform) || sync().data.config.showRecaps === false) return
       const recaps = info()?.metadata?.turnRecaps
       if (!recaps || typeof recaps !== "object" || !Object.hasOwn(recaps, id)) return
       const text = (recaps as Record<string, unknown>)[id]
@@ -424,34 +497,53 @@ export function MessageTimeline(props: {
   const messageRowIndex = projection.messageRowIndex
   const timelineRowByKey = projection.rowByKey
   const timelineRows = projection.rows
-  const livePrompts = createMemo(() => props.userMessages.filter(message => isIndexedPrompt(message, getMsgParts(message.id))))
+  const livePrompts = createMemo(() =>
+    props.userMessages.filter((message) => isIndexedPrompt(message, getMsgParts(message.id))),
+  )
   const [olderPrompts, setOlderPrompts] = createSignal<Awaited<ReturnType<typeof readOlderPrompts>>>()
   const indexedSession = createMemo(() => {
     const id = info()?.id
     if (id && webLayout() && sync().session.history.more(id)) return id
   })
-  createEffect(on([indexedSession, () => info()?.revert], ([id]) => {
-    setOlderPrompts(undefined)
-    const session = info()
-    const before = id && sync().session.history.cursor(id)
-    if (!before || !session) return
-    const controller = new AbortController()
-    const frame = requestAnimationFrame(() => {
-      void readOlderPrompts({ client: sdk().client, session, before, label: props.promptLabel, signal: controller.signal })
-        .then(index => { if (!controller.signal.aborted) setOlderPrompts(index) })
-        .catch(error => { if (!controller.signal.aborted) console.warn("Could not load the session prompt index", error) })
-    })
-    onCleanup(() => { cancelAnimationFrame(frame); controller.abort() })
-  }))
+  createEffect(
+    on([indexedSession, () => info()?.revert], ([id]) => {
+      setOlderPrompts(undefined)
+      const session = info()
+      const before = id && sync().session.history.cursor(id)
+      if (!before || !session) return
+      const controller = new AbortController()
+      const frame = requestAnimationFrame(() => {
+        void readOlderPrompts({
+          client: sdk().client,
+          session,
+          before,
+          label: props.promptLabel,
+          signal: controller.signal,
+        })
+          .then((index) => {
+            if (!controller.signal.aborted) setOlderPrompts(index)
+          })
+          .catch((error) => {
+            if (!controller.signal.aborted) console.warn("Could not load the session prompt index", error)
+          })
+      })
+      onCleanup(() => {
+        cancelAnimationFrame(frame)
+        controller.abort()
+      })
+    }),
+  )
   const railMessages = createMemo(() => {
     const live = livePrompts()
     const index = olderPrompts()
-    if (!index) return live.map(message => message.id)
-    const loaded = new Set(props.userMessages.map(message => message.id))
+    if (!index) return live.map((message) => message.id)
+    const loaded = new Set(props.userMessages.map((message) => message.id))
     return [
-      ...[...index.prompts.values()].filter(prompt => !loaded.has(prompt.id)),
-      ...live.map(message => ({ id: message.id, created: message.time.created })),
-    ].sort((a, b) => a.created - b.created || a.id.localeCompare(b.id)).map(prompt => prompt.id)
+      ...[...index.prompts.values()].filter((prompt) => !loaded.has(prompt.id)),
+      ...live.map((message) => ({ id: message.id, created: message.time.created })),
+    ]
+      .sort((a, b) => a.created - b.created || a.id.localeCompare(b.id))
+      .map((prompt) => prompt.id)
   })
   const durationFormats = createMemo(() => ({
     minute: new Intl.NumberFormat(language.intl(), { style: "unit", unit: "minute", unitDisplay: "short" }),
@@ -503,7 +595,10 @@ export function MessageTimeline(props: {
     // A cursor can end on an empty page. No keys were prepended in that case,
     // so the virtualizer has no key change to anchor the removed padding.
     if (
-      done && firstReadingTurn && !historySpace() && !props.shouldAnchorBottom() &&
+      done &&
+      firstReadingTurn &&
+      !historySpace() &&
+      !props.shouldAnchorBottom() &&
       firstReadingTurn === timelineRows()[0]?.userMessageID
     ) {
       virtualizer.scrollToOffset(Math.max(0, virtualizer.getLogicalScrollOffset() - historyGutter))
@@ -545,7 +640,7 @@ export function MessageTimeline(props: {
   const [renderOverscan, setRenderOverscan] = createSignal(initialMeasurements?.length || coldBottomMount ? 6 : 20)
   const itemKey = createMemo(() => {
     const rows = timelineRows()
-    return (index: number) => rows[index] ? TimelineRow.key(rows[index]) : `removed:${index}`
+    return (index: number) => (rows[index] ? TimelineRow.key(rows[index]) : `removed:${index}`)
   })
   let resizePinnedIndexes: number[] = []
   let resizePinFrame: number | undefined
@@ -556,7 +651,7 @@ export function MessageTimeline(props: {
     },
     getScrollElement: () => listRoot() ?? null,
     observeElementOffset: observeTimelineOffset,
-    onChange: instance => {
+    onChange: (instance) => {
       const range = instance.range
       if (!webLayout()) return
       updateReplySpace(instance)
@@ -591,8 +686,10 @@ export function MessageTimeline(props: {
       return props.shouldAnchorBottom() && !replySpace.messageID && sessionStatus().type === "idle" ? "end" : "start"
     },
     get followOnAppend() {
-      return !webLayout() || (props.shouldAnchorBottom() &&
-        (prepend.loading || (!replySpace.messageID && sessionStatus().type === "idle")))
+      return (
+        !webLayout() ||
+        (props.shouldAnchorBottom() && (prepend.loading || (!replySpace.messageID && sessionStatus().type === "idle")))
+      )
     },
     scrollEndThreshold: 80,
     get scrollMargin() {
@@ -615,12 +712,14 @@ export function MessageTimeline(props: {
       const height = listRoot() && webLayout() && !props.shouldAnchorBottom() ? virtualizer.scrollRect?.height : 0
       // Six short rows are inexpensive, but six code listings or tables can be
       // many screens high. Keep adjacent rows for reversal and measurement.
-      const indexes = height ? window.filter(index => {
-        if (index >= range.startIndex - 3 && index <= range.endIndex + 3) return true
-        const item = virtualizer.measurementsCache[index]
-        const edge = virtualizer.measurementsCache[index < range.startIndex ? range.startIndex : range.endIndex]
-        return !item || !edge || (index < range.startIndex ? edge.start - item.end : item.start - edge.end) < height
-      }) : window
+      const indexes = height
+        ? window.filter((index) => {
+            if (index >= range.startIndex - 3 && index <= range.endIndex + 3) return true
+            const item = virtualizer.measurementsCache[index]
+            const edge = virtualizer.measurementsCache[index < range.startIndex ? range.startIndex : range.endIndex]
+            return !item || !edge || (index < range.startIndex ? edge.start - item.end : item.start - edge.end) < height
+          })
+        : window
       if (!resizePinnedIndexes.length && active < 0) return indexes
       return filterVirtualIndexes(
         [...new Set([...resizePinnedIndexes, ...indexes, ...(active < 0 ? [] : [active])])].sort((a, b) => a - b),
@@ -637,33 +736,49 @@ export function MessageTimeline(props: {
     const index = start + Number(rows[start]?._tag === "TurnGap")
     const first = instance.measurementsCache[index]
     const last = instance.measurementsCache[rows.length - 1]
-    if (!first || !last || first.key !== TimelineRow.key(rows[index]) || last.key !== TimelineRow.key(rows.at(-1)!)) return
+    if (!first || !last || first.key !== TimelineRow.key(rows[index]) || last.key !== TimelineRow.key(rows.at(-1)!))
+      return
     // Keep a new question near the top while its reply fills the viewport.
     // Only cached row geometry is needed; streaming does not scan or measure DOM.
     setReplySpace("size", Math.max(0, (instance.scrollRect?.height ?? 0) - 24 - (last.end - first.start)))
   }
   let newestPrompt: { id: string; created: number } | undefined
   let pendingReply: string | undefined
-  createEffect(on(() => {
-    const message = props.userMessages.at(-1)
-    return message && { id: message.id, created: message.time.created, indexed: isIndexedPrompt(message, getMsgParts(message.id)) }
-  }, message => {
-    if (!message) return
-    if (message.id !== newestPrompt?.id) {
-      const previous = newestPrompt
-      // Backfill can temporarily remove a prompt's parts. Only newer user metadata
-      // admits a reply space; restored historical content must not start a new turn.
-      if (previous && (message.created < previous.created || (message.created === previous.created && message.id < previous.id))) return
-      newestPrompt = { id: message.id, created: message.created }
-      // Reserve below the new prompt even while the reader is inspecting history.
-      // The host owns following; replacing the old space before parts arrive
-      // shrinks the scroll range and lets the browser clamp the reading position.
-      pendingReply = previous && webLayout() && !prepend.loading ? message.id : undefined
-    }
-    if (!message.indexed || message.id !== pendingReply || message.id === replySpace.messageID) return
-    setReplySpace("messageID", message.id)
-    updateReplySpace(virtualizer)
-  }))
+  createEffect(
+    on(
+      () => {
+        const message = props.userMessages.at(-1)
+        return (
+          message && {
+            id: message.id,
+            created: message.time.created,
+            indexed: isIndexedPrompt(message, getMsgParts(message.id)),
+          }
+        )
+      },
+      (message) => {
+        if (!message) return
+        if (message.id !== newestPrompt?.id) {
+          const previous = newestPrompt
+          // Backfill can temporarily remove a prompt's parts. Only newer user metadata
+          // admits a reply space; restored historical content must not start a new turn.
+          if (
+            previous &&
+            (message.created < previous.created || (message.created === previous.created && message.id < previous.id))
+          )
+            return
+          newestPrompt = { id: message.id, created: message.created }
+          // Reserve below the new prompt even while the reader is inspecting history.
+          // The host owns following; replacing the old space before parts arrive
+          // shrinks the scroll range and lets the browser clamp the reading position.
+          pendingReply = previous && webLayout() && !prepend.loading ? message.id : undefined
+        }
+        if (!message.indexed || message.id !== pendingReply || message.id === replySpace.messageID) return
+        setReplySpace("messageID", message.id)
+        updateReplySpace(virtualizer)
+      },
+    ),
+  )
   createEffect(() => {
     const id = replySpace.messageID
     // A message may only be hidden optimistically until its rewind finishes.
@@ -693,9 +808,10 @@ export function MessageTimeline(props: {
       // ResizeObserver is already delivering measured sizes. Reading live DOM rects
       // here forces style/layout again for each row in the same delivery.
       const top = virtualizer.getLogicalScrollOffset()
-      resizePinnedIndexes = virtualizer.getVirtualItems()
-        .filter(item => item.end > top && item.start < top + height)
-        .map(item => item.index)
+      resizePinnedIndexes = virtualizer
+        .getVirtualItems()
+        .filter((item) => item.end > top && item.start < top + height)
+        .map((item) => item.index)
       if (resizePinFrame !== undefined) cancelAnimationFrame(resizePinFrame)
       resizePinFrame = requestAnimationFrame(() => {
         resizePinFrame = requestAnimationFrame(() => {
@@ -720,13 +836,15 @@ export function MessageTimeline(props: {
       // Prepending creates a new TurnGap for the formerly first message.
       const reading = turnStart + Number(timelineRows()[turnStart]?._tag === "TurnGap")
       const start = virtualizer.measurementsCache[reading]?.start
-      if (item.index < reading && start !== undefined && offset >= start - historyGutter - 1 && offset <= start) return true
+      if (item.index < reading && start !== undefined && offset >= start - historyGutter - 1 && offset <= start)
+        return true
     }
     // When a short estimate grows at the entering edge, keep the row the
     // reader was looking at in place while the wheel moves the viewport.
-    const reading = webLayout() && props.hasScrollGesture() && !prepend.loading
-      ? offset + (virtualizer.scrollRect?.height ?? 0) / 2
-      : offset
+    const reading =
+      webLayout() && props.hasScrollGesture() && !prepend.loading
+        ? offset + (virtualizer.scrollRect?.height ?? 0) / 2
+        : offset
     const anchor = virtualizer.getVirtualItemForOffset(reading)?.index
     return anchor !== undefined && item.index < anchor
   }
@@ -738,13 +856,15 @@ export function MessageTimeline(props: {
       // Replace an unfinished scrollToEnd target before detail growth moves its last row.
       if (root) virtualizer.scrollToOffset(root.scrollTop)
     }
-    setToolOpen(produce((state) => {
-      if (open === false)
-        nestedKeys.forEach((nested) => {
-          state[nested] = false
-        })
-      state[key] = open
-    }))
+    setToolOpen(
+      produce((state) => {
+        if (open === false)
+          nestedKeys.forEach((nested) => {
+            state[nested] = false
+          })
+        state[key] = open
+      }),
+    )
   }
   const virtualItemByKey = createMemo(
     () => new Map(virtualizer.getVirtualItems().map((item) => [item.key, item] as const)),
@@ -805,7 +925,8 @@ export function MessageTimeline(props: {
     clearPrependAnchor()
     timelineCache.delete(ownerSessionKey)
     timelineCache.set(ownerSessionKey, {
-      measurements: virtualizer.takeSnapshot(), toolOpen: { ...toolOpen },
+      measurements: virtualizer.takeSnapshot(),
+      toolOpen: { ...toolOpen },
       replySpace: replySpace.messageID ? { messageID: replySpace.messageID, size: replySpace.size } : undefined,
     })
     while (timelineCache.size > 16) timelineCache.delete(timelineCache.keys().next().value!)
@@ -832,7 +953,9 @@ export function MessageTimeline(props: {
   let more: HTMLButtonElement | undefined
 
   let historyGestureTop: number | undefined
-  const endHistoryGesture = () => { historyGestureTop = undefined }
+  const endHistoryGesture = () => {
+    historyGestureTop = undefined
+  }
   const bindListRoot = (root: HTMLDivElement) => {
     if (root === listRoot()) return
     listRoot()?.removeEventListener("scrollend", endHistoryGesture)
@@ -1435,15 +1558,18 @@ export function MessageTimeline(props: {
                         />
                       }
                     >
-                      <Show when={webCompactionFailure(part())} fallback={
-                        <WebCompactionNotice
-                          message={message()}
-                          auto={
-                            part().type === "compaction" && (part() as Extract<PartType, { type: "compaction" }>).auto
-                          }
-                        />
-                      }>
-                        {failure => <WebCompactionFailureNotice interrupted={failure().interrupted} />}
+                      <Show
+                        when={webCompactionFailure(part())}
+                        fallback={
+                          <WebCompactionNotice
+                            message={message()}
+                            auto={
+                              part().type === "compaction" && (part() as Extract<PartType, { type: "compaction" }>).auto
+                            }
+                          />
+                        }
+                      >
+                        {(failure) => <WebCompactionFailureNotice interrupted={failure().interrupted} />}
                       </Show>
                     </Show>
                   </Show>
@@ -1462,7 +1588,9 @@ export function MessageTimeline(props: {
               })
               return (
                 <Show
-                  when={process && !webCompactionFailure(part()) && (part().type === "reasoning" || part().type === "text")}
+                  when={
+                    process && !webCompactionFailure(part()) && (part().type === "reasoning" || part().type === "text")
+                  }
                   fallback={
                     <Show when={tool()} fallback={content()}>
                       {(tool) => (
@@ -1599,9 +1727,15 @@ export function MessageTimeline(props: {
           const ms = turnDurationMs(turn)
           if (ms === undefined) return
           const total = Math.round(ms / 1000)
-          const duration = [total >= 60 ? durationFormats().minute.format(Math.floor(total / 60)) : "", durationFormats().second.format(total % 60)]
-            .filter(Boolean).join(" ")
-          return language.t(last.error?.name === "MessageAbortedError" ? "web.turn.stopped" : "web.turn.worked", { duration })
+          const duration = [
+            total >= 60 ? durationFormats().minute.format(Math.floor(total / 60)) : "",
+            durationFormats().second.format(total % 60),
+          ]
+            .filter(Boolean)
+            .join(" ")
+          return language.t(last.error?.name === "MessageAbortedError" ? "web.turn.stopped" : "web.turn.worked", {
+            duration,
+          })
         })
         const imageKey = () => `user-images:${userMessageRow().userMessageID}`
         return (
@@ -1644,7 +1778,11 @@ export function MessageTimeline(props: {
                   </Show>
                   <Show when={timing() || (webLayout() && !notification() && isIndexedPrompt(message(), parts()))}>
                     {/* Reserve the existing duration line so completion does not push the reply down. */}
-                    <div class="web-turn-timing" aria-hidden={!timing() || undefined} style={{ visibility: timing() ? undefined : "hidden" }}>
+                    <div
+                      class="web-turn-timing"
+                      aria-hidden={!timing() || undefined}
+                      style={{ visibility: timing() ? undefined : "hidden" }}
+                    >
                       {timing() || "\u00a0"}
                     </div>
                   </Show>
@@ -1780,16 +1918,22 @@ export function MessageTimeline(props: {
         return (
           <TimelineRowFrame row={thinkingRow}>
             <div data-slot="session-turn-message-container" class="w-full px-4 md:px-5">
-              <Show when={thinkingRow().userMessageID === props.userMessages.at(-1)?.id && compaction()} fallback={
-                <WebTurnThinking text={thinkingRow().reasoningHeading} />
-              }>
-                {value => <div data-slot="session-turn-thinking">
-                  <WebCompactionProgressView value={value()} dismiss={() => {
-                    const id = sessionID()
-                    if (id && sync().data.session_compaction?.[id]?.messageID === value().messageID)
-                      sync().set("session_compaction", id, undefined)
-                  }} />
-                </div>}
+              <Show
+                when={thinkingRow().userMessageID === props.userMessages.at(-1)?.id && compaction()}
+                fallback={<WebTurnThinking text={thinkingRow().reasoningHeading} />}
+              >
+                {(value) => (
+                  <div data-slot="session-turn-thinking">
+                    <WebCompactionProgressView
+                      value={value()}
+                      dismiss={() => {
+                        const id = sessionID()
+                        if (id && sync().data.session_compaction?.[id]?.messageID === value().messageID)
+                          sync().set("session_compaction", id, undefined)
+                      }}
+                    />
+                  </div>
+                )}
               </Show>
             </div>
           </TimelineRowFrame>
@@ -1813,8 +1957,11 @@ export function MessageTimeline(props: {
               <TimelineDiffSummaryRow
                 diffs={diffSummaryRow().diffs}
                 web={webLayout()}
-                onOpenReview={
-                  (file) => props.onOpenReview?.(file, { messageID: diffSummaryRow().userMessageID, diffs: diffSummaryRow().diffs })
+                onOpenReview={(file) =>
+                  props.onOpenReview?.(file, {
+                    messageID: diffSummaryRow().userMessageID,
+                    diffs: diffSummaryRow().diffs,
+                  })
                 }
                 onUndo={
                   props.actions?.revert
@@ -1832,7 +1979,14 @@ export function MessageTimeline(props: {
         return (
           <TimelineRowFrame row={errorRow}>
             <div data-slot="session-turn-message-container" class="w-full px-4 md:px-5">
-              <Show when={webLayout()} fallback={<Card variant="error" class="error-card" role="alert"><span>{errorRow().text}</span></Card>}>
+              <Show
+                when={webLayout()}
+                fallback={
+                  <Card variant="error" class="error-card" role="alert">
+                    <span>{errorRow().text}</span>
+                  </Card>
+                }
+              >
                 <WebTurnError text={errorRow().text} />
               </Show>
             </div>
@@ -2259,20 +2413,40 @@ export function MessageTimeline(props: {
   // The first page can be just one short turn. Keep its tail in place while
   // older pages fill the viewport. Fully loaded short conversations start at the top.
   return (
-    <div data-component="session-timeline" data-history-space={historySpace() || undefined} class="relative w-full h-full min-w-0">
-      <Show when={webLayout() && railMessages().length > 0 && listRoot()?.closest<HTMLElement>('[data-component="session-panel"]')}>{panel =>
-        <Portal mount={panel()}><WebPromptRail session={sessionID()!} messages={railMessages()}
-          active={readingTurns()} current={props.shouldAnchorBottom() ? railMessages().at(-1) : readingTurns()[0]}
-          label={id => messageByID().has(id) ? props.promptLabel(id) : olderPrompts()?.prompts.get(id)?.label ?? ""}
-          select={props.onSelectPrompt}
-          excerpt={id => {
-            for (const reply of assistantMessagesByParent().get(id) ?? []) {
-              const text = firstReplyText(getMsgParts(reply.id))
-              if (text) return text
-            }
-            return olderPrompts()?.excerpts.get(id) ?? ""
-          }} /></Portal>
-      }</Show>
+    <div
+      data-component="session-timeline"
+      data-history-space={historySpace() || undefined}
+      class="relative w-full h-full min-w-0"
+    >
+      <Show
+        when={
+          webLayout() &&
+          railMessages().length > 0 &&
+          listRoot()?.closest<HTMLElement>('[data-component="session-panel"]')
+        }
+      >
+        {(panel) => (
+          <Portal mount={panel()}>
+            <WebPromptRail
+              session={sessionID()!}
+              messages={railMessages()}
+              active={readingTurns()}
+              current={props.shouldAnchorBottom() ? railMessages().at(-1) : readingTurns()[0]}
+              label={(id) =>
+                messageByID().has(id) ? props.promptLabel(id) : (olderPrompts()?.prompts.get(id)?.label ?? "")
+              }
+              select={props.onSelectPrompt}
+              excerpt={(id) => {
+                for (const reply of assistantMessagesByParent().get(id) ?? []) {
+                  const text = firstReplyText(getMsgParts(reply.id))
+                  if (text) return text
+                }
+                return olderPrompts()?.excerpts.get(id) ?? ""
+              }}
+            />
+          </Portal>
+        )}
+      </Show>
       <div
         data-slot="session-jump-to-latest"
         data-above-changes={props.floatingComposerChanges || undefined}
@@ -2310,10 +2484,7 @@ export function MessageTimeline(props: {
             </button>
           }
         >
-          <WebJumpToLatest
-            disabled={!props.scroll.overflow || !props.scroll.jump}
-            onClick={props.onResumeScroll}
-          />
+          <WebJumpToLatest disabled={!props.scroll.overflow || !props.scroll.jump} onClick={props.onResumeScroll} />
         </Show>
       </div>
       <ScrollView
@@ -2453,17 +2624,30 @@ export function MessageTimeline(props: {
               An old height estimate must never clip the preceding paragraph
               while ResizeObserver measures memory notices or Markdown. */}
           <Show when={prepend.indicator && !props.shouldAnchorBottom() && historySpace()}>
-            <div class="web-history-head" style={{height: `${historySpace()}px`}}>
-              <div data-slot="session-history-loading" role="status" aria-label={language.t("session.messages.loadingEarlier")}>
+            <div class="web-history-head" style={{ height: `${historySpace()}px` }}>
+              <div
+                data-slot="session-history-loading"
+                role="status"
+                aria-label={language.t("session.messages.loadingEarlier")}
+              >
                 <span class="web-loading-ring" aria-hidden="true" />
               </div>
             </div>
           </Show>
-          <div style={naturalTail()
-            ? { position: "absolute", ...((replySpace.messageID || sessionStatus().type !== "idle")
-              ? { top: `${(virtualizer.getVirtualItems()[0]?.start ?? 0) - (showHeader() ? 64 : 0)}px` }
-              : { bottom: `${tailSpace()}px` }), left: "0", right: "0" }
-            : { display: "contents" }}>
+          <div
+            style={
+              naturalTail()
+                ? {
+                    position: "absolute",
+                    ...(replySpace.messageID || sessionStatus().type !== "idle"
+                      ? { top: `${(virtualizer.getVirtualItems()[0]?.start ?? 0) - (showHeader() ? 64 : 0)}px` }
+                      : { bottom: `${tailSpace()}px` }),
+                    left: "0",
+                    right: "0",
+                  }
+                : { display: "contents" }
+            }
+          >
             <For each={virtualRowKeys()}>{(rowKey) => <VirtualTimelineRow rowKey={rowKey} />}</For>
           </div>
           <Show when={timelineRows().length > 0}>

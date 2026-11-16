@@ -1,6 +1,6 @@
 import { useCommand } from "@/context/command"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { useSDK } from "@/context/sdk"
 import { useServerSDK } from "@/context/server-sdk"
 import { useServerSync } from "@/context/server-sync"
@@ -56,7 +56,7 @@ export function useWebAnalysisCommands() {
     )
   }
   command.register("web.analysis", () =>
-    platform.platform !== "web"
+    !isWebInterface(platform)
       ? []
       : [
           {

@@ -28,6 +28,9 @@ export type FatalRendererErrorLog = {
 }
 
 type PlatformBase = {
+  /** Reuse the current Web interface while retaining native desktop capabilities. */
+  interface?: "web"
+
   /** App version */
   version?: string
 
@@ -127,6 +130,10 @@ export type Platform = PlatformBase &
   )
 
 export type DisplayBackend = "auto" | "wayland"
+
+export function isWebInterface(platform: Pick<Platform, "platform" | "interface">) {
+  return platform.platform === "web" || platform.interface === "web"
+}
 
 export const { use: usePlatform, provider: PlatformProvider } = createSimpleContext({
   name: "Platform",

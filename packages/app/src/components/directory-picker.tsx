@@ -1,6 +1,6 @@
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { ServerConnection } from "@/context/server"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { useSettings } from "@/context/settings"
 import { useGlobal } from "@/context/global"
 import { useLanguage } from "@/context/language"
@@ -41,7 +41,7 @@ export function useDirectoryPicker() {
       return
     }
 
-    if (platform.platform === "web" && localWebDirectoryPicker(input.server, window.location.href)) {
+    if (isWebInterface(platform) && localWebDirectoryPicker(input.server, window.location.href)) {
       pending = true
       const result = await pickNativeWebDirectory(global.ensureServerCtx(input.server).sdk.client, {
         title: input.title,
@@ -84,8 +84,8 @@ export function useDirectoryPicker() {
       () => (
         <DialogSelectDirectory
           {...input}
-          start={platform.platform === "web" ? input.start : undefined}
-          browseCurrent={platform.platform === "web"}
+          start={isWebInterface(platform) ? input.start : undefined}
+          browseCurrent={isWebInterface(platform)}
           onSelect={onSelect}
         />
       ),

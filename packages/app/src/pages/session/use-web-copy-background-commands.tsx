@@ -1,6 +1,6 @@
 import { useCommand } from "@/context/command"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { useSDK } from "@/context/sdk"
 import { useSync } from "@/context/sync"
 import { showToast } from "@/utils/toast"
@@ -109,7 +109,7 @@ export function useWebCopyBackgroundCommands() {
     showToast({ title: "Request failed", description: webCopyError(error), variant: "error" })
 
   command.register("web.copy-background", () =>
-    platform.platform !== "web"
+    !isWebInterface(platform)
       ? []
       : [
           {

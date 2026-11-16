@@ -10,19 +10,26 @@ import { getFilename } from "@stodex-ai/core/util/path"
 import { useFile } from "@/context/file"
 import { useLanguage } from "@/context/language"
 import { useCommand } from "@/context/command"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 
 export function FileVisual(props: { path: string; active?: boolean; temporary?: boolean }): JSX.Element {
   const platform = usePlatform()
   return (
     <div class="flex items-center gap-x-1.5 min-w-0">
       <Show
-        when={platform.platform === "web" && /\.(html|htm)$/i.test(props.path)}
+        when={isWebInterface(platform) && /\.(html|htm)$/i.test(props.path)}
         fallback={
-          <Show when={!props.active} fallback={<FileIcon node={{ path: props.path, type: "file" }} class="size-4 shrink-0" />}>
+          <Show
+            when={!props.active}
+            fallback={<FileIcon node={{ path: props.path, type: "file" }} class="size-4 shrink-0" />}
+          >
             <span class="relative inline-flex size-4 shrink-0">
               <FileIcon node={{ path: props.path, type: "file" }} class="absolute inset-0 size-4 tab-fileicon-color" />
-              <FileIcon node={{ path: props.path, type: "file" }} mono class="absolute inset-0 size-4 tab-fileicon-mono" />
+              <FileIcon
+                node={{ path: props.path, type: "file" }}
+                mono
+                class="absolute inset-0 size-4 tab-fileicon-mono"
+              />
             </span>
           </Show>
         }

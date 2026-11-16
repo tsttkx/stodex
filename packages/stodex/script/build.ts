@@ -159,7 +159,9 @@ for (const item of targets) {
   const result = await Bun.build({
     conditions: ["bun", "node"],
     tsconfig: "./tsconfig.json",
-    external: ["node-gyp"],
+    // Playwright loads its optional BiDi mapper only for BiDi sessions. Its
+    // Chromium API remains bundled; that unpublished optional mapper does not.
+    external: ["node-gyp", "chromium-bidi"],
     format: "esm",
     minify: true,
     sourcemap: sourcemapsFlag ? "linked" : "none",
@@ -177,7 +179,12 @@ for (const item of targets) {
       autoloadPackageJson: true,
       target: name.replace(pkg.name, "bun") as any,
       outfile: `dist/${name}/bin/stodex`,
-      execArgv: [...(item.os === "win32" ? ["--smol"] : []), `--user-agent=stodex/${Script.version}`, "--use-system-ca", "--"],
+      execArgv: [
+        ...(item.os === "win32" ? ["--smol"] : []),
+        `--user-agent=stodex/${Script.version}`,
+        "--use-system-ca",
+        "--",
+      ],
       windows: {},
     },
     files: embeddedFileMap ? { "stodex-web-ui.gen.ts": embeddedFileMap } : {},

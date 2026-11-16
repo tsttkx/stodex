@@ -5,7 +5,7 @@ import { makeEventListener } from "@solid-primitives/event-listener"
 import { type Accessor, batch, createMemo, onCleanup, onMount } from "solid-js"
 import { createSdkForServer } from "@/utils/server"
 import { useLanguage } from "./language"
-import { usePlatform } from "./platform"
+import { isWebInterface, usePlatform } from "./platform"
 import { ServerConnection, useServer } from "./server"
 import { createRefCountMap } from "@/utils/refcount"
 import { useGlobal } from "./global"
@@ -104,7 +104,7 @@ function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerS
     signal: abort.signal,
     fetch: eventFetch,
     server: server.http,
-    headers: platform.platform === "web" ? { "x-stodex-client": "web" } : undefined,
+    headers: isWebInterface(platform) ? { "x-stodex-client": "web" } : undefined,
   })
   const emitter = createGlobalEmitter<{
     [key: string]: Event

@@ -3,7 +3,7 @@ import { createStore, produce, reconcile } from "solid-js/store"
 import { createEffect, createMemo, on, onCleanup } from "solid-js"
 import { createSimpleContext } from "@stodex-ai/ui/context"
 import { persisted } from "@/utils/persist"
-import { usePlatform } from "./platform"
+import { isWebInterface, usePlatform } from "./platform"
 
 export interface NotificationSettings {
   agent: boolean
@@ -156,72 +156,88 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
   gate: false,
   init: (props: { fontClient?: () => StodexClient | undefined; onFontSaveError?: () => void }) => {
     const platform = usePlatform()
-    const [store, setStore, _, ready] = persisted("settings.v3", createStore<Settings>({
-      ...defaultSettings,
-      general: { ...defaultSettings.general, followup: platform.platform === "web" ? "queue" : "steer" },
-    }))
+    const [store, setStore, _, ready] = persisted(
+      "settings.v3",
+      createStore<Settings>({
+        ...defaultSettings,
+        general: { ...defaultSettings.general, followup: isWebInterface(platform) ? "queue" : "steer" },
+      }),
+    )
     type Fonts = NonNullable<Config["fonts"]>
     let saveFont: ((patch: Fonts) => void) | undefined
-    createEffect(on(() => ready() ? props.fontClient?.() : undefined, (client) => {
-      if (!client) return
-      let active = true
-      let writing = false
-      let configState: "loading" | "unavailable" | "ready" = "loading"
-      // Serialize writes from text inputs and coalesce edits while a write is in flight.
-      const flush = async () => {
-        if (writing || configState !== "ready") return
-        writing = true
-        try {
-          while (active && store.pendingFonts && Object.keys(store.pendingFonts).length) {
-            const fonts = { ...store.pendingFonts }
-            const result = await client.global.config.update({ config: { fonts } }, { throwOnError: true, keepalive: true })
+    createEffect(
+      on(
+        () => (ready() ? props.fontClient?.() : undefined),
+        (client) => {
+          if (!client) return
+          let active = true
+          let writing = false
+          let configState: "loading" | "unavailable" | "ready" = "loading"
+          // Serialize writes from text inputs and coalesce edits while a write is in flight.
+          const flush = async () => {
+            if (writing || configState !== "ready") return
+            writing = true
+            try {
+              while (active && store.pendingFonts && Object.keys(store.pendingFonts).length) {
+                const fonts = { ...store.pendingFonts }
+                const result = await client.global.config.update(
+                  { config: { fonts } },
+                  { throwOnError: true, keepalive: true },
+                )
+                if (!active) return
+                if (!Object.entries(fonts).every(([key, value]) => result.data?.fonts?.[key as keyof Fonts] === value))
+                  throw new Error("Font preferences were not saved")
+                for (const key of Object.keys(fonts) as (keyof Fonts)[])
+                  if (store.pendingFonts?.[key] === fonts[key]) setStore("pendingFonts", key, undefined)
+              }
+            } catch {
+              if (active) props.onFontSaveError?.()
+            } finally {
+              writing = false
+            }
+          }
+          saveFont = (patch) => {
+            setStore("pendingFonts", (previous) => ({ ...previous, ...patch }))
+            if (configState === "unavailable") void load()
+            else void flush()
+          }
+          const load = async () => {
+            configState = "loading"
+            const result = await client.global.config
+              .get({ headers: { "Cache-Control": "no-cache" }, throwOnError: true })
+              .catch(() => undefined)
             if (!active) return
-            if (!Object.entries(fonts).every(([key, value]) => result.data?.fonts?.[key as keyof Fonts] === value))
-              throw new Error("Font preferences were not saved")
-            for (const key of Object.keys(fonts) as (keyof Fonts)[])
-              if (store.pendingFonts?.[key] === fonts[key]) setStore("pendingFonts", key, undefined)
+            if (!result?.data) {
+              configState = "unavailable"
+              if (Object.keys(store.pendingFonts ?? {}).length) props.onFontSaveError?.()
+              return
+            }
+            const fonts = result.data.fonts ?? {}
+            configState = "ready"
+            const migrate: Fonts = {}
+            for (const key of ["messageFontSize", "mono", "sans", "terminal"] as const) {
+              if (store.pendingFonts?.[key] !== undefined) continue
+              if (key === "messageFontSize") {
+                const size = fonts.messageFontSize
+                if (size !== undefined) setStore("appearance", key, size === "default" ? undefined : size)
+                else if (store.appearance?.messageFontSize) migrate.messageFontSize = store.appearance.messageFontSize
+                continue
+              }
+              const family = fonts[key]
+              if (family !== undefined) setStore("appearance", key, family)
+              else if (store.appearance?.[key]) migrate[key] = store.appearance[key]
+            }
+            if (Object.keys(migrate).length) saveFont?.(migrate)
+            else void flush()
           }
-        } catch {
-          if (active) props.onFontSaveError?.()
-        } finally {
-          writing = false
-        }
-      }
-      saveFont = (patch) => {
-        setStore("pendingFonts", previous => ({ ...previous, ...patch }))
-        if (configState === "unavailable") void load()
-        else void flush()
-      }
-      const load = async () => {
-        configState = "loading"
-        const result = await client.global.config.get({ headers: { "Cache-Control": "no-cache" }, throwOnError: true }).catch(() => undefined)
-        if (!active) return
-        if (!result?.data) {
-          configState = "unavailable"
-          if (Object.keys(store.pendingFonts ?? {}).length) props.onFontSaveError?.()
-          return
-        }
-        const fonts = result.data.fonts ?? {}
-        configState = "ready"
-        const migrate: Fonts = {}
-        for (const key of ["messageFontSize", "mono", "sans", "terminal"] as const) {
-          if (store.pendingFonts?.[key] !== undefined) continue
-          if (key === "messageFontSize") {
-            const size = fonts.messageFontSize
-            if (size !== undefined) setStore("appearance", key, size === "default" ? undefined : size)
-            else if (store.appearance?.messageFontSize) migrate.messageFontSize = store.appearance.messageFontSize
-            continue
-          }
-          const family = fonts[key]
-          if (family !== undefined) setStore("appearance", key, family)
-          else if (store.appearance?.[key]) migrate[key] = store.appearance[key]
-        }
-        if (Object.keys(migrate).length) saveFont?.(migrate)
-        else void flush()
-      }
-      void load()
-      onCleanup(() => { active = false; saveFont = undefined })
-    }))
+          void load()
+          onCleanup(() => {
+            active = false
+            saveFont = undefined
+          })
+        },
+      ),
+    )
     const showFileTree = withFallback(() => store.general?.showFileTree, defaultSettings.general.showFileTree)
     const showSearch = withFallback(() => store.general?.showSearch, defaultSettings.general.showSearch)
     const showStatus = withFallback(() => store.general?.showStatus, defaultSettings.general.showStatus)
@@ -234,14 +250,14 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
       const root = document.documentElement
       root.style.setProperty("--font-family-mono", monoFontFamily(store.appearance?.mono))
       root.style.setProperty("--font-family-sans", sansFontFamily(store.appearance?.sans))
-      if (platform.platform === "web") {
+      if (isWebInterface(platform)) {
         const size = store.appearance?.messageFontSize
         root.style.setProperty("--web-message-font-size", size ? `${size}px` : "")
       }
     })
 
     createEffect(() => {
-      if (platform.platform === "web") return
+      if (isWebInterface(platform)) return
       if (store.general?.followup !== "queue") return
       setStore("general", "followup", "steer")
     })
@@ -261,12 +277,11 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
           setStore("general", "releaseNotes", value)
         },
         followup: withFallback(
-          () =>
-            platform.platform !== "web" && store.general?.followup === "queue" ? "steer" : store.general?.followup,
+          () => (!isWebInterface(platform) && store.general?.followup === "queue" ? "steer" : store.general?.followup),
           defaultSettings.general.followup,
         ),
         setFollowup(value: "queue" | "steer") {
-          setStore("general", "followup", platform.platform !== "web" && value === "queue" ? "steer" : value)
+          setStore("general", "followup", !isWebInterface(platform) && value === "queue" ? "steer" : value)
         },
         showFileTree,
         setShowFileTree(value: boolean) {

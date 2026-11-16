@@ -11,7 +11,7 @@ import { useLanguage } from "@/context/language"
 import { usePermission } from "@/context/permission"
 import { permissionModeLabels, permissionModes } from "@/context/permission-mode"
 import { showToast } from "@/utils/toast"
-import { usePlatform, type DisplayBackend } from "@/context/platform"
+import { isWebInterface, usePlatform, type DisplayBackend } from "@/context/platform"
 import { useServerSync } from "@/context/server-sync"
 import { useServerSDK } from "@/context/server-sdk"
 import { useUpdaterAction } from "./updater-action"
@@ -271,7 +271,7 @@ export const SettingsGeneral: Component = () => {
         </SettingsRow>
 
         <Show
-          when={platform.platform === "web"}
+          when={isWebInterface(platform)}
           fallback={
             <>
               {" "}
@@ -384,8 +384,6 @@ export const SettingsGeneral: Component = () => {
             </Switch>
           </div>
         </SettingsRow>
-
-
       </SettingsList>
     </div>
   )
@@ -523,7 +521,7 @@ export const SettingsGeneral: Component = () => {
           />
         </SettingsRow>
 
-        <Show when={platform.platform === "web"}>
+        <Show when={isWebInterface(platform)}>
           <SettingsRow
             title={language.t("settings.general.row.messageFontSize.title")}
             description={language.t("settings.general.row.messageFontSize.description")}
@@ -536,8 +534,10 @@ export const SettingsGeneral: Component = () => {
               aria-label={language.t("settings.general.row.messageFontSize.title")}
               options={messageFontSizes}
               current={String(settings.appearance.messageFontSize() ?? "default")}
-              label={(size) => size === "default" ? language.t("common.default") : `${size} px`}
-              onSelect={(size) => size && settings.appearance.setMessageFontSize(size === "default" ? undefined : Number(size))}
+              label={(size) => (size === "default" ? language.t("common.default") : `${size} px`)}
+              onSelect={(size) =>
+                size && settings.appearance.setMessageFontSize(size === "default" ? undefined : Number(size))
+              }
             />
           </SettingsRow>
         </Show>
@@ -806,7 +806,7 @@ export const SettingsGeneral: Component = () => {
 
         <AppearanceSection />
 
-        <Show when={platform.platform === "web"}>
+        <Show when={isWebInterface(platform)}>
           <WebRuntimeSettings />
         </Show>
 

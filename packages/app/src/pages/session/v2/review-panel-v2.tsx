@@ -22,7 +22,7 @@ import type {
 import FileTreeV2 from "@/components/file-tree-v2"
 import { useLanguage } from "@/context/language"
 import { useSDK } from "@/context/sdk"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { WebReviewPanel } from "./web-review-panel"
 import {
   filterRenderableDiff,
@@ -67,7 +67,7 @@ export type ReviewPanelV2Props = {
 
 export function ReviewPanelV2(props: ReviewPanelV2Props) {
   const platform = usePlatform()
-  if (platform.platform === "web") return <WebReviewPanel {...props} />
+  if (isWebInterface(platform)) return <WebReviewPanel {...props} />
   const sdk = useSDK()
 
   const diffs = createMemo(() => props.diffs().filter(filterRenderableDiff))

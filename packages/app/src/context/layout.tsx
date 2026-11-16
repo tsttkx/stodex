@@ -6,7 +6,7 @@ import { makeEventListener } from "@solid-primitives/event-listener"
 import { useServerSync } from "./server-sync"
 import { useServerSDK } from "./server-sdk"
 import { RECENTLY_CLOSED_DISPLAY_LIMIT, ServerConnection, useServer } from "./server"
-import { usePlatform } from "./platform"
+import { isWebInterface, usePlatform } from "./platform"
 import { Project } from "@stodex-ai/sdk/v2"
 import { Persist, persisted, removePersisted } from "@/utils/persist"
 import { pathKey } from "@/utils/path-key"
@@ -802,7 +802,7 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
         const terminalOpened = createMemo(() => store.terminal?.opened ?? false)
         const reviewPanelOpened = createMemo(() => {
           if (!store.review?.panelOpened) return false
-          if (platform.platform !== "web") return true
+          if (!isWebInterface(platform)) return true
           const tabs = store.sessionTabs[key()]
           return !!(tabs?.active || tabs?.all.length || tabs?.reviewOpened)
         })
@@ -884,8 +884,13 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
             },
             toggle() {
               const open = !reviewPanelOpened()
-              if (open && platform.platform === "web" && !store.sessionTabs[key()]?.active)
-                setStore("sessionTabs", key(), (tabs) => ({ ...tabs, all: tabs?.all ?? [], active: "review", reviewOpened: true }))
+              if (open && isWebInterface(platform) && !store.sessionTabs[key()]?.active)
+                setStore("sessionTabs", key(), (tabs) => ({
+                  ...tabs,
+                  all: tabs?.all ?? [],
+                  active: "review",
+                  reviewOpened: true,
+                }))
               setReviewPanelOpened(open, "other")
             },
           },
@@ -989,7 +994,8 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
         const normalizeAll = (all: string[]) => normalizeSessionTabList(path(), all)
         const apply = (session: string, next: ReturnType<typeof openSessionTab>, closed?: string) => {
           const previous = store.sessionTabs[session]
-          const reviewOpened = closed !== "review" &&
+          const reviewOpened =
+            closed !== "review" &&
             (next.tabs.active === "review" || previous?.active === "review" || previous?.reviewOpened)
           batch(() => {
             setStore("sessionTabs", session, {

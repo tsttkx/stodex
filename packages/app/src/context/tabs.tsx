@@ -5,7 +5,7 @@ import { Persist, persisted, removePersisted, draftPersistedKeys } from "@/utils
 import { ServerConnection, useServer } from "./server"
 import { createEffect, getOwner, onCleanup, startTransition } from "solid-js"
 import { useLocation, useNavigate, useParams } from "@solidjs/router"
-import { usePlatform } from "./platform"
+import { isWebInterface, usePlatform } from "./platform"
 import { uuid } from "@/utils/uuid"
 import { SessionTabsRemovedDetail } from "@/components/titlebar-session-events"
 import { sessionHref } from "@/utils/session-route"
@@ -204,7 +204,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
         options?: { fresh?: boolean; replace?: boolean },
       ) {
         const existing =
-          platform.platform === "web" && !prompt && !options?.fresh
+          isWebInterface(platform) && !prompt && !options?.fresh
             ? store.findLast(
                 (tab) =>
                   tab.type === "draft" &&

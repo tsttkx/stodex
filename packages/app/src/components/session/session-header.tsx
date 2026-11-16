@@ -17,7 +17,7 @@ import { Portal } from "solid-js/web"
 import { useCommand } from "@/context/command"
 import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { useServer } from "@/context/server"
 import { useSettings } from "@/context/settings"
 import { useSync } from "@/context/sync"
@@ -154,14 +154,14 @@ export function SessionHeader() {
 
   const projectDirectory = createMemo(() => sdk().directory)
   const directoryStatus = () => webDirectoryStatus(sync().data.path, sdk().directory)
-  const directoryReady = () => platform.platform !== "web" || directoryStatus() === "available"
+  const directoryReady = () => !isWebInterface(platform) || directoryStatus() === "available"
   const project = createMemo(() => {
     const directory = projectDirectory()
     if (!directory) return
     return layout.projects.list().find((p) => p.worktree === directory || p.sandboxes?.includes(directory))
   })
   const name = createMemo(() => {
-    if (platform.platform === "web" && directoryStatus() && directoryStatus() !== "available")
+    if (isWebInterface(platform) && directoryStatus() && directoryStatus() !== "available")
       return language.t("web.directory.unavailable.title")
     const current = project()
     if (current) return current.name || getFilename(current.worktree)
@@ -295,7 +295,7 @@ export function SessionHeader() {
   }
 
   command.register("web-header-files", () =>
-    platform.platform === "web"
+    isWebInterface(platform)
       ? [
           {
             id: "web.files.all",
@@ -319,7 +319,7 @@ export function SessionHeader() {
 
   return (
     <>
-      <Show when={platform.platform !== "web" && directoryReady() && search() && centerMount()}>
+      <Show when={!isWebInterface(platform) && directoryReady() && search() && centerMount()}>
         {(mount) => (
           <Portal mount={mount()}>
             <Button
@@ -350,10 +350,10 @@ export function SessionHeader() {
           </Portal>
         )}
       </Show>
-      <Show when={platform.platform === "web"}>
+      <Show when={isWebInterface(platform)}>
         <WebSessionHeader />
       </Show>
-      <Show when={platform.platform !== "web" && rightMount()}>
+      <Show when={!isWebInterface(platform) && rightMount()}>
         {(mount) => (
           <Portal mount={mount()}>
             <Show

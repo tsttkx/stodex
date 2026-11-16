@@ -1,0 +1,9 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "types": ["node", "bun", "electron"],
+    "paths": { "@/*": ["../../app/src/*"] }
+  },
+  "include": ["./**/*.ts", "../src/renderer/env.d.ts"],
+  "exclude": []
+}

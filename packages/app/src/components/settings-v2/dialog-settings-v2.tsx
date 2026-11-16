@@ -5,7 +5,7 @@ import { Dialog, DialogHeader, DialogTitle } from "@stodex-ai/ui/v2/dialog-v2"
 import { TabsV2 } from "@stodex-ai/ui/v2/tabs-v2"
 import { Icon } from "@stodex-ai/ui/icon"
 import { useLanguage } from "@/context/language"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { SettingsGeneralV2 } from "./general"
 import { SettingsKeybinds } from "../settings-keybinds"
 import { SettingsProvidersV2 } from "./providers"
@@ -49,15 +49,15 @@ export const DialogSettings: Component<{
       size="x-large"
       variant="settings"
       class="settings-v2-dialog"
-      classList={{ "settings-v2-web": platform.platform === "web" }}
+      classList={{ "settings-v2-web": isWebInterface(platform) }}
     >
-      <Show when={platform.platform === "web"}>
+      <Show when={isWebInterface(platform)}>
         <DialogHeader closeLabel={language.t("common.close")}>
           <DialogTitle>{language.t("sidebar.settings")}</DialogTitle>
         </DialogHeader>
       </Show>
       <TabsV2
-        orientation={platform.platform === "web" && compact() ? "horizontal" : "vertical"}
+        orientation={isWebInterface(platform) && compact() ? "horizontal" : "vertical"}
         variant="settings"
         value={tab()}
         onChange={(value) => void startTransition(() => setTab(value))}
@@ -96,9 +96,18 @@ export const DialogSettings: Component<{
                       <Icon name="models" />
                       {language.t("settings.models.title")}
                     </TabsV2.Trigger>
-                    <Show when={platform.platform === "web"}>
+                    <Show when={isWebInterface(platform)}>
                       <TabsV2.Trigger value="computer-control">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+                        <svg
+                          width="18"
+                          height="18"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="1.6"
+                          stroke-linecap="round"
+                          aria-hidden="true"
+                        >
                           <rect x="3" y="4" width="18" height="13" rx="3" />
                           <path d="M12 17v3m-4 0h8" />
                         </svg>
@@ -118,7 +127,7 @@ export const DialogSettings: Component<{
               </div>
             </div>
             <div class="settings-v2-nav-footer">
-              <span>{platform.platform === "web" ? "Stodex" : language.t("app.name.desktop")}</span>
+              <span>{isWebInterface(platform) ? "Stodex" : language.t("app.name.desktop")}</span>
               <Show when={version()}>{(value) => <span>v{value()}</span>}</Show>
             </div>
           </div>
@@ -138,9 +147,13 @@ export const DialogSettings: Component<{
         <TabsV2.Content value="models" class="settings-v2-panel">
           <SettingsModelsV2 />
         </TabsV2.Content>
-        <Show when={platform.platform === "web"}>
+        <Show when={isWebInterface(platform)}>
           <TabsV2.Content value="computer-control" class="settings-v2-panel settings-v2-computer-panel">
-            <SettingsCapabilities kind="computer-control" sessionID={props.sessionID} capabilityScope={props.capabilityScope} />
+            <SettingsCapabilities
+              kind="computer-control"
+              sessionID={props.sessionID}
+              capabilityScope={props.capabilityScope}
+            />
           </TabsV2.Content>
           <TabsV2.Content value="skills" class="settings-v2-panel">
             <SettingsCapabilities kind="skills" sessionID={props.sessionID} capabilityScope={props.capabilityScope} />

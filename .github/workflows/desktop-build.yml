@@ -1,0 +1,82 @@
+name: Desktop build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev, terminal-continuity]
+    paths:
+      - "packages/desktop/**"
+      - "packages/app/**"
+      - "packages/ui/**"
+      - "packages/stodex/src/desktop/**"
+      - "packages/stodex/src/index.ts"
+      - "packages/stodex/script/build.ts"
+      - "bun.lock"
+      - ".github/workflows/desktop-build.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            host: windows-2025
+            flags: --win --x64
+            executable: win-unpacked/Stodex.exe
+          - platform: macos-arm64
+            host: macos-26
+            flags: --mac --arm64
+            executable: mac-arm64/Stodex.app/Contents/MacOS/Stodex
+          - platform: macos-x64
+            host: macos-26-intel
+            flags: --mac --x64
+            executable: mac/Stodex.app/Contents/MacOS/Stodex
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 40
+    env:
+      STODEX_CHANNEL: prod
+      STODEX_DESKTOP_UNSIGNED: "1"
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    defaults:
+      run:
+        working-directory: packages/desktop
+    steps:
+      - uses: actions/checkout@f43a0e5ff2bd294095638e18286ca9a3d1956744 # v3.6.0
+      - uses: ./.github/actions/setup-bun
+      - run: bun typecheck
+      - run: bun test
+      - run: bun run build
+      - run: bun run test:e2e
+      - name: Package
+        run: bunx electron-builder ${{ matrix.flags }} --publish never --config electron-builder.config.ts
+      - name: Test packaged client
+        run: bun run test:e2e
+        env:
+          STODEX_ELECTRON_EXECUTABLE: ${{ github.workspace }}/packages/desktop/dist/${{ matrix.executable }}
+      - name: Upload desktop
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: stodex-${{ matrix.platform }}
+          path: |
+            packages/desktop/dist/*.exe
+            packages/desktop/dist/*.dmg
+            packages/desktop/dist/*.zip
+          if-no-files-found: error
+      - name: Upload test evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: desktop-tests-${{ matrix.platform }}
+          path: |
+            packages/desktop/test-results/desktop/**/attachments/**
+            packages/desktop/test-results/desktop/**/error-context.md
+          if-no-files-found: ignore

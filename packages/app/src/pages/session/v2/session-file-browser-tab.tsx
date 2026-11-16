@@ -13,7 +13,7 @@ import FileTree, { type Kind } from "@/components/file-tree"
 import { useFile } from "@/context/file"
 import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { useSDK } from "@/context/sdk"
 import { displayName } from "@/pages/layout/helpers"
 import { useSessionLayout } from "@/pages/session/session-layout"
@@ -44,7 +44,7 @@ export function SessionFileBrowserTab(props: {
   const platform = usePlatform()
   const browser = createMemo(() => {
     const path = file.pathFromTab(props.tab)
-    return (platform.platform !== "web" || props.placeholder) && (!path || !file.isPreview(path))
+    return (!isWebInterface(platform) || props.placeholder) && (!path || !file.isPreview(path))
   })
   const language = useLanguage()
   const layout = useLayout()

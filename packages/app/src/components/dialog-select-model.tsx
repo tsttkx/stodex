@@ -29,7 +29,7 @@ import { MenuV2 } from "@stodex-ai/ui/v2/menu-v2"
 import { TooltipV2 } from "@stodex-ai/ui/v2/tooltip-v2"
 import { ModelTooltip } from "./model-tooltip"
 import { useLanguage } from "@/context/language"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { decode64 } from "@/utils/base64"
 import { handleDocumentSearchKeydown } from "@/utils/search-keydown"
 import { createEventListener } from "@solid-primitives/event-listener"
@@ -397,7 +397,7 @@ export function ModelSelectorPopoverV2(props: {
     <MenuV2
       open={store.open}
       modal={false}
-      placement={platform.platform === "web" ? "top-end" : "top-start"}
+      placement={isWebInterface(platform) ? "top-end" : "top-start"}
       getAnchorRect={props.anchor ? () => props.anchor?.()?.getBoundingClientRect() : undefined}
       gutter={6}
       onOpenChange={setOpen}
@@ -411,9 +411,9 @@ export function ModelSelectorPopoverV2(props: {
         <MenuV2.Content
           ref={(el: HTMLDivElement) => (contentRef = el)}
           class="w-[284px] overflow-hidden rounded-md border-0 bg-v2-background-bg-layer-01 !p-0 shadow-[var(--v2-elevation-floating)] focus:outline-none"
-          classList={{ "web-composer-model-menu": platform.platform === "web" }}
+          classList={{ "web-composer-model-menu": isWebInterface(platform) }}
           onFocusIn={(event) => {
-            if (platform.platform !== "web" || event.target !== contentRef) return
+            if (!isWebInterface(platform) || event.target !== contentRef) return
             // A retained menu can refocus its root after its opening frame.
             queueMicrotask(() => {
               if (store.open && document.activeElement === contentRef) searchRef?.focus({ preventScroll: true })
@@ -433,7 +433,7 @@ export function ModelSelectorPopoverV2(props: {
                 ref={(el) => (searchRef = el)}
                 value={store.search}
                 placeholder={
-                  platform.platform === "web"
+                  isWebInterface(platform)
                     ? language.t("dialog.model.select.title")
                     : language.t("dialog.model.search.placeholder")
                 }
@@ -507,7 +507,7 @@ export function ModelSelectorPopoverV2(props: {
                         <For each={group.items}>
                           {(item) => (
                             <TooltipV2
-                              inactive={platform.platform === "web"}
+                              inactive={isWebInterface(platform)}
                               class="w-full"
                               placement="right-start"
                               gutter={6}
@@ -529,11 +529,11 @@ export function ModelSelectorPopoverV2(props: {
                                 class="scroll-my-6 w-full"
                                 classList={{
                                   "!bg-v2-overlay-simple-overlay-hover":
-                                    store.active === modelKey(item) && (platform.platform !== "web" || store.keyboard),
+                                    store.active === modelKey(item) && (!isWebInterface(platform) || store.keyboard),
                                 }}
                                 onMouseEnter={() => {
                                   setStore({ keyboard: false, active: modelKey(item) })
-                                  if (platform.platform !== "web") setTimeout(() => searchRef?.focus())
+                                  if (!isWebInterface(platform)) setTimeout(() => searchRef?.focus())
                                 }}
                                 onSelect={() => selectModel(item)}
                               >

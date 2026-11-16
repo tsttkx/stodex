@@ -8,7 +8,7 @@ import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
 import { useLocal } from "@/context/local"
 import { usePermission } from "@/context/permission"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { usePrompt } from "@/context/prompt"
 import { useSDK } from "@/context/sdk"
 import { useSettings } from "@/context/settings"
@@ -63,7 +63,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   const sync = useSync()
   const terminal = useTerminal()
   const directoryReady = () =>
-    platform.platform !== "web" || webDirectoryStatus(sync().data.path, sdk().directory) === "available"
+    !isWebInterface(platform) || webDirectoryStatus(sync().data.path, sdk().directory) === "available"
   const layout = useLayout()
   const navigate = useNavigate()
   const { params, sessionKey, tabs, view } = useSessionLayout()
@@ -111,7 +111,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   })
   const activeFileTab = tabState.activeFileTab
   const closableTab = () =>
-    platform.platform === "web" && tabState.activeTab() === "review" && tabs().showReviewTab()
+    isWebInterface(platform) && tabState.activeTab() === "review" && tabs().showReviewTab()
       ? "review"
       : tabState.closableTab()
   const shown = settings.visibility.fileTree
@@ -126,7 +126,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   const visibleUserMessages = () => {
     const revert = info()?.revert?.messageID
     if (!revert) return userMessages()
-    if (platform.platform === "web") {
+    if (isWebInterface(platform)) {
       const hidden = revertedMessageIDs(messages(), info()?.revert)
       return userMessages().filter((message) => !hidden.has(message.id))
     }
@@ -134,7 +134,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   }
   const canRewind = () =>
     visibleUserMessages().length > 0 ||
-    (platform.platform === "web" && !!params.id && sync().session.history.more(params.id))
+    (isWebInterface(platform) && !!params.id && sync().session.history.more(params.id))
 
   const showAllFiles = () => {
     if (layout.fileTree.tab() !== "changes") return
@@ -174,7 +174,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
 
   const isAutoAcceptActive = () => {
     const sessionID = params.id
-    if (platform.platform === "web") return permission.mode(sessionID, sdk().directory) === "auto"
+    if (isWebInterface(platform)) return permission.mode(sessionID, sdk().directory) === "auto"
     if (sessionID) return permission.isAutoAccepting(sessionID, sdk().directory)
     return permission.isAutoAcceptingDirectory(sdk().directory)
   }
@@ -326,13 +326,13 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     const owner = sessionOwnership.capture()
     void openDialog(
       () => import("@/components/dialog-select-mcp"),
-      (x) => dialog.show(() => <x.DialogSelectMcp current={platform.platform === "web" ? owner.current : undefined} />),
+      (x) => dialog.show(() => <x.DialogSelectMcp current={isWebInterface(platform) ? owner.current : undefined} />),
     )
   }
 
   const toggleAutoAccept = () => {
     const sessionID = params.id
-    if (platform.platform === "web") {
+    if (isWebInterface(platform)) {
       void permission
         .setMode(isAutoAcceptActive() ? "default" : "auto", sessionID, sdk().directory)
         .catch((error: unknown) => {
@@ -533,7 +533,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   const undo = async () => {
     const sessionID = params.id
     if (!sessionID) return
-    if (platform.platform === "web") {
+    if (isWebInterface(platform)) {
       const owner = sessionOwnership.capture()
       await loadHistory(sessionID)
       if (!owner.current()) return
@@ -569,7 +569,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   const redo = async () => {
     const sessionID = params.id
     if (!sessionID) return
-    if (platform.platform === "web") {
+    if (isWebInterface(platform)) {
       const owner = sessionOwnership.capture()
       await loadHistory(sessionID)
       if (!owner.current()) return
@@ -622,35 +622,39 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
       return
     }
 
-    if (platform.platform === "web") {
+    if (isWebInterface(platform)) {
       const target = sync()
       const requestID = Identifier.ascending("message")
       setCompaction("session", sessionID)
-      await webSessionRuntime(sdk().client, sdk().scope).compact({
-        sessionID,
-        requestID,
-        model: { providerID: model.provider.id, modelID: model.id },
-        variant: local.model.variant.current(),
-        customInstructions: customInstructions?.trim() || undefined,
-      }).then(async () => {
-        if (target.data.session_compaction?.[sessionID]?.status === "running")
-          await target.session.sync(sessionID, { force: true })
-      }).catch((error: unknown) => {
-        const message = formatServerError(error, language.t, language.t("common.requestFailed"))
-        const active = target.data.session_compaction?.[sessionID]
-        if (active?.status === "interrupted" && active.requestID === requestID) return
-        if (active?.status === "running" && active.requestID === requestID)
-          target.set("session_compaction", sessionID, { ...active, status: "failed", error: message })
-        if (!owner.current()) return
-        const insufficient = message.includes("Not enough messages to compact.")
-        showToast({
-          title: insufficient ? language.t("command.session.compact") : language.t("common.requestFailed"),
-          description: insufficient ? language.t("web.compaction.notEnough") : message,
-          ...(insufficient ? {} : { variant: "error" as const }),
+      await webSessionRuntime(sdk().client, sdk().scope)
+        .compact({
+          sessionID,
+          requestID,
+          model: { providerID: model.provider.id, modelID: model.id },
+          variant: local.model.variant.current(),
+          customInstructions: customInstructions?.trim() || undefined,
         })
-      }).finally(() => {
-        if (compaction.session === sessionID) setCompaction("session", undefined)
-      })
+        .then(async () => {
+          if (target.data.session_compaction?.[sessionID]?.status === "running")
+            await target.session.sync(sessionID, { force: true })
+        })
+        .catch((error: unknown) => {
+          const message = formatServerError(error, language.t, language.t("common.requestFailed"))
+          const active = target.data.session_compaction?.[sessionID]
+          if (active?.status === "interrupted" && active.requestID === requestID) return
+          if (active?.status === "running" && active.requestID === requestID)
+            target.set("session_compaction", sessionID, { ...active, status: "failed", error: message })
+          if (!owner.current()) return
+          const insufficient = message.includes("Not enough messages to compact.")
+          showToast({
+            title: insufficient ? language.t("command.session.compact") : language.t("common.requestFailed"),
+            description: insufficient ? language.t("web.compaction.notEnough") : message,
+            ...(insufficient ? {} : { variant: "error" as const }),
+          })
+        })
+        .finally(() => {
+          if (compaction.session === sessionID) setCompaction("session", undefined)
+        })
       return
     }
     await sdk().client.session.summarize({
@@ -692,7 +696,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   }
 
   const sessionCmds = () => [
-    ...(platform.platform === "web"
+    ...(isWebInterface(platform)
       ? [
           sessionCommand({
             id: "session.tag",
@@ -736,7 +740,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
           }),
         ]
       : []),
-    ...(platform.platform === "web"
+    ...(isWebInterface(platform)
       ? ["clear", "reset"].map((slash) =>
           sessionCommand({
             id: `session.new.${slash}`,
@@ -746,7 +750,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
           }),
         )
       : []),
-    ...(platform.platform === "web"
+    ...(isWebInterface(platform)
       ? ["resume", "sessions", "continue"].map((slash) =>
           sessionCommand({
             id: `session.resume.${slash}`,
@@ -789,7 +793,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
         void redo().catch(historyFailure)
       },
     }),
-    ...(platform.platform === "web"
+    ...(isWebInterface(platform)
       ? [
           sessionCommand({
             id: "session.rewind",
@@ -806,15 +810,23 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
       description: language.t("command.session.compact.description"),
       slash: "compact",
       disabled: !params.id || visibleUserMessages().length === 0,
-      onSelect: () => { void compact().catch(historyFailure) },
-      ...(platform.platform === "web" ? { onSlash: (args: string) => { void compact(args).catch(historyFailure) } } : {}),
+      onSelect: () => {
+        void compact().catch(historyFailure)
+      },
+      ...(isWebInterface(platform)
+        ? {
+            onSlash: (args: string) => {
+              void compact(args).catch(historyFailure)
+            },
+          }
+        : {}),
     }),
     sessionCommand({
       id: "session.fork",
       title: language.t("command.session.fork"),
       description: language.t("command.session.fork.description"),
       // Web /fork is the CLI AgentView background copy. Keep this message picker separately addressable.
-      slash: platform.platform === "web" ? undefined : "fork",
+      slash: isWebInterface(platform) ? undefined : "fork",
       disabled: !params.id || visibleUserMessages().length === 0,
       onSelect: fork,
     }),
@@ -861,7 +873,10 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
       onSelect: () => {
         if (!actions.workbenchTerminals?.()) return view().terminal.toggle()
         if (view().reviewPanel.opened() && tabs().active()?.startsWith("terminal:")) {
-          const next = tabs().all().find((tab) => !tab.startsWith("terminal:")) ?? (tabs().showReviewTab() ? "review" : undefined)
+          const next =
+            tabs()
+              .all()
+              .find((tab) => !tab.startsWith("terminal:")) ?? (tabs().showReviewTab() ? "review" : undefined)
           if (next) tabs().setActive(next)
           else view().reviewPanel.close()
           view().terminal.close()

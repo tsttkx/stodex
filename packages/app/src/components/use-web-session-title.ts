@@ -2,7 +2,7 @@ import { createEffect, createMemo, type Accessor } from "solid-js"
 import { useQuery } from "@tanstack/solid-query"
 import type { Session } from "@stodex-ai/sdk/v2/client"
 import type { ServerCtx } from "@/context/global"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { useLanguage } from "@/context/language"
 import { isDefaultSessionTitle, loadWebSessionTitle, taskTitle } from "@/utils/web-session-title"
 
@@ -11,7 +11,7 @@ export function useWebSessionTitle(session: Accessor<Session | undefined>, conte
   const language = useLanguage()
   const unnamed = () => {
     const value = session()
-    return platform.platform === "web" && !!value && isDefaultSessionTitle(value.title, value.metadata?.manualTitle)
+    return isWebInterface(platform) && !!value && isDefaultSessionTitle(value.title, value.metadata?.manualTitle)
   }
   const title = useQuery(() => ({
     queryKey: [context()?.sdk.scope, "web-session-title", session()?.id],
@@ -33,7 +33,14 @@ export function useWebSessionTitle(session: Accessor<Session | undefined>, conte
     // promotion keeps the same user ID. Token/part deltas do not change this key.
     const message = firstUser()
     const value = session()
-    if (!message || !value || !title.isSuccess || (title.data && !isDefaultSessionTitle(title.data)) || title.isFetching) return
+    if (
+      !message ||
+      !value ||
+      !title.isSuccess ||
+      (title.data && !isDefaultSessionTitle(title.data)) ||
+      title.isFetching
+    )
+      return
     const last = context()?.sync.session.data.message[value.id]?.at(-1)?.id ?? ""
     const revision = `${context()?.sdk.scope}:${value.id}:${message.id}:${last}:${value.time.updated}`
     if (refreshed === revision) return
@@ -49,10 +56,11 @@ export function useWebSessionTitle(session: Accessor<Session | undefined>, conte
     // Legacy-only sessions have no V2 projection. Use their loaded history only
     // when complete, so a recent page cannot be mistaken for the original task.
     if (title.isSuccess && sync && !sync.history.loading(value.id) && !sync.history.more(value.id)) {
-      const title = sync.data.message[value.id]?.filter((message) => message.role === "user")
+      const title = sync.data.message[value.id]
+        ?.filter((message) => message.role === "user")
         .flatMap((message) => sync.parts(message.id))
         .filter((part) => part.type === "text" && !part.synthetic && !part.ignored)
-        .map((part) => part.type === "text" ? taskTitle(part.text) : "")
+        .map((part) => (part.type === "text" ? taskTitle(part.text) : ""))
         .find(Boolean)
       if (title) return title
     }
@@ -69,7 +77,10 @@ export function useWebSessionTitle(session: Accessor<Session | undefined>, conte
     // This cache is scoped to the server and copied only by authenticated handoff.
     return (
       resolved() ??
-      (isDefaultSessionTitle(context()?.queryClient.getQueryData<string>(["web-session-display-title", value.id]), value.metadata?.manualTitle)
+      (isDefaultSessionTitle(
+        context()?.queryClient.getQueryData<string>(["web-session-display-title", value.id]),
+        value.metadata?.manualTitle,
+      )
         ? undefined
         : context()?.queryClient.getQueryData<string>(["web-session-display-title", value.id])) ??
       language.t("command.session.new")

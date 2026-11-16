@@ -1,4 +1,4 @@
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { useSDK } from "@/context/sdk"
 import { useServerSDK } from "@/context/server-sdk"
 import { useServerSync } from "@/context/server-sync"
@@ -9,7 +9,7 @@ import { useSessionLayout } from "./session-layout"
 // Reuse the actual session/draft providers, including its existing PermissionProvider.
 export function useTargetSettingsCommand() {
   const platform = usePlatform()
-  if (platform.platform !== "web") return
+  if (!isWebInterface(platform)) return
   const sdk = useSDK()
   const serverSDK = useServerSDK()
   const sync = useServerSync()

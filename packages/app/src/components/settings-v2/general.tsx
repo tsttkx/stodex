@@ -9,7 +9,7 @@ import { useLanguage } from "@/context/language"
 import { usePermission } from "@/context/permission"
 import { permissionModes } from "@/context/permission-mode"
 import { showToast } from "@/utils/toast"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { useServerSync } from "@/context/server-sync"
 import { useServerSDK } from "@/context/server-sdk"
 import { useUpdaterAction } from "../updater-action"
@@ -249,7 +249,7 @@ export const SettingsGeneralV2: Component<{
         </SettingsRowV2>
 
         <Show
-          when={platform.platform === "web"}
+          when={isWebInterface(platform)}
           fallback={
             <>
               {" "}
@@ -503,7 +503,7 @@ export const SettingsGeneralV2: Component<{
           />
         </SettingsRowV2>
 
-        <Show when={platform.platform === "web"}>
+        <Show when={isWebInterface(platform)}>
           <SettingsRowV2
             title={language.t("settings.general.row.messageFontSize.title")}
             description={language.t("settings.general.row.messageFontSize.description")}
@@ -514,8 +514,10 @@ export const SettingsGeneralV2: Component<{
               aria-label={language.t("settings.general.row.messageFontSize.title")}
               options={messageFontSizes}
               current={String(settings.appearance.messageFontSize() ?? "default")}
-              label={(size) => size === "default" ? language.t("common.default") : `${size} px`}
-              onSelect={(size) => size && settings.appearance.setMessageFontSize(size === "default" ? undefined : Number(size))}
+              label={(size) => (size === "default" ? language.t("common.default") : `${size} px`)}
+              onSelect={(size) =>
+                size && settings.appearance.setMessageFontSize(size === "default" ? undefined : Number(size))
+              }
             />
           </SettingsRowV2>
         </Show>
@@ -769,7 +771,7 @@ export const SettingsGeneralV2: Component<{
 
         <AppearanceSection />
 
-        <Show when={platform.platform === "web"}>
+        <Show when={isWebInterface(platform)}>
           <WebRuntimeSettings />
         </Show>
 

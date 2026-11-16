@@ -27,7 +27,7 @@ import { DropdownMenu } from "@stodex-ai/ui/dropdown-menu"
 import { Dialog } from "@stodex-ai/ui/dialog"
 import { getFilename } from "@stodex-ai/core/util/path"
 import { Session } from "@stodex-ai/sdk/v2/client"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { useSettings } from "@/context/settings"
 import { createStore, produce, reconcile } from "solid-js/store"
 import { DragDropProvider, DragDropSensors, DragOverlay, SortableProvider, closestCenter } from "@thisbeyond/solid-dnd"
@@ -2255,8 +2255,10 @@ export default function LegacyLayout(props: ParentProps) {
   )
 
   return (
-    <div class="relative bg-background-base flex-1 min-h-0 min-w-0 flex flex-col select-none [&_input]:select-text [&_textarea]:select-text [&_[contenteditable]]:select-text"
-      data-custom-transcript-size={platform.platform === "web" && settings.appearance.messageFontSize() || undefined}>
+    <div
+      class="relative bg-background-base flex-1 min-h-0 min-w-0 flex flex-col select-none [&_input]:select-text [&_textarea]:select-text [&_[contenteditable]]:select-text"
+      data-custom-transcript-size={(isWebInterface(platform) && settings.appearance.messageFontSize()) || undefined}
+    >
       {autoselecting() ?? ""}
       <Titlebar update={titlebarUpdate} />
       <Show when={updateVersion() !== undefined}>
@@ -2403,7 +2405,7 @@ export default function LegacyLayout(props: ParentProps) {
             </div>
           </div>
         </div>
-        {platform.platform !== "web" && import.meta.env.DEV && import.meta.env.VITE_DISABLE_DEBUG_BAR !== "1" && (
+        {!isWebInterface(platform) && import.meta.env.DEV && import.meta.env.VITE_DISABLE_DEBUG_BAR !== "1" && (
           <DebugBar />
         )}
       </div>

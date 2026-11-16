@@ -11,7 +11,7 @@ import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
 import { useLocal } from "@/context/local"
 import { usePermission } from "@/context/permission"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import {
   createTabPromptState,
   type ContextItem,
@@ -34,7 +34,12 @@ import { setCursorPosition } from "./editor-dom"
 import { formatServerError } from "@/utils/server-errors"
 import { ScopedKey, type ServerScope } from "@/utils/server-scope"
 import { createPromptSubmissionState } from "./submission-state"
-import { prepareWebPrompt, transferWebSessionInput, WebPromptUnconfirmedError, webSessionRuntime } from "@/utils/web-session-runtime"
+import {
+  prepareWebPrompt,
+  transferWebSessionInput,
+  WebPromptUnconfirmedError,
+  webSessionRuntime,
+} from "@/utils/web-session-runtime"
 import { permissionModeSystemPrompt } from "@/utils/web-permission-prompts"
 import { webSubtaskPrompt } from "@/utils/web-subtask"
 import { useGlobal } from "@/context/global"
@@ -232,11 +237,12 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
         },
         delivery: input.web.delivery,
       }
-      const saved = input.web.connect
-        ? await sourceRuntime.submit(submission)
-        : undefined
+      const saved = input.web.connect ? await sourceRuntime.submit(submission) : undefined
       if (saved === false) {
-        batch(() => { setIdle(); remove() })
+        batch(() => {
+          setIdle()
+          remove()
+        })
         return false
       }
       const connected = await input.web.connect?.().catch((error: unknown) => {
@@ -244,7 +250,8 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
         throw error
       })
       if (saved && sourceRuntime.stopped(input.draft.sessionID) !== stops) return false
-      if (connected && saved) transferWebSessionInput(input.web.scope, connected.scope, input.draft.sessionID, messageID)
+      if (connected && saved)
+        transferWebSessionInput(input.web.scope, connected.scope, input.draft.sessionID, messageID)
       if (connected && connected.serverSync !== destination.serverSync) {
         batch(() => {
           // Keep the source projection visible until the router has committed
@@ -254,7 +261,7 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
           setBusy()
         })
       }
-      const admitted = saved ?? await webSessionRuntime(destination.client, destination.scope!).prompt(submission)
+      const admitted = saved ?? (await webSessionRuntime(destination.client, destination.scope!).prompt(submission))
       if (!admitted) {
         batch(() => {
           setIdle()
@@ -320,10 +327,10 @@ export function createPromptSubmit(input: PromptSubmitInput) {
   const local = useLocal()
   const permission = usePermission()
   const platform = usePlatform()
-  const global = platform.platform === "web" ? useGlobal() : undefined
-  const serverSDK = platform.platform === "web" ? useServerSDK() : undefined
-  const dialog = platform.platform === "web" ? useDialog() : undefined
-  const queryClient = platform.platform === "web" ? useQueryClient() : undefined
+  const global = isWebInterface(platform) ? useGlobal() : undefined
+  const serverSDK = isWebInterface(platform) ? useServerSDK() : undefined
+  const dialog = isWebInterface(platform) ? useDialog() : undefined
+  const queryClient = isWebInterface(platform) ? useQueryClient() : undefined
   const prompt = input.prompt
   const layout = useLayout()
   const language = useLanguage()
@@ -361,7 +368,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       pending.delete(key)
       return Promise.resolve()
     }
-    if (platform.platform === "web") {
+    if (isWebInterface(platform)) {
       return webSessionRuntime(sdk().client, sdk().scope)
         .interrupt(sessionID)
         .catch((error: unknown) => {
@@ -435,7 +442,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     const images = input.imageAttachments().slice()
     const mode = input.mode()
     if (
-      platform.platform === "web" &&
+      isWebInterface(platform) &&
       mode === "normal" &&
       !initialSession &&
       /^\/(export|add-dir|teams|tag)(?:\s|$)/i.test(text.trim())
@@ -444,15 +451,15 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       return
     }
     const subtask =
-      platform.platform === "web" && mode === "normal" ? text.trim().match(/^\/subtask(?:\s+([\s\S]*))?$/i) : undefined
+      isWebInterface(platform) && mode === "normal" ? text.trim().match(/^\/subtask(?:\s+([\s\S]*))?$/i) : undefined
     if (subtask && !subtask[1]?.trim()) {
       showToast({ title: language.t("common.requestFailed"), description: "Usage: /subtask <task>" })
       return
     }
-    const localCommand = platform.platform === "web" && mode === "normal" ? parseWebLocalCommand(text) : undefined
+    const localCommand = isWebInterface(platform) && mode === "normal" ? parseWebLocalCommand(text) : undefined
     const localOutput =
       localCommand && ["skills", "skill", "doctor", "reload-plugins", "cost"].includes(localCommand.name)
-    const sessionCopy = platform.platform === "web" && mode === "normal" ? parseWebSessionCopy(text) : undefined
+    const sessionCopy = isWebInterface(platform) && mode === "normal" ? parseWebSessionCopy(text) : undefined
     if (sessionCopy && !initialSession) {
       showToast({
         title: language.t("common.requestFailed"),
@@ -467,7 +474,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     }
 
     const pendingModel =
-      platform.platform === "web" && initialSession && !localOutput
+      isWebInterface(platform) && initialSession && !localOutput
         ? webSessionRuntime(currentSDK.client, currentSDK.scope).waitForModel(initialSession.id)
         : undefined
     if (pendingModel) {
@@ -499,11 +506,11 @@ export function createPromptSubmit(input: PromptSubmitInput) {
 
     const projectDirectory = currentSDK.directory
     const isNewSession = !initialSession && !params.id
-    const shouldAutoAccept = platform.platform !== "web" && isNewSession && input.autoAccept()
-    const permissionSettings = platform.platform === "web" ? permission.creation(currentSDK.directory) : undefined
+    const shouldAutoAccept = !isWebInterface(platform) && isNewSession && input.autoAccept()
+    const permissionSettings = isWebInterface(platform) ? permission.creation(currentSDK.directory) : undefined
     const worktreeSelection = input.newSessionWorktree?.() || "main"
 
-    if (platform.platform === "web" && initialSession) {
+    if (isWebInterface(platform) && initialSession) {
       const saved = await permission.waitForMode(initialSession.id, projectDirectory).then(
         () => true,
         (error) => {
@@ -514,10 +521,9 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       // A delayed mode save must not submit into a different conversation or erase a newer draft.
       if (!saved || disposed || !submission.current(prompt.capture()) || target.current() !== currentPrompt) return
     }
-    const system =
-      platform.platform === "web"
-        ? permissionModeSystemPrompt(permission.mode(initialSession?.id, projectDirectory))
-        : undefined
+    const system = isWebInterface(platform)
+      ? permissionModeSystemPrompt(permission.mode(initialSession?.id, projectDirectory))
+      : undefined
 
     input.addToHistory(currentPrompt, mode)
     input.resetHistoryNavigation()
@@ -567,9 +573,11 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     let session = initialSession
     if (!session && isNewSession) {
       const created = await client.session
-        .create(platform.platform === "web"
-          ? { ...permissionSettings, metadata: { ...permissionSettings?.metadata, webSession: true } }
-          : permissionSettings)
+        .create(
+          isWebInterface(platform)
+            ? { ...permissionSettings, metadata: { ...permissionSettings?.metadata, webSession: true } }
+            : permissionSettings,
+        )
         .then((x) => x.data ?? undefined)
         .catch((err) => {
           showToast({
@@ -677,12 +685,16 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       modelID: currentModel.id,
       providerID: currentModel.provider.id,
     }
-    const permissionMode = platform.platform === "web" ? permission.mode(initialSession?.id, projectDirectory) : undefined
-    const agent = permissionMode === "plan" && local.agent.list().some(item => item.name === "plan")
-      ? "plan"
-      : permissionMode && permissionMode !== "plan" && currentAgent.name === "plan" && currentSync.session.get(session.id)?.agent === "general"
-        ? "general"
-        : currentAgent.name
+    const permissionMode = isWebInterface(platform) ? permission.mode(initialSession?.id, projectDirectory) : undefined
+    const agent =
+      permissionMode === "plan" && local.agent.list().some((item) => item.name === "plan")
+        ? "plan"
+        : permissionMode &&
+            permissionMode !== "plan" &&
+            currentAgent.name === "plan" &&
+            currentSync.session.get(session.id)?.agent === "general"
+          ? "general"
+          : currentAgent.name
     const draft: FollowupDraft = {
       sessionID: session.id,
       sessionDirectory,
@@ -705,10 +717,9 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     if (mode === "shell") {
       clearInput()
       const shell = { sessionID: session.id, agent, model, command: text }
-      const request =
-        platform.platform === "web"
-          ? webSessionRuntime(client, currentSDK.scope).shell({ ...shell, id: Identifier.ascending("message") })
-          : client.session.shell(shell)
+      const request = isWebInterface(platform)
+        ? webSessionRuntime(client, currentSDK.scope).shell({ ...shell, id: Identifier.ascending("message") })
+        : client.session.shell(shell)
       request.catch((err) => {
         showToast({
           title: language.t("prompt.toast.shellSendFailed.title"),
@@ -829,7 +840,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
                   { throwOnError: true },
                 )
               })
-          : platform.platform === "web"
+          : isWebInterface(platform)
             ? webSessionRuntime(client, currentSDK.scope).command({ ...command, id: Identifier.ascending("message") })
             : client.session.command({ ...command, model: `${model.providerID}/${model.modelID}` })
         request.then(refreshPlugins).catch((err) => {
@@ -925,12 +936,12 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       messageID,
       optimisticBusy: sessionDirectory === projectDirectory,
       before: waitForWorktree,
-      web:
-        platform.platform === "web"
-          ? {
-              scope: currentSDK.scope,
-              system,
-              connect: isNewSession || webDirectoryStatus(currentSync.data.path, projectDirectory) === "missing"
+      web: isWebInterface(platform)
+        ? {
+            scope: currentSDK.scope,
+            system,
+            connect:
+              isNewSession || webDirectoryStatus(currentSync.data.path, projectDirectory) === "missing"
                 ? async () => {
                     const owner = await global!.webSessions.connect(currentServerSDK!, session.id)
                     const info = currentServerSync.session.get(session.id)
@@ -945,15 +956,21 @@ export function createPromptSubmit(input: PromptSubmitInput) {
                     }
                   }
                 : undefined,
-            }
-          : undefined,
+          }
+        : undefined,
     }).catch((err) => {
       if (err instanceof WebPromptUnconfirmedError) {
-        showToast({ title: language.t("prompt.toast.promptUnconfirmed.title"), description: language.t("prompt.toast.promptUnconfirmed.description") })
+        showToast({
+          title: language.t("prompt.toast.promptUnconfirmed.title"),
+          description: language.t("prompt.toast.promptUnconfirmed.description"),
+        })
         return
       }
       if (err instanceof WebPromptSavedError) {
-        showToast({ title: language.t("prompt.toast.promptSaved.title"), description: language.t("prompt.toast.promptSaved.description") })
+        showToast({
+          title: language.t("prompt.toast.promptSaved.title"),
+          description: language.t("prompt.toast.promptSaved.description"),
+        })
         return
       }
       if (sessionDirectory === projectDirectory) {

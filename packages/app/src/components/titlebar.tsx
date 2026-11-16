@@ -26,7 +26,7 @@ import { KeybindV2 } from "@stodex-ai/ui/v2/keybind-v2"
 import { TooltipV2 } from "@stodex-ai/ui/v2/tooltip-v2"
 
 import { LayoutRoute, useLayout } from "@/context/layout"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { useCommand } from "@/context/command"
 import { useLanguage } from "@/context/language"
 import { useSettings } from "@/context/settings"
@@ -115,11 +115,15 @@ export function Titlebar(props: {
     () => !props.navigation && useV2Titlebar() && mobile() && settings.general.mobileTitlebarPosition() === "bottom",
   )
 
-  const mac = createMemo(() => platform.platform === "desktop" && platform.os === "macos")
-  const windows = createMemo(() => platform.platform === "desktop" && platform.os === "windows")
+  const mac = createMemo(() => !isWebInterface(platform) && platform.platform === "desktop" && platform.os === "macos")
+  const windows = createMemo(
+    () => !isWebInterface(platform) && platform.platform === "desktop" && platform.os === "windows",
+  )
   const electronWindows = createMemo(() => windows() && !tauriApi())
-  const linux = createMemo(() => platform.platform === "desktop" && platform.os === "linux")
-  const web = createMemo(() => platform.platform === "web")
+  const linux = createMemo(
+    () => !isWebInterface(platform) && platform.platform === "desktop" && platform.os === "linux",
+  )
+  const web = createMemo(() => isWebInterface(platform))
   const zoom = () => platform.webviewZoom?.() ?? 1
   const titlebarZoom = () => (windows() ? Math.max(zoom(), minTitlebarZoom) : zoom())
   const counterZoom = () => (windows() && titlebarZoom() < 1 ? 1 / titlebarZoom() : 1)

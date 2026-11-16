@@ -2,7 +2,7 @@ import { useCommand } from "@/context/command"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { useLanguage } from "@/context/language"
 import { useLocal } from "@/context/local"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { useSDK } from "@/context/sdk"
 import { useServerSDK } from "@/context/server-sdk"
 import { useServerSync } from "@/context/server-sync"
@@ -28,7 +28,7 @@ export function useWebManagementCommands(options?: { onOpenWorkflows?: () => voi
   }
 
   command.register("web.management", () =>
-    platform.platform !== "web"
+    !isWebInterface(platform)
       ? []
       : [
           {
@@ -89,7 +89,8 @@ export function useWebManagementCommands(options?: { onOpenWorkflows?: () => voi
             title: language.t(`web.activity.${slash}`),
             category: language.t("command.category.session"),
             slash,
-            onSelect: () => command.trigger(slash === "tasks" && params.id ? "web.activity.session-tasks" : `web.activity.${slash}`),
+            onSelect: () =>
+              command.trigger(slash === "tasks" && params.id ? "web.activity.session-tasks" : `web.activity.${slash}`),
           })),
           {
             id: "web.skills",
@@ -170,7 +171,17 @@ export function useWebManagementCommands(options?: { onOpenWorkflows?: () => voi
               const sync = serverSync()
               const sessionID = params.id
               const { DialogWebWorkflows } = await import("@/components/dialog-web-workflows")
-              owner.run(() => dialog.show(() => <DialogWebWorkflows sdk={client} sync={sync} sessionID={sessionID} initialRunID={runID} current={owner.current} />))
+              owner.run(() =>
+                dialog.show(() => (
+                  <DialogWebWorkflows
+                    sdk={client}
+                    sync={sync}
+                    sessionID={sessionID}
+                    initialRunID={runID}
+                    current={owner.current}
+                  />
+                )),
+              )
             },
           },
           {

@@ -2,7 +2,7 @@ import { useParams } from "@solidjs/router"
 import { onCleanup } from "solid-js"
 import { useCommand } from "@/context/command"
 import { useLanguage } from "@/context/language"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import type { ServerSDK } from "@/context/server-sdk"
 import type { ServerSync } from "@/context/server-sync"
@@ -57,7 +57,7 @@ export function useSettingsCommand(options?: { key: string; target: () => Settin
       keybind: "mod+comma",
       onSelect: show,
     },
-    ...(platform.platform === "web"
+    ...(isWebInterface(platform)
       ? ["config", "settings"].map((slash) => ({
           id: `settings.slash.${slash}`,
           title: language.t("command.settings.open"),
