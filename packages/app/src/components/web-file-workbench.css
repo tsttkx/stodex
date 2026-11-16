@@ -18,13 +18,7 @@
   background: var(--surface-raised-stronger-non-alpha, #fff);
   border-bottom: 1px solid var(--border-weak-base, #ececec);
   color: var(--text-weak);
-  font:
-    12px/18px "Segoe UI",
-    -apple-system,
-    BlinkMacSystemFont,
-    "PingFang SC",
-    "Microsoft YaHei",
-    sans-serif;
+  font: 12px/18px var(--font-family-sans);
 }
 .web-file-breadcrumb {
   min-width: 0;

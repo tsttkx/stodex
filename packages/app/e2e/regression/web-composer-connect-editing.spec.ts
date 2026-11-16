@@ -9,6 +9,9 @@ test("a connecting session accepts a draft and Chinese composition while sending
 }) => {
   const connected = Promise.withResolvers<void>()
   const writes: string[] = []
+  await page.addInitScript((server) => {
+    localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [server] }))
+  }, fixture.serverKey)
   await mockStodexServer(page, {
     sessions: [session()],
     directory: session().directory,

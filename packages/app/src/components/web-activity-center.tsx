@@ -1,5 +1,6 @@
 import { createEffect, createMemo, lazy, onCleanup, onMount, Show, Suspense } from "solid-js"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
+import { Icon } from "@stodex-ai/ui/v2/icon"
 import { useGlobal } from "@/context/global"
 import { useLanguage } from "@/context/language"
 import { serverName, type ServerConnection } from "@/context/server"
@@ -47,7 +48,7 @@ export default function ActivityCenter(props: {
     <section class="activity-page" aria-label={lang.t(tasks() ? "web.activity.tasks" : "web.activity.usage")}>
       <header class="activity-toolbar">
         <button ref={back} onClick={props.onClose}>
-          <span aria-hidden="true">‹</span>
+          <Icon name="chevron-left" />
           {lang.t("web.activity.back")}
         </button>
         <span class="activity-server">{serverName(props.connection)}</span>

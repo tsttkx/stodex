@@ -4,6 +4,13 @@ import { fixture } from "../smoke/session-timeline.fixture"
 import { mockStodexServer } from "../utils/mock-server"
 import { session, sessionID } from "../performance/timeline-stability/fixture"
 
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript((server) => {
+    localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [server] }))
+    localStorage.setItem("stodex.settings.dat:defaultServerUrl", server)
+  }, fixture.serverKey)
+})
+
 for (const action of ["Send", "Enter"] as const) {
   test(`Web /mcp opens the registered command through ${action} without model admission`, async ({ page }) => {
     await mockStodexServer(page, {
@@ -14,6 +21,9 @@ for (const action of ["Send", "Enter"] as const) {
       pageMessages: () => ({ items: [] }),
       sessionStatus: { [sessionID]: { type: "idle" } },
     })
+    await page.route((url) => url.pathname === "/mcp/project", (route) =>
+      route.fulfill({ json: { pending: [], errors: [] } }),
+    )
     const prompts: string[] = []
     page.on("request", (request) => {
       if (request.method() === "POST" && /\/(prompt|prompt_async|command)$/.test(new URL(request.url()).pathname))
@@ -82,6 +92,7 @@ for (const command of ["fork", "branch"] as const) {
       if (!["POST", "PUT", "PATCH", "DELETE"].includes(request.method())) return
       const url = new URL(request.url())
       if (/\/runtime\/(open|close)$/.test(url.pathname)) return
+      if (/^\/web\/session\/[^/]+\/connect$/.test(url.pathname)) return
       writes.push({
         method: request.method(),
         path: url.pathname,

@@ -40,6 +40,7 @@ async function launch(profile: string, port?: number) {
     timeout: 60000,
   })
   const page = await application.firstWindow()
+  await page.emulateMedia({ colorScheme: "light" })
   // Keep the native client viewport consistent on runners with smaller work areas.
   await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1440, 1000))
   const errors: string[] = []
@@ -72,6 +73,15 @@ test("starts with an empty native profile", async ({}, info) => {
   try {
     await expect(desktop.page.locator('[data-component="web-layout"]')).toBeVisible()
     await expect(desktop.page.locator('[contenteditable="true"]')).toBeVisible()
+    const chrome = desktop.page.locator('[data-component="desktop-titlebar"]')
+    await expect(chrome).toBeVisible()
+    expect(await desktop.page.evaluate(() =>
+      (navigator as Navigator & { windowControlsOverlay?: { visible: boolean } }).windowControlsOverlay?.visible,
+    )).toBe(true)
+    await desktop.application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setFullScreen(true))
+    await expect(chrome).toBeHidden()
+    await desktop.application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setFullScreen(false))
+    await expect(chrome).toBeVisible()
     expect(desktop.errors).toEqual([])
   } finally {
     await evidence(
@@ -104,12 +114,20 @@ test("uses the Web interface with an authenticated native backend and keeps font
     const authorization = `Basic ${Buffer.from(`${server.username}:${server.password}`).toString("base64")}`
     expect((await request.get(`${server.url}/global/health`, { headers: { authorization } })).ok()).toBe(true)
     expect((await request.get(`${server.url}/global/health`)).status()).toBe(401)
+    const chrome = desktop.page.locator('[data-component="desktop-titlebar"]')
+    await expect(chrome).toBeVisible()
+    await expect(chrome).toHaveAttribute("data-caption-color", /^#[0-9a-f]{6}$/)
+    const caption = await chrome.getAttribute("data-caption-color")
     await desktop.page.locator(".web-rail button").last().click()
     await expect(desktop.page.locator(".settings-v2-web")).toBeVisible()
+    await expect(chrome).toHaveAttribute("data-dimmed", "true")
+    await expect(chrome).toHaveAttribute("data-caption-color", "#959595")
     await expect(desktop.page.locator('[data-action="settings-new-layout-designs"]')).toHaveCount(0)
     await desktop.page.locator('[data-action="settings-message-font-size"]').click()
     await desktop.page.getByRole("option", { name: "20 px", exact: true }).click()
     await desktop.page.getByRole("button", { name: "Close", exact: true }).click()
+    await expect(chrome).toHaveAttribute("data-dimmed", "false")
+    await expect(chrome).toHaveAttribute("data-caption-color", caption!)
     await expect
       .poll(() =>
         desktop.page.evaluate(() => document.documentElement.style.getPropertyValue("--web-message-font-size")),
@@ -339,6 +357,8 @@ test("keeps session details anchored when switching conversations and loading ca
     })
     for (const target of [first, second, first, second, first]) {
       await desktop.page.getByRole("link", { name: target.title, exact: true }).click()
+      await expect.poll(() => desktop.page.title()).toContain(target.title)
+      await expect(desktop.page.locator(".desktop-titlebar-caption span")).toHaveText(await desktop.page.title())
       const trigger = desktop.page.locator('[data-action="subagents-menu"]:visible')
       await expect(trigger).toHaveCount(1)
       await trigger.click()
@@ -358,6 +378,7 @@ test("keeps session details anchored when switching conversations and loading ca
       await trigger.press("Enter")
       await expect(desktop.page.locator(".web-session-card-project")).toBeFocused()
       await desktop.page.keyboard.press("Escape")
+      await expect(desktop.page.locator(".web-session-card-popup")).toHaveCount(0)
     }
     const samples = await probe.evaluate((stop) => stop())
     await evidence(info, "desktop-session-details", samples)
@@ -365,6 +386,16 @@ test("keeps session details anchored when switching conversations and loading ca
     expect(samples.replaced).toBe(0)
     expect(samples.frames.filter((frame) => frame.y < frame.headerBottom || frame.x < 100)).toEqual([])
     expect(Math.max(...samples.frames.map((frame) => frame.logoShift))).toBeLessThan(0.5)
+    await desktop.page.route((url) => url.pathname === "/mcp/project", (route) =>
+      route.fulfill({ json: { pending: [], errors: [] } }),
+    )
+    const editor = desktop.page.locator('[data-component="prompt-input"]')
+    await editor.fill("/mcp")
+    await expect(desktop.page.locator('[data-slash-id="mcp.toggle"]')).toBeVisible()
+    await editor.press("Enter")
+    await expect(desktop.page.locator('[data-component="web-mcp-command"]')).toBeVisible()
+    await desktop.page.keyboard.press("Escape")
+    await expect(editor).toHaveText("")
     expect(desktop.errors).toEqual([])
   } finally {
     shells.resolve()

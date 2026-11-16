@@ -46,6 +46,24 @@ async function setup(page: Page, name = modelName, alternate = false) {
     sessions: [session()],
     pageMessages: () => ({ items: [user, assistant] }),
   })
+  await page.route(/\/web\/session\/context(?:\?.*)?$/, (route) =>
+    route.fulfill({
+      json: {
+        categories: [{ name: "Messages", tokens: 51800, color: "inactive" }],
+        totalTokens: 51800,
+        maxTokens: 1_000_000,
+        rawMaxTokens: 1_000_000,
+        percentage: 5.18,
+        model: modelName,
+        gridRows: [],
+        agents: [],
+        memoryFiles: [],
+        mcpTools: [],
+        isAutoCompactEnabled: true,
+        apiUsage: { input_tokens: 51800, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+      },
+    }),
+  )
   await page.route(/\/api\/session\/[^/]+\/(?:runtime\/open|model|agent)(?:\?.*)?$/, (route) =>
     route.fulfill({ status: 204 }),
   )
@@ -65,7 +83,7 @@ for (const size of [
   { width: 390, height: 600 },
   { width: 320, height: 360 },
 ]) {
-  test(`composer keeps attachments, full model and effort, and send inside ${size.width}x${size.height}`, async ({
+  test(`composer keeps attachments, accessible model and effort, and send inside ${size.width}x${size.height}`, async ({
     page,
   }, info) => {
     await page.setViewportSize(size)
@@ -88,11 +106,15 @@ for (const size of [
       expect(box.x + box.width).toBeLessThanOrEqual(bounds.x + bounds.width)
       expect(box.y + box.height).toBeLessThanOrEqual(bounds.y + bounds.height)
     }
-    expect(
-      await composer
-        .locator('[data-action="prompt-model"] .web-model-name')
-        .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
-    ).toBe(true)
+    const name = composer.locator('[data-action="prompt-model"] .web-model-name')
+    await expect(name).toHaveText("DeepSeek-V4.1-Flash Extended Reasoning Model")
+    await expect(name).toHaveCSS("white-space", "nowrap")
+    await expect(name).toHaveCSS("text-overflow", "ellipsis")
+    await expect(composer.locator('[data-action="prompt-model"]')).toHaveAccessibleName(
+      "DeepSeek-V4.1-Flash Extended Reasoning Model",
+    )
+    const label = (await name.boundingBox())!
+    expect(label.height).toBeLessThanOrEqual(20)
     await expect(composer.locator('[data-action="prompt-model-variant"]')).toHaveText("high")
     await page.screenshot({ path: info.outputPath("composer.png"), animations: "disabled" })
     await composer.locator(".prompt-attachment-remove").click()
@@ -131,40 +153,39 @@ test("effort slider uses real levels, persists selection, resets to model defaul
   await expect(trigger).toHaveText("high")
 })
 
-test.describe("compact composer usage tooltip", () => {
+test.describe("compact composer context popover", () => {
   test.use({ viewport: { width: 776, height: 540 }, deviceScaleFactor: 1.1 })
 
-  test("all three lines share the center of the context ring", async ({ page }, info) => {
+  test("context opens above the composer without moving the ring or covering input", async ({ page }, info) => {
     await setup(page)
     const ring = page.getByRole("button", { name: "查看上下文用量" })
-    await ring.hover()
-    const tooltip = page.locator(".web-composer-context-tooltip")
-    await expect(tooltip).toContainText("5% 已用")
-    await expect(tooltip).toContainText("已用 52k token，共 1m")
     const ringBounds = (await ring.boundingBox())!
-    const center = ringBounds.x + ringBounds.width / 2
-    const centers = await tooltip.locator(":scope > div > div").evaluateAll((rows) =>
-      rows.map((row) => {
-        const range = document.createRange()
-        range.selectNodeContents(row)
-        const bounds = range.getBoundingClientRect()
-        return bounds.x + bounds.width / 2
-      }),
-    )
-    expect(centers).toHaveLength(3)
-    for (const x of centers) expect(Math.abs(x - center)).toBeLessThan(2)
+    const composer = (await page.locator('[data-component="session-composer"]').boundingBox())!
+    await ring.click()
+    const popup = page.locator(".web-context-popover")
+    await expect(popup).toContainText("5.2%")
+    await expect(popup).toContainText("51.8k / 1m")
+    await expect(popup.getByRole("slider")).toHaveCount(0)
+    const bounds = (await popup.boundingBox())!
+    expect(bounds.y).toBeGreaterThanOrEqual(0)
+    expect(bounds.y + bounds.height).toBeLessThanOrEqual(composer.y)
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(776)
+    expect((await ring.boundingBox())!.y).toBeCloseTo(ringBounds.y, 0)
     await page.screenshot({
       path: info.outputPath("composer-usage.png"),
-      clip: { x: 4, y: 381, width: 767, height: 159 },
       animations: "disabled",
     })
+    await page.keyboard.press("Escape")
+    await expect(popup).toBeHidden()
     await page.locator('[data-component="prompt-input"]').fill("测试发送按钮")
     const send = page.locator('[data-action="prompt-submit"]')
     await expect(send).toBeEnabled()
-    expect(await send.evaluate((button) => {
-      const box = button.getBoundingClientRect()
-      return button.contains(document.elementFromPoint(box.right - 6, box.bottom - 6))
-    })).toBe(true)
+    expect(
+      await send.evaluate((button) => {
+        const box = button.getBoundingClientRect()
+        return button.contains(document.elementFromPoint(box.right - 6, box.bottom - 6))
+      }),
+    ).toBe(true)
   })
 })
 
@@ -234,7 +255,7 @@ test("selected effort reaches the submitted prompt without changing the model", 
   expect(prompts[0]).toMatchObject({ prompt: { text: "测试实际推理强度" } })
 })
 
-test("add menu aligns above the whole composer, model picker and context tooltip match the reference", async ({
+test("add menu aligns above the whole composer, model picker and context popover match the reference", async ({
   page,
 }, info) => {
   await page.setViewportSize({ width: 942, height: 700 })
@@ -256,11 +277,12 @@ test("add menu aligns above the whole composer, model picker and context tooltip
   await expect(page.locator(".web-composer-model-menu")).toBeVisible()
   await page.screenshot({ path: info.outputPath("model-menu.png"), animations: "disabled" })
   await page.locator('.web-composer-model-menu [data-option-key="stodex:claude-opus-4-6"]').click()
-  await composer.getByRole("button", { name: "查看上下文用量" }).hover()
-  const tooltip = page.locator(".web-composer-context-tooltip")
-  await expect(tooltip).toBeVisible()
-  await expect(tooltip).toContainText("背景信息窗口")
-  await expect(tooltip).toHaveCSS("background-color", "rgb(26, 28, 31)")
-  await page.screenshot({ path: info.outputPath("context-tooltip.png"), animations: "disabled" })
+  await composer.getByRole("button", { name: "查看上下文用量" }).click()
+  const popup = page.locator(".web-context-popover")
+  await expect(popup).toBeVisible()
+  await expect(popup).toContainText("上下文用量")
+  await expect(popup).toContainText("5.2%")
+  await expect(popup.locator("dt")).toHaveCount(5)
+  await page.screenshot({ path: info.outputPath("context-popover.png"), animations: "disabled" })
   await expect(composer.locator('[data-component="prompt-input"]')).toHaveText("保留草稿")
 })

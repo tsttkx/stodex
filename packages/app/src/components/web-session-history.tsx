@@ -66,6 +66,7 @@ function SessionHistory(props: {
   const queryKey = ["web-session-history", key, context.sdk.scope, { hasConversation: true }] as const
   const [state, setState] = createStore({
     recentOpen: true,
+    motion: false,
     deleted: {} as Record<string, boolean>,
     paths: {} as Record<string, string[] | undefined>,
   })
@@ -212,7 +213,15 @@ function SessionHistory(props: {
     <nav
       class="web-session-list"
       data-component="web-session-history"
+      data-motion={state.motion}
       aria-label={language.t("sidebar.project.recentSessions")}
+      onClick={(event) => {
+        if (
+          event.target instanceof Element &&
+          event.target.closest('[data-action="history-projects"], [data-action="history-recent"]')
+        )
+          setState("motion", true)
+      }}
     >
       <Show when={history.isLoading}>
         <p class="web-history-message">
@@ -221,7 +230,7 @@ function SessionHistory(props: {
       </Show>
       {props.projectsHeader}
       <Show when={projectsOpened()}>
-        <div class="web-history-projects" hidden={!props.grouped}>
+        <div class="web-history-projects" hidden={!props.grouped} inert={!props.grouped} aria-hidden={!props.grouped}>
           <For each={[...directories().keys()]}>
             {(directory) => (
               <DirectoryHistory
@@ -261,7 +270,7 @@ function SessionHistory(props: {
           <Icon name="chevron-down" />
         </span>
       </button>
-      <div class="web-history-recent" hidden={!state.recentOpen}>
+      <div class="web-history-recent" hidden={!state.recentOpen} inert={!state.recentOpen} aria-hidden={!state.recentOpen}>
         <For each={sessions().map((session) => session.id)}>
           {(sessionID) => (
             <Show when={byID().get(sessionID)}>

@@ -35,9 +35,9 @@
   line-height: 1;
 }
 .web-agent-manager {
-  width: min(100%, 1120px);
+  width: min(100%, 1000px);
   margin: auto;
-  padding: clamp(14px, 3.2vw, 46px) clamp(18px, 4vw, 52px) 64px;
+  padding: 24px clamp(18px, 4vw, 40px) 64px;
   font-size: 14px;
   line-height: 1.5;
 }
@@ -55,9 +55,9 @@
 }
 .agent-page-heading h1 {
   margin: 0;
-  font-size: clamp(26px, 3vw, 38px);
+  font-size: 26px;
   font-weight: 600;
-  letter-spacing: -0.045em;
+  letter-spacing: -0.025em;
   color: var(--text-strong);
   overflow-wrap: anywhere;
 }
@@ -91,7 +91,7 @@
   gap: 7px;
   width: fit-content;
   padding: 9px 17px;
-  border-radius: 24px;
+  border-radius: 9px;
   color: var(--background-base);
   background: var(--text-strong);
   font-weight: 550;
@@ -113,83 +113,65 @@
 }
 .agent-card-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(245px, 100%), 1fr));
-  gap: 13px;
+  grid-template-columns: repeat(auto-fill, minmax(min(310px, 100%), 1fr));
+  gap: 10px;
 }
 .agent-card-grid button {
-  --agent-accent: #438b78;
-  --agent-ink: color-mix(in srgb, var(--agent-accent) 72%, var(--text-strong));
   position: relative;
   display: grid;
-  grid-template-rows: auto 1fr auto;
+  grid-template-columns: 36px minmax(0, 1fr) 16px;
+  grid-template-rows: auto auto;
   align-content: start;
   justify-items: start;
   min-width: 0;
-  min-height: 164px;
-  padding: 17px;
-  gap: 11px;
+  min-height: 118px;
+  padding: 18px;
+  gap: 8px 12px;
   overflow: hidden;
   text-align: start;
   border: 1px solid var(--border-weaker-base);
-  border-radius: 16px;
-  background: linear-gradient(
-    134deg,
-    color-mix(in srgb, var(--agent-accent) 5%, var(--background-base)),
-    var(--background-base) 68%
-  );
-  transition:
-    transform 0.18s ease,
-    border-color 0.18s ease,
-    box-shadow 0.18s ease;
-}
-.agent-card-grid button:nth-child(4n + 2) {
-  --agent-accent: #717bb8;
-}
-.agent-card-grid button:nth-child(4n + 3) {
-  --agent-accent: #b77e48;
-}
-.agent-card-grid button:nth-child(4n + 4) {
-  --agent-accent: #5084a5;
+  border-radius: 12px;
+  background: var(--background-base);
+  transition: background-color 140ms ease, border-color 140ms ease;
 }
 .agent-card-grid button:is(:hover, :focus-visible) {
-  transform: translateY(-3px);
-  border-color: color-mix(in srgb, var(--agent-accent) 55%, var(--border-weaker-base));
-  box-shadow: 0 6px 20px #0000000d;
+  border-color: var(--border-weak-base);
+  background: var(--v2-background-bg-layer-01);
 }
 .web-agent-manager-initial {
-  width: 38px;
-  height: 38px;
-  border-radius: 12px;
+  width: 36px;
+  height: 36px;
+  grid-column: 1;
+  grid-row: 1 / 3;
+  border-radius: 10px;
   display: grid;
   place-items: center;
-  color: var(--agent-ink);
-  background: color-mix(in srgb, var(--agent-accent) 14%, var(--background-base));
-  transition: transform 0.2s ease;
-}
-.agent-card-grid button:is(:hover, :focus-visible) .web-agent-manager-initial {
-  transform: rotate(-5deg) scale(1.05);
+  color: var(--text-base);
+  background: var(--v2-background-bg-layer-02);
 }
 .agent-card-open {
-  position: absolute;
-  top: 21px;
-  right: 18px;
+  grid-column: 3;
+  grid-row: 1 / 3;
+  align-self: center;
   color: var(--text-weak);
   transition: transform 0.18s ease;
 }
 .agent-card-grid button:is(:hover, :focus-visible) .agent-card-open {
   transform: translateX(3px);
-  color: var(--agent-ink);
+  color: var(--text-base);
 }
 .web-agent-manager-summary {
   display: grid;
+  grid-column: 2;
+  grid-row: 1;
   align-content: start;
   gap: 4px;
   min-width: 0;
 }
 .web-agent-manager-summary strong {
-  font-size: 16px;
-  font-weight: 580;
-  letter-spacing: -0.025em;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--text-strong);
   overflow-wrap: anywhere;
 }
@@ -200,7 +182,7 @@
   overflow: hidden;
   color: var(--text-weak);
   line-height: 1.5;
-  font-size: 12px;
+  font-size: 13px;
 }
 .web-agent-manager-model {
   color: var(--text-weak);
@@ -208,12 +190,13 @@
   overflow-wrap: anywhere;
 }
 .agent-card-grid .web-agent-manager-model {
-  border-top: 1px solid var(--border-weaker-base);
-  padding-top: 9px;
-  width: 100%;
+  grid-column: 2;
+  grid-row: 2;
+  font-size: 12px;
 }
 .web-agent-manager:not([data-page="list"]) {
-  max-width: 780px;
+  max-width: 760px;
+  padding-top: 24px;
 }
 .web-agent-manager:not([data-page="list"]) .web-agent-manager-content {
   margin: 24px 0 12px;
@@ -221,7 +204,87 @@
   display: grid;
   gap: 10px;
   border: 1px solid var(--border-weaker-base);
-  border-radius: 18px;
+  border-radius: 12px;
+}
+.agent-detail-heading {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.agent-detail-heading > div { min-width: 0; }
+.agent-detail-heading h1 {
+  font-size: 26px;
+  line-height: 1.3;
+  letter-spacing: -0.025em;
+}
+.agent-detail-icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  border-radius: 12px;
+  color: var(--text-base);
+  background: var(--v2-background-bg-layer-02);
+}
+.web-agent-manager-directory span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.web-agent-manager[data-page="menu"] .web-agent-manager-content {
+  margin-top: 24px;
+  padding: 0;
+  border: 0;
+}
+.agent-detail-overview { display: grid; gap: 24px; }
+.agent-detail-description {
+  max-width: 62ch;
+  margin: 0;
+  color: var(--text-base);
+  font-size: 14px;
+  line-height: 1.75;
+  text-wrap: pretty;
+}
+.agent-detail-overview .agent-detail-model {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  margin: 0;
+  padding: 18px 20px;
+  border-radius: 12px;
+  background: var(--v2-background-bg-layer-02);
+}
+.agent-detail-model dl { min-width: 0; }
+.agent-detail-model dt { color: var(--text-weak); font-size: 12px; font-weight: 400; }
+.web-agent-manager .agent-detail-model dd { margin: 5px 0 0; color: var(--text-strong); font-size: 14px; }
+.agent-detail-model button {
+  flex-shrink: 0;
+  padding: 6px 11px;
+  border: 1px solid var(--border-weak-base);
+  border-radius: 8px;
+  background: var(--background-base);
+  font-size: 13px;
+  color: var(--text-strong);
+}
+.agent-detail-actions { display: grid; gap: 4px; }
+.agent-detail-actions button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  color: var(--text-base);
+  text-align: start;
+}
+.agent-detail-actions button > span { display: flex; align-items: center; gap: 10px; }
+.agent-detail-actions button > [data-component="icon"] { color: var(--text-weak); }
+.agent-detail-actions button:hover, .agent-detail-model button:hover { background: var(--surface-raised-base-hover); }
+@media (prefers-reduced-motion: no-preference) {
+  .agent-detail-actions button, .agent-detail-model button { transition: background-color 140ms ease, border-color 140ms ease; }
 }
 .web-agent-manager-content > button:not(.web-agent-manager-primary) {
   display: flex;
@@ -275,7 +338,7 @@
     grid-template-columns: 1fr;
   }
   .agent-card-grid button {
-    min-height: 136px;
+    min-height: 110px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

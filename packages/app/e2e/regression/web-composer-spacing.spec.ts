@@ -23,6 +23,14 @@ for (const changes of [false, true]) {
       await page.setViewportSize({ width, height: 800 })
       await expect(composer).toBeVisible()
       await expect(pill).toHaveCount(changes ? 1 : 0)
+      // Resizing preserves the reading position. Explicitly return to the latest
+      // reply before measuring its distance from the composer.
+      await viewport.hover()
+      await page.mouse.wheel(0, -600)
+      const jump = page.locator('[data-slot="session-jump-to-latest"] button')
+      await expect(jump.locator("..")).toHaveCSS("opacity", "1")
+      const jumpBox = (await jump.boundingBox())!
+      await jump.click()
       await expect.poll(() => viewport.evaluate(el => Math.abs(el.scrollHeight - el.scrollTop - el.clientHeight))).toBeLessThan(2)
       const box = (await composer.boundingBox())!
       const scrollBox = (await viewport.boundingBox())!
@@ -32,21 +40,13 @@ for (const changes of [false, true]) {
       const control = changes ? (await pill.boundingBox())! : box
       const gap = control.y - last.y - last.height
       expect(gap).toBeGreaterThanOrEqual(0)
-      expect(gap).toBeLessThanOrEqual(20)
+      // Virtual row measurements can land between CSS pixels after font layout.
+      expect(Math.round(gap)).toBeLessThanOrEqual(20)
       if (changes) {
         expect(box.y - control.y - control.height).toBeCloseTo(8, 0)
         expect(control.x + control.width / 2).toBeCloseTo(box.x + box.width / 2, 0)
-      }
-      await viewport.hover()
-      await page.mouse.wheel(0, -600)
-      const jump = page.locator('[data-slot="session-jump-to-latest"] button')
-      await expect(jump.locator("..")).toHaveCSS("opacity", "1")
-      if (changes) {
-        const jumpBox = (await jump.boundingBox())!
         expect(jumpBox.y + jumpBox.height).toBeLessThanOrEqual(control.y)
       }
-      await jump.click()
-      await expect.poll(() => viewport.evaluate(el => Math.abs(el.scrollHeight - el.scrollTop - el.clientHeight))).toBeLessThan(2)
     }
   })
 }

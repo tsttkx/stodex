@@ -5,6 +5,9 @@ import { session, sessionID } from "../performance/timeline-stability/fixture"
 import { mockStodexServer } from "../utils/mock-server"
 
 test.beforeEach(async ({ page }) => {
+  await page.addInitScript((server) => {
+    localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [server] }))
+  }, fixture.serverKey)
   await mockStodexServer(page, {
     sessions: [session()], directory: session().directory,
     project: fixture.project, provider: fixture.provider, pageMessages: () => ({ items: [] }),

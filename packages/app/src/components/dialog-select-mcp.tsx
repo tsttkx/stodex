@@ -6,7 +6,7 @@ import type { StodexClient } from "@stodex-ai/sdk/v2/client"
 import { useSDK } from "@/context/sdk"
 import { useSync } from "@/context/sync"
 import { useMcpToggle } from "@/context/mcp"
-import { usePlatform } from "@/context/platform"
+import { isWebInterface, usePlatform } from "@/context/platform"
 import { useQueryClient } from "@tanstack/solid-query"
 import { Dialog } from "@stodex-ai/ui/dialog"
 import { List } from "@stodex-ai/ui/list"
@@ -36,7 +36,7 @@ export function DialogSelectMcp(props: {
   current?: () => boolean
   onChanged?: () => void | Promise<unknown>
 }) {
-  const web = usePlatform().platform === "web"
+  const web = isWebInterface(usePlatform())
   const legacy = web ? undefined : { sync: useSync(), toggle: useMcpToggle() }
   const sdk = props.client ? undefined : useSDK()()
   const client = props.client ?? sdk!.client

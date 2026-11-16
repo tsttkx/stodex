@@ -12,6 +12,12 @@ import {
   userText,
 } from "../performance/timeline-stability/fixture"
 
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript((server) => {
+    localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [server] }))
+  }, fixture.serverKey)
+})
+
 async function setup(page: Page) {
   const now = Date.now()
   const recent = now - 60_000

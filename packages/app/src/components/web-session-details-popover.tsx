@@ -15,7 +15,7 @@ export function WebSessionDetailsPopover(
   const language = useLanguage()
   let trigger: HTMLButtonElement | undefined
   let keyboard = false
-  let restoreFocus = false
+  let restoreFocus: { active: Element | null } | undefined
   const conversation = () => {
     const owner = trigger?.closest<HTMLElement>('[data-component="session-conversation"]')
     if (owner) return owner.getClientRects().length ? owner : undefined
@@ -133,14 +133,20 @@ export function WebSessionDetailsPopover(
           class="web-subagents-popover web-session-card-popup"
           aria-label={language.t("web.sessionCard.title")}
           onOpenAutoFocus={(event) => {
-            restoreFocus = false
+            restoreFocus = undefined
             if (!keyboard) event.preventDefault()
           }}
           onEscapeKeyDown={() => {
-            restoreFocus = true
+            restoreFocus = { active: document.activeElement }
           }}
           onCloseAutoFocus={(event) => {
-            if (!restoreFocus) event.preventDefault()
+            event.preventDefault()
+            if (
+              restoreFocus &&
+              !props.open &&
+              (document.activeElement === restoreFocus.active || document.activeElement === document.body)
+            )
+              trigger?.focus({ preventScroll: true })
           }}
           onInteractOutside={(event) => event.preventDefault()}
         >

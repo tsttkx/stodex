@@ -5,6 +5,12 @@ import { fixture } from "../smoke/session-timeline.fixture"
 import { mockStodexServer } from "../utils/mock-server"
 import { installSseTransport } from "../utils/sse-transport"
 
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript((server) => {
+    localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [server] }))
+  }, fixture.serverKey)
+})
+
 async function setup(page: Page, fail = false) {
   const stream = await installSseTransport(page, { server: fixture.serverKey })
   await mockStodexServer(page, {
@@ -87,7 +93,7 @@ async function open(page: Page) {
   return manager
 }
 
-test("Web /agents shows definitions, separates Static Workflow and uses one Escape at the root", async ({ page }) => {
+test("Web /agents shows definitions, separates Static Workflow and uses one Escape at the root", async ({ page }, info) => {
   await setup(page)
   const manager = await open(page)
   await expect(page).toHaveURL(/activity=agents/)
@@ -97,8 +103,14 @@ test("Web /agents shows definitions, separates Static Workflow and uses one Esca
   await expect(manager.locator('[data-agent-name="main"], [data-agent-name="build"]')).toHaveCount(0)
   await expect(manager.getByRole("heading", { name: /Static Workflow agents/ })).toBeVisible()
   await expect(manager.locator('[data-agent-name="general"]')).toContainText("inherit current model")
+  await page.screenshot({ path: info.outputPath("agent-list.png"), animations: "disabled" })
+  await manager.locator('[data-agent-name="general"]').click()
+  await page.getByRole("button", { name: "Back to agents", exact: true }).click()
+  await expect(manager.locator('[data-agent-name="general"]')).toBeVisible()
+  await expect(page).toHaveURL(/activity=agents/)
   await manager.locator('[data-agent-name="general"]').click()
   await expect(manager).toContainText("Current model")
+  await page.screenshot({ path: info.outputPath("agent-detail.png"), animations: "disabled" })
   await manager.getByRole("button", { name: "View Definition", exact: true }).click()
   await expect(manager).toContainText("Prompt for general")
   await page.keyboard.press("Escape")
@@ -125,7 +137,7 @@ test("Web agent model updates only the selected definition in the current direct
   await page.keyboard.press("Escape")
   await open(page)
   await manager.locator('[data-agent-name="worker"]').click()
-  await expect(manager).toContainText("Current model: Claude Opus 4.6")
+  await expect(manager.locator(".agent-detail-model dd")).toHaveText("Claude Opus 4.6")
   await manager.getByRole("button", { name: "Edit Model", exact: true }).click()
   await manager.getByRole("button", { name: "Inherit current model", exact: true }).click()
   await expect(manager).toContainText("inherit current model")
@@ -204,7 +216,7 @@ test("Web failed agent model persistence leaves the confirmed definition unchang
   await manager.getByRole("button", { name: "Edit Model", exact: true }).click()
   await manager.getByRole("button", { name: /Claude Opus 4.6/ }).click()
   await expect(manager.getByRole("alert")).toBeVisible()
-  await manager.getByRole("button", { name: "Back", exact: true }).click()
+  await page.locator(".agent-page-toolbar").getByRole("button", { name: "Back", exact: true }).click()
   await expect(manager).toContainText("inherit current model")
   expect(state.patches).toHaveLength(1)
 })

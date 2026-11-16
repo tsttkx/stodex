@@ -76,6 +76,9 @@ for (const source of [false, true])
     const handle = page.getByRole("separator", { name: "Review and files", exact: true })
     const toolbar = panel.locator(".web-file-workbench-toolbar")
     await expect(toolbar).toBeVisible()
+    expect(await toolbar.evaluate((element) => getComputedStyle(element).fontFamily)).toBe(
+      await page.locator('[data-component="prompt-input"]').evaluate((element) => getComputedStyle(element).fontFamily),
+    )
     await handle.press("Home")
     const bounds = (await panel.boundingBox())!
     const drag = (await handle.boundingBox())!

@@ -5,6 +5,12 @@ import { session, sessionID } from "../performance/timeline-stability/fixture"
 import { mockStodexServer } from "../utils/mock-server"
 import { readFile } from "node:fs/promises"
 
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript((server) => {
+    localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [server] }))
+  }, fixture.serverKey)
+})
+
 test("sending two images keeps the exact uploaded files and folds the admitted prompt", async ({ page }) => {
   const filenames = ["favicon-96x96-v3.png", "apple-touch-icon.png"]
   const files = await Promise.all(filenames.map(async (name) => ({

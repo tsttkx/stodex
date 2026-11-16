@@ -94,9 +94,14 @@ function defaultBackgroundColor() {
   return oc2Background[tone()]
 }
 
-export function setTitlebar(theme: Partial<TitlebarTheme> = {}) {
-  // Native window chrome stays outside the shared Web layout on both platforms.
+export function setTitlebar(win: BrowserWindow, theme: Partial<TitlebarTheme> = {}) {
   nativeTheme.themeSource = theme.scheme ?? theme.mode ?? "system"
+  if (process.platform === "win32" && theme.color)
+    win.setTitleBarOverlay({
+      color: theme.color,
+      symbolColor: theme.mode === "dark" ? "#eeeeee" : "#222222",
+      height: 24,
+    })
 }
 
 export function setPinchZoomEnabled(enabled: boolean) {
@@ -153,7 +158,18 @@ export function createMainWindow(id: string = randomUUID()) {
     title: "Stodex",
     icon: iconPath(),
     backgroundColor: backgroundColor ?? defaultBackgroundColor(),
-    titleBarStyle: "default",
+    titleBarStyle: process.platform === "darwin" ? "hiddenInset" : process.platform === "win32" ? "hidden" : "default",
+    ...(process.platform === "win32"
+      ? {
+          titleBarOverlay: {
+            color: defaultBackgroundColor(),
+            symbolColor: tone() === "dark" ? "#eeeeee" : "#222222",
+            height: 24,
+          },
+        }
+      : process.platform === "darwin"
+        ? { titleBarOverlay: true }
+        : {}),
     webPreferences: {
       preload: join(root, "../preload/index.js"),
       contextIsolation: true,
@@ -195,6 +211,8 @@ function registerWindow(win: BrowserWindow, id: string) {
   registry.register(id, win)
 
   win.on("focus", () => registry.focused(id))
+  win.on("enter-full-screen", () => win.webContents.send("window-fullscreen-changed", true))
+  win.on("leave-full-screen", () => win.webContents.send("window-fullscreen-changed", false))
   // Windows never emits before-quit on OS shutdown/logoff, but each window
   // gets session-end before it closes; flag the quit so ids stay persisted.
   win.on("session-end", () => registry.setQuitting())

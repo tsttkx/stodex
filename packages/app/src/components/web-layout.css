@@ -952,7 +952,7 @@
   &:hover, &[aria-expanded="true"] { background: var(--v2-background-bg-layer-02); }
   &:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
 }
-.web-effort-trigger > .web-model-name { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.web-effort-trigger > .web-model-name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .web-effort-caption {
   display: grid;
   align-items: center;
@@ -966,14 +966,15 @@
   justify-content: center;
   gap: 4px;
   min-width: 0;
-  .web-model-name { min-width: 0; white-space: normal; overflow-wrap: anywhere; color: var(--v2-text-text-base); }
+  .web-model-name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--v2-text-text-base); }
+  [data-action="prompt-model-variant"] { flex-shrink: 0; }
 }
-.web-effort-open-label { text-align: center; white-space: normal; }
+.web-effort-open-label { text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .web-effort-trigger { transition: background-color 140ms ease; }
 .web-effort-trigger > [data-component="icon"] { flex: none; }
 .web-effort-popover, .web-composer-add-menu, .web-composer-model-menu, .web-composer-context-tooltip,
 [data-component="web-layout"] :is([data-component="session-composer"], [data-component="session-new-composer"]) {
-  font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-family: var(--font-family-sans);
 }
 .web-effort-popover {
   z-index: 50;
@@ -2095,7 +2096,6 @@
     max-height: calc(100dvh - 32px);
   }
   [data-slot="dialog-content"].web-create-project-dialog {
-    --font-family-sans: "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
     font-family: var(--font-family-sans);
     border-radius: 24px;
     background: light-dark(#fafafa, #232323);
@@ -2316,3 +2316,43 @@ body[data-web-layout] {
 [data-component="web-layout"] .web-main { position:relative; }
 .web-rail [aria-pressed="true"] { background:var(--v2-background-bg-layer-02); color:var(--text-strong); }
 .web-activity-surface { position:absolute; inset:0; z-index:4; background:var(--v2-background-bg-base); min-width:0; }
+
+[data-component="web-layout"] .web-rail {
+  background: light-dark(#f6f6f5, #191919);
+  border-inline-end: 1px solid var(--border-weaker-base);
+}
+[data-component="web-layout"] .web-rail > button {
+  border-radius: 10px;
+  color: var(--text-weak);
+}
+[data-component="web-layout"] .web-rail > .web-brand { color: var(--text-strong); }
+[data-component="web-layout"] .web-rail > button:is(:hover, [aria-pressed="true"]):not(:disabled) {
+  background: var(--v2-background-bg-layer-03);
+  color: var(--text-strong);
+}
+[data-component="web-layout"] .web-rail > button:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-component="web-layout"] .web-rail > button {
+    transition: background-color 140ms ease, color 140ms ease;
+  }
+  .web-history-heading > span, .web-projects-toggle > span { transition: transform 160ms ease; }
+  [data-component="web-session-history"][data-motion="true"] :is(.web-history-projects, .web-history-recent) {
+    opacity: 1;
+    transform: none;
+    transition: opacity 150ms ease, transform 150ms ease, display 150ms allow-discrete;
+    &[hidden] { display: none; opacity: 0; transform: translateY(-4px); }
+    @starting-style {
+      &:not([hidden]) { opacity: 0; transform: translateY(-4px); }
+    }
+  }
+  [data-component="web-layout"] [data-component="session-workbench"] {
+    animation: web-workbench-enter 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+}
+@keyframes web-workbench-enter {
+  from { opacity: 0; transform: translateX(12px); }
+  to { opacity: 1; transform: none; }
+}

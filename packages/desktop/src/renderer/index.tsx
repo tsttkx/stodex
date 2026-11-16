@@ -28,6 +28,7 @@ import { availableStartupServer, readyWslConnections } from "./wsl/connections"
 import "./styles.css"
 import { Splash } from "@stodex-ai/ui/logo"
 import { useTheme } from "@stodex-ai/ui/theme/context"
+import { DesktopTitlebar } from "./titlebar"
 
 const root = document.getElementById("root")
 if (import.meta.env.DEV && !(root instanceof HTMLElement)) {
@@ -315,7 +316,7 @@ listenForDeepLinks()
 
 function LoadingSplash() {
   return (
-    <div class="h-dvh w-screen flex flex-col items-center justify-center bg-background-base">
+    <div class="h-full w-screen flex flex-col items-center justify-center bg-background-base">
       <Splash class="w-16 h-20 opacity-50 animate-pulse" />
     </div>
   )
@@ -422,6 +423,7 @@ function DesktopRoot(props: { windowState: DesktopWindowState }) {
   return (
     <PlatformProvider value={platform}>
       <AppBaseProviders locale={locale.latest}>
+        <DesktopTitlebar os={platform.os} />
         <Show when={true}>{(_) => <App />}</Show>
       </AppBaseProviders>
     </PlatformProvider>

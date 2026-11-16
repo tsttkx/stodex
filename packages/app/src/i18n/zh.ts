@@ -138,6 +138,7 @@ export const dict = {
   "web.agents.manager.editModel": "编辑模型",
   "web.agents.manager.definition": "查看定义",
   "web.agents.manager.back": "返回",
+  "web.agents.manager.backToList": "返回智能体",
   "web.agents.manager.inherit": "继承当前模型",
   "web.agents.manager.description": "Stodex 应在何时使用此智能体？",
   "web.agents.manager.prompt": "系统提示词",

@@ -79,8 +79,35 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
       Math.max(240, state.navigationWidth ?? (preferences.width || (state.width < 1280 ? 280 : 348))),
     )
   let navigation!: HTMLElement
+  let main!: HTMLDivElement
+  const reducedMotion = createMediaQuery("(prefers-reduced-motion: reduce)")
+  const motion = { main: undefined as Animation | undefined, sidebar: undefined as Animation | undefined }
+  onCleanup(() => {
+    motion.main?.cancel()
+    motion.sidebar?.cancel()
+  })
   const close = () => setState("open", false)
-  const toggle = () => (compact() ? setState("open", !state.open) : setPreferences("collapsed", !preferences.collapsed))
+  const toggle = () => {
+    if (compact()) return setState("open", !state.open)
+    const before = main.getBoundingClientRect().left
+    motion.main?.cancel()
+    motion.sidebar?.cancel()
+    setPreferences("collapsed", !preferences.collapsed)
+    if (reducedMotion()) return
+    // Reflow the conversation once, then animate its offset on the compositor.
+    const offset = before - main.getBoundingClientRect().left
+    const options = { duration: 180, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" }
+    motion.main = main.animate([{ transform: `translateX(${offset}px)` }, { transform: "none" }], options)
+    const sidebar = navigation.querySelector<HTMLElement>(".web-session-sidebar")
+    if (!preferences.collapsed && sidebar)
+      motion.sidebar = sidebar.animate(
+        [
+          { opacity: 0, transform: "translateX(-8px)" },
+          { opacity: 1, transform: "none" },
+        ],
+        options,
+      )
+  }
   const search = async () => {
     const connection = agentServer()
     if (!connection) return
@@ -438,7 +465,7 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
           />
         </Show>
       </aside>
-      <div class="web-main" inert={compact() && state.open}>
+      <div ref={main} class="web-main" inert={compact() && state.open}>
         <div style={{ display: "contents", visibility: activity() ? "hidden" : undefined }} inert={!!activity()} aria-hidden={activity() ? "true" : undefined}>
         <Titlebar
           update={props.update}

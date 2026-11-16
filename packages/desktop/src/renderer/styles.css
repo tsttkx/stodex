@@ -1,0 +1,31 @@
+:root[data-native-titlebar] #root { padding-top: var(--native-titlebar-height); }
+.desktop-titlebar {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 30;
+  height: var(--native-titlebar-height);
+  color: var(--text-strong);
+  background: var(--background-base);
+  -webkit-app-region: drag;
+  user-select: none;
+}
+.desktop-titlebar[data-visible="false"] { display: none; }
+.desktop-titlebar-caption {
+  display: flex;
+  align-items: center;
+  gap: calc(6px / var(--native-titlebar-zoom));
+  height: 100%;
+  margin-inline-start: env(titlebar-area-x, 0px);
+  width: env(titlebar-area-width, calc(100% - 138px));
+  padding-inline: calc(8px / var(--native-titlebar-zoom));
+  font: calc(13px / var(--native-titlebar-zoom))/1 "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+.desktop-titlebar-caption img { width: calc(16px / var(--native-titlebar-zoom)); height: calc(16px / var(--native-titlebar-zoom)); flex-shrink: 0; }
+.desktop-titlebar-caption span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.desktop-titlebar[data-os="macos"] .desktop-titlebar-caption { justify-content: center; padding-inline: calc(80px / var(--native-titlebar-zoom)); width: 100%; margin: 0; }
+.desktop-titlebar[data-os="macos"] img { display: none; }
+@media (max-width: 1023px) {
+  :root[data-native-titlebar] :is(.web-navigation, .web-navigation-backdrop) {
+    inset-block-start: var(--native-titlebar-height);
+  }
+}

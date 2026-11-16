@@ -215,9 +215,15 @@ export default function WebAgentManager(props: { onClose: () => void }) {
       }}
     >
       <header class="agent-page-toolbar">
-        <button disabled={state.saving} onClick={props.onClose}>
-          <span aria-hidden="true">‹</span>
-          {language.t("web.activity.back")}
+        <button disabled={state.saving} onClick={back}>
+          <Icon name="chevron-left" size="small" />
+          {language.t(
+            state.page === "list"
+              ? "web.activity.back"
+              : state.page === "menu"
+                ? "web.agents.manager.backToList"
+                : "web.agents.manager.back",
+          )}
         </button>
       </header>
       <div
@@ -244,12 +250,21 @@ export default function WebAgentManager(props: { onClose: () => void }) {
           back()
         }}
       >
-        <header class="agent-page-heading">
-          <h1>{title()}</h1>
-          <p class="web-agent-manager-directory" title={sdk.directory}>
-            <Icon name="folder" size="small" />
-            {sdk.directory}
-          </p>
+        <header class="agent-page-heading" classList={{ "agent-detail-heading": state.page !== "list" }}>
+          <Show when={["menu", "model", "definition", "edit"].includes(state.page) && selected()}>
+            {(agent) => (
+              <span class="agent-detail-icon" aria-hidden="true">
+                <Icon name={roleIcons[agent().name as keyof typeof roleIcons] ?? "brain"} />
+              </span>
+            )}
+          </Show>
+          <div>
+            <h1>{title()}</h1>
+            <p class="web-agent-manager-directory" title={sdk.directory}>
+              <Icon name="folder" size="small" />
+              <span>{sdk.directory}</span>
+            </p>
+          </div>
         </header>
         <Show when={state.error}>
           <p role="alert">{state.error}</p>
@@ -321,26 +336,41 @@ export default function WebAgentManager(props: { onClose: () => void }) {
           </Show>
           <Show when={state.page === "menu" && selected()}>
             {(agent) => (
-              <>
+              <div class="agent-detail-overview">
                 <Show when={agent().description}>
-                  <p>{agent().description}</p>
+                  <p class="agent-detail-description">{agent().description}</p>
                 </Show>
-                <p>
-                  {language.t("web.agents.manager.current")}: {label(agent())}
-                </p>
-                <button onClick={() => go("model")}>{language.t("web.agents.manager.editModel")}</button>
-                <button onClick={() => go("definition")}>{language.t("web.agents.manager.definition")}</button>
-                <Show when={!agent().native && !staticNames.includes(agent().name)}>
-                  <button
-                    onClick={() => {
-                      setState({ description: agent().description ?? "", prompt: agent().prompt ?? "" })
-                      go("edit")
-                    }}
-                  >
-                    {language.t("web.agents.manager.editDefinition")}
+                <section class="agent-detail-model">
+                  <dl>
+                    <dt>{language.t("web.agents.manager.current")}:</dt>
+                    <dd>{label(agent())}</dd>
+                  </dl>
+                  <button onClick={() => go("model")}>{language.t("web.agents.manager.editModel")}</button>
+                </section>
+                <div class="agent-detail-actions">
+                  <button onClick={() => go("definition")}>
+                    <span>
+                      <Icon name="code" size="small" />
+                      {language.t("web.agents.manager.definition")}
+                    </span>
+                    <Icon name="chevron-right" size="small" />
                   </button>
-                </Show>
-              </>
+                  <Show when={!agent().native && !staticNames.includes(agent().name)}>
+                    <button
+                      onClick={() => {
+                        setState({ description: agent().description ?? "", prompt: agent().prompt ?? "" })
+                        go("edit")
+                      }}
+                    >
+                      <span>
+                        <Icon name="edit" size="small" />
+                        {language.t("web.agents.manager.editDefinition")}
+                      </span>
+                      <Icon name="chevron-right" size="small" />
+                    </button>
+                  </Show>
+                </div>
+              </div>
             )}
           </Show>
           <Show when={state.page === "edit" && selected()}>
@@ -468,11 +498,6 @@ export default function WebAgentManager(props: { onClose: () => void }) {
         </div>
         <Show when={state.saving}>
           <p role="status">{language.t("web.agents.manager.saving")}</p>
-        </Show>
-        <Show when={state.page !== "list"}>
-          <button class="web-agent-manager-back" disabled={state.saving} onClick={back}>
-            {language.t("web.agents.manager.back")}
-          </button>
         </Show>
       </div>
     </section>

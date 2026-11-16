@@ -779,7 +779,7 @@
   width: min(840px, calc(100vw - 24px));
   height: min(600px, calc(100dvh - 32px));
   border: 1px solid var(--border-weaker-base);
-  border-radius: 20px;
+  border-radius: 16px;
   box-shadow: 0 16px 64px #0002, 0 2px 8px #0001;
 }
 [data-component="dialog-v2"][data-variant="settings"] [data-slot="dialog-container"] [data-slot="dialog-content"].settings-v2-web {
@@ -809,7 +809,7 @@
   }
   .settings-v2-tab-title {
     color: var(--text-base);
-    font-size: 18px;
+    font-size: 20px;
     font-weight: 600;
     line-height: 26px;
   }
@@ -838,7 +838,7 @@
   [data-component="settings-v2-row"],
   .settings-v2-provider-row {
     min-height: 48px;
-    padding-block: 10px;
+    padding-block: 12px;
     gap: 8px 16px;
   }
   [data-slot="settings-v2-row-copy"] {

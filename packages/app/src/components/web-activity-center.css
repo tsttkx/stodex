@@ -28,7 +28,7 @@
   justify-content: space-between;
   align-items: center;
   padding: 0 24px;
-  min-height: 56px;
+  min-height: 48px;
   gap: 12px;
 }
 .activity-toolbar button {
@@ -66,13 +66,13 @@
 .activity-column {
   width: min(100%, 884px);
   margin-inline: auto;
-  padding: clamp(24px, 6vh, 62px) clamp(20px, 4vw, 42px) 80px;
+  padding: 24px clamp(20px, 4vw, 42px) 64px;
 }
 .activity-column h1 {
   margin: 0 0 23px;
-  font-size: clamp(26px, 2.4vw, 34px);
+  font-size: 26px;
   line-height: 1.2;
-  letter-spacing: -0.04em;
+  letter-spacing: -0.025em;
   color: var(--text-strong);
   font-weight: 600;
 }
@@ -82,7 +82,7 @@
 }
 .usage-dashboard h1 {
   margin-bottom: 14px;
-  font-size: clamp(24px, 2vw, 28px);
+  font-size: 26px;
 }
 .activity-column h2 {
   font-size: 17px;
@@ -99,7 +99,7 @@
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   border: 1px solid var(--border-weaker-base);
-  border-radius: 15px;
+  border-radius: 12px;
   padding: 14px 0;
   margin: 0;
 }
@@ -131,6 +131,9 @@
 }
 .activity-calendar {
   margin: 24px 0 28px;
+  padding: 16px;
+  border-radius: 12px;
+  background: var(--v2-background-bg-layer-01);
 }
 .activity-section-heading,
 .calendar-controls,
@@ -327,6 +330,7 @@
   background: var(--background-base);
   color: inherit;
   font-size: 13px;
+  min-height: 34px;
 }
 .activity-tasks-list h2 {
   display: flex;
@@ -411,6 +415,11 @@
   padding: 5px 9px;
   border: 1px solid var(--border-weaker-base);
   border-radius: 9px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .activity-page button, .activity-task-controls input {
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+  }
 }
 .activity-empty {
   display: grid;

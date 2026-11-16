@@ -13,6 +13,7 @@
   border-radius: 8px;
   color: var(--text-weak);
   cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
 }
 .web-header-button:hover,
 .web-header-button[data-expanded] {
@@ -72,7 +73,7 @@
 }
 /* Kobalte initially mounts the positioner at (0, 0). Keep it measurable and
    keyboard-focusable, and reveal it only after Floating UI sets its position. */
-[data-popper-positioner]:has(> .web-session-card-popup):not([style*="--kb-popper-content-transform-origin"]) {
+[data-popper-positioner]:has(> :is(.web-session-card-popup, .web-session-menu, .web-open-tabs-menu)):not([style*="--kb-popper-content-transform-origin"]) {
   opacity: 0;
   pointer-events: none;
 }
@@ -178,15 +179,28 @@
   white-space: nowrap;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .web-session-card-popup[data-expanded], .web-open-tabs-menu[data-expanded] {
-    animation: web-session-pop-in 130ms ease-out;
-    transform-origin: top right;
+  :is(.web-session-card-popup, .web-session-menu, .web-open-tabs-menu)[data-expanded] {
+    animation: web-session-pop-in 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    transform-origin: var(--kb-popper-content-transform-origin, top right);
+  }
+  :is(.web-session-card-popup, .web-session-menu, .web-open-tabs-menu)[data-closed] {
+    animation: web-session-pop-out 100ms ease-in;
+    pointer-events: none;
   }
   .web-session-card-project [data-activity-icon="disclosure"], .web-session-card-disclosure [data-component="icon"] {
     transition: transform 130ms ease;
   }
 }
 @keyframes web-session-pop-in {
-  from { opacity: 0; transform: translateY(-3px) scale(.99); }
+  from { opacity: 0; transform: translateY(-5px) scale(.985); }
   to { opacity: 1; transform: none; }
+}
+@keyframes web-session-pop-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(-3px) scale(.99); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .web-header-button { transition: none; }
+  :is(.web-session-card-popup, .web-session-menu, .web-open-tabs-menu)[data-expanded],
+  :is(.web-session-card-popup, .web-session-menu, .web-open-tabs-menu)[data-closed] { animation: none; }
 }

@@ -5,6 +5,12 @@ import { fixture } from "../smoke/session-timeline.fixture"
 import { session, sessionID } from "../performance/timeline-stability/fixture"
 import { mockStodexServer } from "../utils/mock-server"
 
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript((server) => {
+    localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [server] }))
+  }, fixture.serverKey)
+})
+
 const report: ContextData = {
   categories: [
     { name: "System prompt", tokens: 7200, color: "promptBorder" },

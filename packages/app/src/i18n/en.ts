@@ -137,6 +137,7 @@ export const dict = {
   "web.agents.manager.editModel": "Edit Model",
   "web.agents.manager.definition": "View Definition",
   "web.agents.manager.back": "Back",
+  "web.agents.manager.backToList": "Back to agents",
   "web.agents.manager.inherit": "Inherit current model",
   "web.agents.manager.description": "When should Stodex use this agent?",
   "web.agents.manager.prompt": "System prompt",
