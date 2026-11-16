@@ -75,29 +75,58 @@ test("starts with an empty native profile", async ({}, info) => {
     await expect(desktop.page.locator('[contenteditable="true"]')).toBeVisible()
     const chrome = desktop.page.locator('[data-component="desktop-titlebar"]')
     await expect(chrome).toBeVisible()
-    expect(await desktop.page.evaluate(() =>
-      (navigator as Navigator & { windowControlsOverlay?: { visible: boolean } }).windowControlsOverlay?.visible,
-    )).toBe(true)
-    await test.step("enter native fullscreen completely", async () => {
-      await desktop.application.evaluate(async ({ BrowserWindow }) => {
-        const win = BrowserWindow.getAllWindows()[0]
-        await new Promise<void>((resolve) => {
-          win.once("enter-full-screen", () => resolve())
-          win.setFullScreen(true)
-        })
-      })
-      await expect(chrome).toBeHidden()
+    expect(
+      await desktop.page.evaluate(
+        () =>
+          (navigator as Navigator & { windowControlsOverlay?: { visible: boolean } }).windowControlsOverlay?.visible,
+      ),
+    ).toBe(true)
+    await desktop.application.evaluate(({ app, BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0]
+      if (process.platform === "darwin") app.focus({ steal: true })
+      win.show()
+      win.focus()
     })
-    await test.step("leave native fullscreen completely", async () => {
-      await desktop.application.evaluate(async ({ BrowserWindow }) => {
-        const win = BrowserWindow.getAllWindows()[0]
-        await new Promise<void>((resolve) => {
-          win.once("leave-full-screen", () => resolve())
-          win.setFullScreen(false)
-        })
+    await expect
+      .poll(() => desktop.application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFocused()))
+      .toBe(true)
+    for (const enabled of [true, false]) {
+      await test.step(`${enabled ? "enter" : "leave"} native fullscreen completely`, async () => {
+        console.log(`DESKTOP_FULLSCREEN ${enabled ? "enter" : "leave"} requested`)
+        const state = await desktop.application.evaluate(async ({ BrowserWindow }, enabled) => {
+          const win = BrowserWindow.getAllWindows()[0]
+          const event = enabled ? "enter-full-screen" : "leave-full-screen"
+          await new Promise<void>((resolve, reject) => {
+            const complete = () => {
+              clearTimeout(timer)
+              resolve()
+            }
+            const timer = setTimeout(() => {
+              win.removeListener("enter-full-screen", complete)
+              win.removeListener("leave-full-screen", complete)
+              reject(
+                new Error(
+                  `Native ${event} timed out: ${JSON.stringify({
+                    focused: win.isFocused(),
+                    visible: win.isVisible(),
+                    fullscreen: win.isFullScreen(),
+                    bounds: win.getBounds(),
+                  })}`,
+                ),
+              )
+            }, 30000)
+            if (enabled) win.once("enter-full-screen", complete)
+            if (!enabled) win.once("leave-full-screen", complete)
+            win.setFullScreen(enabled)
+          })
+          return { focused: win.isFocused(), fullscreen: win.isFullScreen(), bounds: win.getBounds() }
+        }, enabled)
+        console.log(`DESKTOP_FULLSCREEN ${JSON.stringify(state)}`)
+        expect(state.fullscreen).toBe(enabled)
+        if (enabled) return await expect(chrome).toBeHidden()
+        await expect(chrome).toBeVisible()
       })
-      await expect(chrome).toBeVisible()
-    })
+    }
     expect(desktop.errors).toEqual([])
   } finally {
     await evidence(
