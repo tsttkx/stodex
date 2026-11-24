@@ -16,7 +16,7 @@ export function preloadFileIcons() {
     probe.setAttribute("height", "16")
     Object.assign(probe.style, { position: "fixed", left: "-32px", top: "-32px", pointerEvents: "none" })
     use.setAttribute("href", `${sprite}#Folder`)
-    probe.append(use)
+    probe.appendChild(use)
     let frame = 0
     const finish = (loaded: boolean) => {
       cancelAnimationFrame(frame)
@@ -25,7 +25,7 @@ export function preloadFileIcons() {
       resolve()
     }
     use.addEventListener("error", () => finish(false), { once: true })
-    document.body.append(probe)
+    document.body.appendChild(probe)
     const measure = () => {
       if (use.getBBox().width > 0) return finish(true)
       frame = requestAnimationFrame(measure)
