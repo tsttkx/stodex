@@ -56,6 +56,9 @@ import { webTurnDiffs } from "@/pages/session/timeline/web-turn-diffs"
 import { useWebSessionTransport, WebSessionConnectionNotice } from "@/components/web-session-transport"
 import { WebSessionSources } from "@/components/web-session-sources"
 import { WebSubagents } from "@/components/web-subagents"
+import { CanvasConversationCard, CanvasWorkflowPanel, conversationCanvasEntries } from "@/components/workbench/canvas-activity"
+import { useCanvasActivity } from "@/components/workbench/canvas-data"
+import { useWorkbenchText } from "@/components/workbench/copy"
 import { ErrorPage } from "@/pages/error"
 import { CommentsProvider, useComments } from "@/context/comments"
 import { DirectoryDataProvider } from "@/pages/directory-layout"
@@ -443,12 +446,26 @@ export default function Page() {
   const prompt = usePrompt()
   const comments = useComments()
   const terminal = useTerminal()
-  const [searchParams, setSearchParams] = useSearchParams<{ prompt?: string }>()
+  const [searchParams, setSearchParams] = useSearchParams<{ prompt?: string; activity?: string; workbenchItem?: string; workbenchDirectory?: string; workbenchCreate?: string; canvasRun?: string }>()
   const location = useLocation()
   const navigate = useNavigate()
   const { params, sessionKey, workspaceKey, tabs, view } = useSessionLayout()
   const reviewFile = () => view().review.file()
   const sessionOwnership = createSessionOwnership(sessionKey)
+  const canvasText = useWorkbenchText()
+  const currentCanvas = useCanvasActivity()
+  const canvasActivity = () => {
+    const canvas = currentCanvas()
+    return canvas?.sdk.directory === sdk().directory && canvas.sdk.scope === sdk().scope ? canvas : undefined
+  }
+  const canvasEntries = createMemo(() => conversationCanvasEntries(canvasActivity(), params.id))
+  const canvasItems = createMemo(
+    () => [...canvasEntries().values()].map((entry) => ({ id: entry.id, at: entry.at })),
+    [],
+    { equals: (left, right) => left.length === right.length && left.every((entry, index) =>
+      entry.id === right[index]?.id && entry.at === right[index]?.at) },
+  )
+  const [canvasSelection, selectCanvas] = createSignal<{ owner: string; runID: string }>()
   const directoryStatus = () => webDirectoryStatus(sync().data.path, sdk().directory)
   const transport = useWebSessionTransport()
   const directoryReady = () => transport.ready() && (!isWebInterface(platform) || directoryStatus() === "available")
@@ -477,14 +494,12 @@ export default function Page() {
     pendingMessage: undefined as string | undefined,
     reviewSnap: false,
     workbenchExpanded: false,
-    workbenchWidth: 0,
     subagentsOpen: false,
     subagentsKind: "subagents" as "subagents" | "workflows",
     subagentsMount: undefined as HTMLDivElement | undefined,
     workbenchElement: undefined as HTMLDivElement | undefined,
     workbenchTabs: undefined as HTMLDivElement | undefined,
     webResizeWidth: undefined as number | undefined,
-    browserChatFraction: undefined as number | undefined,
     scroll: {
       overflow: false,
       bottom: true,
@@ -632,10 +647,6 @@ export default function Page() {
   createEffect(() => {
     if (!webWorkbench()) setUi("workbenchExpanded", false)
   })
-  createResizeObserver(
-    () => ui.workbenchElement,
-    ({ width }) => setUi("workbenchWidth", width),
-  )
   let panelRow: HTMLDivElement | undefined
   const [panelRowWidth, setPanelRowWidth] = createSignal<number>()
   const closeWorkbench = () => {
@@ -678,10 +689,7 @@ export default function Page() {
   // Clamp at render time so window or sidebar resizes squeeze the chat panel
   // instead of the review pane, without overwriting the persisted width.
   const sessionPanelResizedWidth = createMemo(() => {
-    const available = sessionPanelAvailable() ?? 1000
-    const browser = isWebInterface(platform) && tabs().active()?.startsWith("browser:")
-    const width =
-      ui.webResizeWidth ?? (browser ? available * (ui.browserChatFraction ?? 0.525) : layout.session.width())
+    const width = ui.webResizeWidth ?? layout.session.width()
     if (isWebInterface(platform)) return Math.max(sessionPanelMin(), Math.min(width, sessionPanelMax()))
     return clampSessionPanelWidth({
       width,
@@ -693,6 +701,14 @@ export default function Page() {
     if (!desktopSidePanelOpen()) return "100%"
     if (desktopSessionResizeOpen()) return `${sessionPanelResizedWidth()}px`
     return `calc(100% - ${layout.fileTree.width()}px)`
+  })
+  // The tabs live in the title bar. Size them from the same split as the pane
+  // so a pointer move updates both edges in the same frame.
+  const webWorkbenchWidth = createMemo(() => {
+    const available = sessionPanelAvailable() ?? 0
+    if (ui.workbenchExpanded) return available
+    if (!desktopSessionResizeOpen()) return Math.min(available, layout.fileTree.width())
+    return Math.max(0, available - sessionPanelResizedWidth())
   })
   const centered = createMemo(() => isDesktop() && !desktopReviewOpen())
   const desktopV2PanelLayout = createMemo(() =>
@@ -722,6 +738,40 @@ export default function Page() {
 
   const openReviewPanel = () => {
     if (!view().reviewPanel.opened()) view().reviewPanel.open()
+  }
+  const chooseCanvasRun = (runID?: string) => {
+    const run = canvasActivity()?.runs().find((entry) => entry.runId === runID)
+    if (run) canvasActivity()?.markRun(run)
+    selectCanvas(run ? { owner: sessionOwnership.key(), runID: run.runId } : undefined)
+  }
+  const openCanvasRun = (runID?: string) => {
+    chooseCanvasRun(runID)
+    batch(() => {
+      setUi("subagentsOpen", false)
+      tabs().open("canvas-workflows")
+      tabs().setActive("canvas-workflows")
+      openReviewPanel()
+      if (!isDesktop()) setStore("mobileTab", "changes")
+    })
+  }
+  createEffect(() => {
+    const runID = searchParams.canvasRun
+    const activity = canvasActivity()
+    if (!runID || !activity || !activity.runs().some((run) => run.runId === runID)) return
+    untrack(() => {
+      openCanvasRun(runID)
+      setSearchParams({ canvasRun: undefined }, { replace: true, scroll: false })
+    })
+  })
+  const openCanvas = (itemID?: string) => {
+    const item = canvasActivity()?.items().find((entry) => entry.id === itemID)
+    if (item) canvasActivity()?.markItem(item)
+    setSearchParams({
+      activity: "workflows",
+      workbenchItem: itemID,
+      workbenchDirectory: undefined,
+      workbenchCreate: itemID ? undefined : "1",
+    }, { scroll: false })
   }
 
   const info = createMemo(() => (params.id ? sync().session.get(params.id) : undefined))
@@ -2650,7 +2700,9 @@ export default function Page() {
                   isWebInterface(platform)
                     ? activeTab() === "sources"
                       ? sourcesPanel()
-                      : reviewPanelV2()
+                      : activeTab() === "canvas-workflows"
+                        ? canvasPanel()
+                        : reviewPanelV2()
                     : reviewContent({
                         diffStyle: "unified",
                         classes: {
@@ -2686,6 +2738,12 @@ export default function Page() {
             >
               {(_id) => (
                 <MessageTimeline
+                  canvasItems={canvasItems}
+                  renderCanvas={(id, open, change) => (
+                    <Show when={canvasEntries().get(id)}>
+                      {(entry) => <CanvasConversationCard entry={entry()} expanded={open()} setExpanded={change} openCanvas={openCanvas} openRun={openCanvasRun} />}
+                    </Show>
+                  )}
                   onOpenAgent={(id) => {
                     setUi("subagentsKind", "subagents")
                     openSubagents(true)
@@ -2791,6 +2849,20 @@ export default function Page() {
   const sourcesPanel = () => (
     <WebSessionSources sdk={sdk()} sync={serverSync()} sessionID={params.id!} onOpenFile={openWebFile} />
   )
+  const canvasPanel = () => (
+    <Show when={canvasActivity()} keyed>
+      {(activity) => <CanvasWorkflowPanel activity={activity}
+        runID={canvasSelection()?.owner === sessionOwnership.key() ? canvasSelection()?.runID : undefined}
+        selectRun={chooseCanvasRun}
+        openCanvas={openCanvas}
+        openChat={(sessionID) => {
+          if (!sessionID || params.id === sessionID) return
+          navigate(sessionHref(ServerConnection.key(serverSDK().server), sessionID))
+        }}
+        close={isDesktop() ? undefined : () => { setStore("mobileTab", "session"); view().reviewPanel.close() }}
+      />}
+    </Show>
+  )
 
   const openWebFile = (path: string) => {
     setUi("subagentsOpen", false)
@@ -2813,7 +2885,7 @@ export default function Page() {
         <Show when={webWorkbench()}>
           <WebWorkbenchHeader
             tabsRef={(element) => setUi("workbenchTabs", element)}
-            width={ui.workbenchWidth}
+            width={webWorkbenchWidth()}
             expanded={ui.workbenchExpanded}
             expand={() => setUi("workbenchExpanded", (value) => !value)}
             close={closeWorkbench}
@@ -2836,8 +2908,8 @@ export default function Page() {
           <div
             data-component={isWebInterface(platform) ? "session-conversation" : undefined}
             classList={{
-              "@container relative shrink-0 flex flex-col min-h-0 h-full flex-1 md:flex-none transition-[width]": true,
-              "duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[width] motion-reduce:transition-none":
+              "@container relative shrink-0 flex flex-col min-h-0 h-full flex-1 md:flex-none": true,
+              "transition-[width] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[width] motion-reduce:transition-none":
                 !isWebInterface(platform) && !size.active() && !ui.reviewSnap && !desktopInlineTerminalOnlyOpen(),
             }}
             style={{
@@ -2899,10 +2971,10 @@ export default function Page() {
                     }
                     const width = ui.webResizeWidth
                     if (width === undefined) return
-                    if (tabs().active()?.startsWith("browser:"))
-                      setUi("browserChatFraction", width / Math.max(1, sessionPanelAvailable() ?? width))
-                    else layout.session.resize(width)
-                    setUi("webResizeWidth", undefined)
+                    batch(() => {
+                      layout.session.resize(width)
+                      setUi("webResizeWidth", undefined)
+                    })
                   }}
                 />
               </Show>
@@ -2912,6 +2984,7 @@ export default function Page() {
           <Show when={!newSessionDesign() && desktopSidePanelOpen()}>
             <SessionSidePanel
               sourcesPanel={sourcesPanel}
+              canvasPanel={canvasPanel}
               subagentsKind={ui.subagentsKind}
               subagentsMount={isWebInterface(platform) ? (element) => setUi("subagentsMount", element) : undefined}
               canReview={canReview}
@@ -2944,6 +3017,7 @@ export default function Page() {
                   <div class="min-h-0 flex-1">
                     <SessionSidePanel
                       sourcesPanel={sourcesPanel}
+                      canvasPanel={canvasPanel}
                       subagentsKind={ui.subagentsKind}
                       workbenchTerminals={webTerminalTabs()}
                       tabMount={isWebInterface(platform) ? ui.workbenchTabs : undefined}
@@ -3014,6 +3088,10 @@ export default function Page() {
               panelMount={ui.subagentsMount}
               onOpenChange={openSubagents}
               onOpenFile={openWebFile}
+              onOpenCanvas={openCanvasRun}
+              canvasLabel={canvasText("canvasWorkflow")}
+              canvasCount={canvasActivity()?.count()}
+              canvasUnread={canvasActivity()?.unread()}
               onOpenSources={() => {
                 setUi("subagentsOpen", false)
                 tabs().open("sources")

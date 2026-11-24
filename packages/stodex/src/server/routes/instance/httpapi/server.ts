@@ -53,6 +53,7 @@ import { Discovery } from "@/skill/discovery"
 import { Snapshot } from "@/snapshot"
 import { Storage } from "@/storage/storage"
 import { ToolRegistry } from "@/tool/registry"
+import { workflowDefinition } from "@/tool/workflow"
 import { CoordinatorReactor } from "@/tool/coordinator-reactor"
 import { Truncate } from "@/tool/truncate"
 import { Worktree } from "@/worktree"
@@ -140,6 +141,7 @@ import { workspaceHandlers } from "./handlers/workspace"
 import { webInsightsHandlers } from "./handlers/web-insights"
 import { webSessionContextPlanHandlers } from "./handlers/web-session-context-plan"
 import { webMemoryHandlers } from "./handlers/web-memory"
+import { workbenchHandlers } from "./handlers/workbench"
 import { webHooksHandlers } from "./handlers/web-hooks"
 import { instanceContextLayer } from "./middleware/instance-context"
 import { workspaceRoutingLayer } from "./middleware/workspace-routing"
@@ -204,6 +206,7 @@ const instanceApiRoutes = HttpApiBuilder.layer(InstanceHttpApi).pipe(
     webInsightsHandlers,
     webSessionContextPlanHandlers,
     webMemoryHandlers,
+    workbenchHandlers,
     webHooksHandlers,
     projectHandlers,
     projectCopyHandlers,
@@ -377,6 +380,10 @@ export function createRoutes(
           const background = yield* BackgroundJob.Service
           const existingJobs = yield* BackgroundJob.ExistingJobs
           const registry = yield* ToolRegistry.Service
+          const legacySessions = yield* Session.Service
+          const events = yield* EventV2Bridge.Service
+          const flags = yield* RuntimeFlags.Service
+          const workflow = workflowDefinition({ sessions: legacySessions, events, client: flags.client })
           const prompts = yield* SessionPrompt.Service
           const locations = yield* LocationServiceMap.Service
           const context = yield* Effect.context<LayerNode.Output<typeof app>>()
@@ -409,7 +416,7 @@ export function createRoutes(
                   task: () => registry.named().pipe(Effect.map((tools) => tools.task)),
                   prompts,
                 },
-                workflow: () => registry.named().pipe(Effect.map((tools) => tools.workflow)),
+                workflow: () => Effect.succeed({ id: "workflow", ...workflow }),
               }),
               resolveLocation: (ref) =>
                 ref.workspaceID === undefined

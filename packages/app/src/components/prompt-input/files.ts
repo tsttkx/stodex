@@ -1,6 +1,7 @@
 import { ACCEPTED_FILE_TYPES, ACCEPTED_IMAGE_TYPES } from "@/constants/file-picker"
 
 export { ACCEPTED_FILE_TYPES }
+export const LIBRARY_OFFICE_FILE_TYPES = [".docx", ".xlsx", ".pptx", ".doc", ".xls", ".ppt", ".ods", ".odp"]
 
 type AttachmentPicker = (
   options: {
@@ -17,6 +18,7 @@ export function pickAttachmentFiles(input: {
   fallback: () => void
   onFile: (file: File) => Promise<unknown>
   onError: (error: unknown) => void
+  accept?: string[]
 }) {
   if (!input.picker) {
     input.fallback()
@@ -27,7 +29,7 @@ export function pickAttachmentFiles(input: {
       {
         defaultPath: input.directory(),
         multiple: true,
-        accept: ACCEPTED_FILE_TYPES,
+        accept: input.accept ?? ACCEPTED_FILE_TYPES,
       },
       input.onFile,
     )

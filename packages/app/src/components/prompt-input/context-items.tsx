@@ -3,14 +3,14 @@ import { FileIcon } from "@stodex-ai/ui/file-icon"
 import { IconButton } from "@stodex-ai/ui/icon-button"
 import { TooltipV2 } from "@stodex-ai/ui/v2/tooltip-v2"
 import { getDirectory, getFilename, getFilenameTruncated } from "@stodex-ai/core/util/path"
-import type { ContextItem } from "@/context/prompt"
+import type { ContextItem, FileContextItem } from "@/context/prompt"
 
 type PromptContextItem = ContextItem & { key: string }
 
 type ContextItemsProps = {
   items: PromptContextItem[]
-  active: (item: PromptContextItem) => boolean
-  openComment: (item: PromptContextItem) => void
+  active: (item: FileContextItem) => boolean
+  openComment: (item: FileContextItem) => void
   remove: (item: PromptContextItem) => void
   t: (key: string) => string
 }
@@ -21,6 +21,18 @@ export const PromptContextItems: Component<ContextItemsProps> = (props) => {
       <div class="flex flex-nowrap items-start gap-2 p-2 overflow-x-auto no-scrollbar">
         <For each={props.items}>
           {(item) => {
+            if (item.type === "workspace") return (
+              <div
+                class="shrink-0 flex items-center gap-1.5 max-w-[200px] rounded-[6px] px-2 h-8 bg-background-stronger shadow-xs-border text-[12px] text-text-strong"
+                data-component="prompt-workspace-context"
+                title={item.title}
+              >
+                <FileIcon node={{ path: item.title, type: "file" }} class="shrink-0 size-3.5" />
+                <span class="truncate">{item.title}</span>
+                <IconButton type="button" icon="close-small" variant="ghost" class="size-4 shrink-0 text-text-weak"
+                  onClick={() => props.remove(item)} aria-label={props.t("prompt.context.removeFile")} />
+              </div>
+            )
             const directory = getDirectory(item.path)
             const filename = getFilename(item.path)
             const label = getFilenameTruncated(item.path, 14)

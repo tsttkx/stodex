@@ -42,10 +42,11 @@ for (const tool of ["bash", "task_output"] as const) {
         ],
       }),
     })
-    await page.addInitScript(() => {
+    await page.addInitScript((server) => {
+      localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [server] }))
       localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } }))
       localStorage.setItem("stodex.global.dat:language", JSON.stringify({ locale: "en" }))
-    })
+    }, fixture.serverKey)
     await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`)
     await page.locator(".assistant-process-header").click()
     const row = page.locator('[data-tool-part-id="prt_01_scroll"]')

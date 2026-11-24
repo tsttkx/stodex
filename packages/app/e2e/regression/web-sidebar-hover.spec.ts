@@ -29,7 +29,7 @@ const link = (page: Page, index: number) =>
 test.use({ viewport: { width: 1440, height: 960 } })
 
 test("project headings use the compact reference style and reserve selection for conversations", async ({ page }) => {
-  await setup(page)
+  await setup(page, true)
   await page.locator('[data-action="history-projects"]').click()
   const current = page.locator('[data-action="history-directory-toggle"][data-active="true"]')
   const recent = page.locator('.web-history-recent .web-history-row[data-active="true"]')
@@ -49,7 +49,7 @@ test("project headings use the compact reference style and reserve selection for
       el.getAnimations().every((animation) => {
         const effect = animation.effect as KeyframeEffect
         const duration = Number(effect.getTiming().duration)
-        return duration > 0 && duration <= 200 && effect.getKeyframes().every((frame) => !("height" in frame))
+        return duration > 0 && duration <= 200 && effect.getKeyframes().every((frame) => "height" in frame && !("transform" in frame))
       }),
     ),
   ).toBe(true)
@@ -68,7 +68,8 @@ test("project headings use the compact reference style and reserve selection for
   await expect(other).toHaveCSS("background-color", appearance.background)
   await page.mouse.move(600, 40)
   await expect(other).toHaveCSS("background-color", "rgba(0, 0, 0, 0)")
-  await page.locator(`.web-history-recent a[data-session-id="${sessions[1].id}"]`).click()
+  await other.click()
+  await page.locator(`.web-history-projects a[data-session-id="${sessions[1].id}"]`).click()
   await expect(other).toHaveAttribute("data-active", "true")
   await page.mouse.move(600, 40)
   await expect(other).toHaveCSS("background-color", "rgba(0, 0, 0, 0)")
@@ -101,7 +102,7 @@ test("hovering a history title never intercepts an adjacent session click", asyn
 for (const reduced of [false, true]) {
   test(`project motion finishes cleanly after rapid toggles with reduced motion ${reduced}`, async ({ page }) => {
     await page.emulateMedia({ reducedMotion: reduced ? "reduce" : "no-preference" })
-    await setup(page)
+    await setup(page, true)
     await page.locator('[data-action="history-projects"]').click()
     const toggle = page.locator('[data-action="history-directory-toggle"][data-active="true"]')
     const group = toggle.locator('xpath=ancestor::*[@data-component="web-history-directory"]')
@@ -137,7 +138,7 @@ test("history titles and selected working directories stay distinct when project
   }
 })
 
-async function setup(page: Page) {
+async function setup(page: Page, scoped = false) {
   await mockStodexServer(page, {
     directory: projects[2].worktree,
     project: projects[2],
@@ -194,8 +195,9 @@ async function setup(page: Page) {
       tabs: sessions,
     },
   )
-  await page.goto(href(sessions[2].id))
+  await page.goto(href(sessions[2].id), { waitUntil: "domcontentloaded" })
   await expect(page.locator('[data-component="session-timeline"]')).toContainText("Transcript csv-records")
+  if (scoped) return
   for (const index of [0, 1]) await expandHistorySession(link(page, index))
   for (const index of [0, 1, 2]) await expect(link(page, index)).toBeVisible()
 }

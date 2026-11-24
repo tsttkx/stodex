@@ -11,6 +11,7 @@ import { SessionTabsRemovedDetail } from "@/components/titlebar-session-events"
 import { sessionHref } from "@/utils/session-route"
 import { createTabMemory } from "./tab-memory"
 import { nextTabAfterClose, pushClosedTab, removeClosedTabs, takeClosedTab, type ClosedTab } from "./closed-tabs"
+import type { WorkspaceContextItem } from "./prompt"
 
 export type SessionTab = {
   type: "session"
@@ -24,6 +25,7 @@ export type DraftTab = {
   server: ServerConnection.Key
   directory: string
   worktree?: string
+  initialWorkspaceContext?: WorkspaceContextItem
 }
 
 export type Tab = SessionTab | DraftTab
@@ -201,10 +203,10 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
       newDraft(
         draft: Omit<DraftTab, "type" | "draftID">,
         prompt?: string,
-        options?: { fresh?: boolean; replace?: boolean },
+        options?: { fresh?: boolean; replace?: boolean; libraryPage?: { workbenchItem: string; workbenchTable: string } },
       ) {
         const existing =
-          isWebInterface(platform) && !prompt && !options?.fresh
+          isWebInterface(platform) && !prompt && !options?.fresh && !options?.libraryPage
             ? store.findLast(
                 (tab) =>
                   tab.type === "draft" &&
@@ -224,7 +226,11 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
               tabs.push({ type: "draft", draftID, ...draft })
             }),
           )
-          navigate(prompt ? `${draftHref(draftID)}&prompt=${encodeURIComponent(prompt)}` : draftHref(draftID), {
+          const suffix = prompt ? `&prompt=${encodeURIComponent(prompt)}` : ""
+          const library = options?.libraryPage
+            ? `&${new URLSearchParams({ activity: "library", ...options.libraryPage })}`
+            : ""
+          navigate(draftHref(draftID) + suffix + library, {
             replace: options?.replace,
           })
         })

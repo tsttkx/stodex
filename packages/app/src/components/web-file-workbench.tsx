@@ -4,28 +4,16 @@ import { MenuV2 } from "@stodex-ai/ui/v2/menu-v2"
 import { AppIcon } from "@stodex-ai/ui/app-icon"
 import { Icon } from "@stodex-ai/ui/icon"
 import { useSDK } from "@/context/sdk"
-import { useFile } from "@/context/file"
 import { useLanguage } from "@/context/language"
 import { useCommand } from "@/context/command"
 import { useSessionLayout } from "@/pages/session/session-layout"
 import { SESSION_OPEN_FILE_TAB } from "@/context/layout-tabs"
-import { showToast } from "@/utils/toast"
-import { writeWebClipboard } from "@/utils/web-copy"
 import { relativeFilePath } from "@/context/file/path"
-import { filePreviewBlob } from "./web-file-card"
+import { useFile } from "@/context/file"
+import { useWebFileActions } from "./web-file-actions"
 import { WebReviewToolbarButton, WebReviewToolbarIcon } from "./web-review-toolbar-icon"
 import { WebFileEditorToolbar } from "./web-file-editor-toolbar"
 import "./web-file-workbench.css"
-
-type SaveFileWindow = Window & {
-  showSaveFilePicker?: (options: { suggestedName: string }) => Promise<{
-    createWritable: () => Promise<{
-      write: (data: Blob) => Promise<void>
-      close: () => Promise<void>
-      abort: () => Promise<void>
-    }>
-  }>
-}
 
 export function WebFileWorkbench(props: {
   path: string
@@ -40,82 +28,10 @@ export function WebFileWorkbench(props: {
   const session = useSessionLayout()
   const [editorToolbar, setEditorToolbar] = createStore({ mount: undefined as HTMLDivElement | undefined })
   const label = (zh: string, en: string) => (language.locale().startsWith("zh") ? zh : en)
-  const absolute = () =>
-    /^[a-z]:[\\/]|^\//i.test(props.path)
-      ? props.path.replaceAll("\\", "/")
-      : `${sdk().directory.replace(/[\\/]$/, "")}/${props.path}`.replaceAll("\\", "/")
-  const segments = () => absolute().split("/").filter(Boolean)
+  const actions = useWebFileActions(() => props.path)
+  const segments = () => actions.absolute().split("/").filter(Boolean)
   const relative = () => relativeFilePath(sdk().directory, props.path)
   const current = () => file.get(props.path)
-  // Older SDKs offer the directory picker but no native file actions.
-  const fileActions = () => {
-    const native = sdk().client.native
-    if (!("file" in native) || !native.file || typeof native.file !== "object") return
-    if ("open" in native.file && typeof native.file.open === "function") return native.file.open.bind(native.file)
-  }
-  const local = () =>
-    !!fileActions() &&
-    [sdk().url, window.location.href].every((input) =>
-      /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/.test(new URL(input).hostname),
-    ) &&
-    !props.path.startsWith("__attachments__/")
-  const failure = (error: unknown) =>
-    showToast({
-      variant: "error",
-      title: language.t("web.fileCard.unavailable"),
-      description: error instanceof Error ? error.message : String(error),
-    })
-  const open = (action: "open" | "reveal") => Promise.resolve(fileActions()?.({ path: absolute(), action })).catch(failure)
-  const copy = (value: string) => writeWebClipboard(value).catch(failure)
-  const download = async (saveAs = false) => {
-    const path = props.path
-    const directory = sdk().directory
-    const name = segments().at(-1) ?? "file"
-    // Open the system picker during the click's user activation, before loading bytes.
-    const handle = saveAs
-      ? await (window as SaveFileWindow).showSaveFilePicker?.({
-          suggestedName: name,
-        })
-      : undefined
-    if (sdk().directory !== directory) return
-    await file.load(path)
-    if (sdk().directory !== directory) return
-    const selected = file.get(path)
-    if (selected?.error) throw new Error(selected.error)
-    const content = selected?.content
-    if (!content)
-      return showToast({
-        variant: "error",
-        title: language.t("web.fileCard.unavailable"),
-        description: selected?.error,
-      })
-    const blob = filePreviewBlob(path, {
-      ...content,
-      content: content.type === "text" ? (selected?.draft ?? content.content) : content.content,
-    })
-    if (handle) {
-      const writer = await handle.createWritable()
-      await writer
-        .write(blob)
-        .then(() => writer.close())
-        .catch(async (error: unknown) => {
-          await writer.abort().catch(() => undefined)
-          throw error
-        })
-      return
-    }
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement("a")
-    link.href = url
-    link.download = name
-    link.click()
-    setTimeout(() => URL.revokeObjectURL(url), 60_000)
-  }
-  const saveAs = () =>
-    download(true).catch((error: unknown) => {
-      if (error instanceof DOMException && error.name === "AbortError") return
-      failure(error)
-    })
   const showFiles = () => {
     session.tabs().open(SESSION_OPEN_FILE_TAB)
     session.view().reviewPanel.open()
@@ -127,8 +43,8 @@ export function WebFileWorkbench(props: {
         <div
           class="web-file-breadcrumb"
           role="group"
-          aria-label={absolute()}
-          title={absolute()}
+          aria-label={actions.absolute()}
+          title={actions.absolute()}
         >
           <div class="web-file-path-line" aria-hidden="true">
             <For each={segments().reverse()}>
@@ -145,7 +61,7 @@ export function WebFileWorkbench(props: {
           <div class="web-file-toolbar-group">
             <WebReviewToolbarButton
               label={label("复制文件路径", "Copy file path")}
-              onClick={() => void copy(absolute())}
+              onClick={() => void actions.copy(actions.absolute())}
             >
               <Icon name="copy" size="small" />
             </WebReviewToolbarButton>
@@ -155,21 +71,21 @@ export function WebFileWorkbench(props: {
               </MenuV2.Trigger>
               <MenuV2.Portal>
                 <MenuV2.Content class="web-file-actions-menu">
-                  <MenuV2.Item onSelect={() => void copy(absolute())}>
+                  <MenuV2.Item onSelect={() => void actions.copy(actions.absolute())}>
                     {label("复制绝对路径", "Copy absolute path")}
                   </MenuV2.Item>
                   <MenuV2.Item
                     disabled={relative() === undefined}
                     onSelect={() => {
                       const path = relative()
-                      if (path !== undefined) void copy(path)
+                      if (path !== undefined) void actions.copy(path)
                     }}
                   >
                     {label("复制相对路径", "Copy relative path")}
                   </MenuV2.Item>
                   <MenuV2.Item
                     disabled={current()?.content?.type !== "text"}
-                    onSelect={() => void copy(current()?.draft ?? current()?.content?.content ?? "")}
+                    onSelect={() => void actions.copy(current()?.draft ?? current()?.content?.content ?? "")}
                   >
                     {label("复制文件内容", "Copy file contents")}
                   </MenuV2.Item>
@@ -195,7 +111,7 @@ export function WebFileWorkbench(props: {
                   <MenuV2.Item onSelect={() => void file.load(props.path, { force: true })}>
                     {label("重新加载文件", "Reload file")}
                   </MenuV2.Item>
-                  <MenuV2.Item onSelect={() => void download().catch(failure)}>
+                  <MenuV2.Item onSelect={() => void actions.download()}>
                     {language.t("web.fileCard.download")}
                   </MenuV2.Item>
                 </MenuV2.Content>
@@ -216,17 +132,17 @@ export function WebFileWorkbench(props: {
               </MenuV2.Trigger>
               <MenuV2.Portal>
                 <MenuV2.Content class="web-file-actions-menu web-file-open-menu">
-                  <MenuV2.Item disabled={!local()} onSelect={() => void open("open")}>
+                  <MenuV2.Item disabled={!actions.local()} onSelect={() => void actions.open("open")}>
                     <span class="web-file-default-app-icon" aria-hidden="true">
                       <AppIcon id="file-explorer" />
                     </span>
                     Default app
                   </MenuV2.Item>
                   <MenuV2.Separator />
-                  <MenuV2.Item disabled={!local()} onSelect={() => void open("reveal")}>
+                  <MenuV2.Item disabled={!actions.local()} onSelect={() => void actions.open("reveal")}>
                     {label("打开所在文件夹", "Open containing folder")}
                   </MenuV2.Item>
-                  <MenuV2.Item onSelect={() => void saveAs()}>{label("另存为…", "Save as…")}</MenuV2.Item>
+                  <MenuV2.Item onSelect={() => void actions.download(true)}>{label("另存为…", "Save as…")}</MenuV2.Item>
                 </MenuV2.Content>
               </MenuV2.Portal>
             </MenuV2>

@@ -10,6 +10,7 @@ test.each(["wsl", "updater-retry", "updater-concurrent-retry"])(
         `
       import { expect, mock } from "bun:test"
       const channels = []
+      const clipboardWrites = []
       const listeners = new Map()
       let api
       let attempts = 0
@@ -17,8 +18,9 @@ test.each(["wsl", "updater-retry", "updater-concurrent-retry"])(
       const ipcRenderer = {
         on(channel, listener) { const set = listeners.get(channel) ?? new Set(); set.add(listener); listeners.set(channel, set) },
         removeListener(channel, listener) { listeners.get(channel)?.delete(listener) },
-        invoke(channel) {
+        invoke(channel, ...args) {
           channels.push(channel)
+          if (channel === "write-clipboard-text") clipboardWrites.push(args)
           if (channel === "updater-subscribe" && ++attempts === 1) return Promise.reject(new Error("Subscription unavailable"))
           return Promise.resolve()
         },
@@ -64,6 +66,9 @@ test.each(["wsl", "updater-retry", "updater-concurrent-retry"])(
         expect(channels.filter((channel) => channel === "updater-unsubscribe")).toHaveLength(1)
         expect(listeners.get("updater-state")?.size).toBe(0)
       }
+      const text = "Stodex 表格链接\\nstodex://open-table?item=fixture"
+      await api.writeClipboardText(text)
+      expect(clipboardWrites).toEqual([[text]])
       `,
       ],
       { stdout: "pipe", stderr: "pipe" },

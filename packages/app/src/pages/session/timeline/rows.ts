@@ -166,12 +166,12 @@ export namespace Timeline {
             .map((part) => (part.type === "reasoning" && part.text ? reasoningHeading(part.text) : undefined))
             .find((value): value is string => !!value)
 
-      rows.push(
-        new TimelineRow.Thinking({
-          userMessageID: userMessage.id,
-          reasoningHeading: heading,
-        }),
-      )
+      const tail = assistantPartRefs.at(-1)
+      // Streamed answer text already indicates activity. A new provider step
+      // with no visible parts still needs its own waiting indicator.
+      const answering = latest && latest.id === tail?.messageID && tail.part.type === "text" && !tail.part.synthetic
+      if (!answering)
+        rows.push(new TimelineRow.Thinking({ userMessageID: userMessage.id, reasoningHeading: heading }))
     }
 
     if (isActive && status === "retry") rows.push(new TimelineRow.Retry({ userMessageID: userMessage.id }))

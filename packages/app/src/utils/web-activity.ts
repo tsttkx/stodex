@@ -4,6 +4,7 @@ import type { webTaskNotification } from "./web-task-notification"
 
 export function webActivityKind(tool: string) {
   const name = tool.toLowerCase().replaceAll(/[_-]/g, "")
+  if (name.startsWith("canvasworkflow")) return "workflow" as const
   if (["edit", "write", "applypatch"].includes(name)) return "edit" as const
   if (["bash", "shell", "taskoutput"].includes(name)) return "terminal" as const
   if (["webfetch", "websearch"].includes(name) || /browser|playwright/.test(name)) return "preview" as const

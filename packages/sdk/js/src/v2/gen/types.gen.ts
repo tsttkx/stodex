@@ -2932,6 +2932,7 @@ export type DynamicWorkflowRunProgress = {
   runId: string
   hostSessionID?: string
   workflowName: string
+  canvas?: WorkbenchRunOrigin
   status: "running" | "completed" | "failed" | "killed"
   paused?: boolean
   phases: Array<{
@@ -2947,6 +2948,7 @@ export type DynamicWorkflowRunProgress = {
   startedAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
   description?: string
   updatedAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  nodeTrace?: Array<WorkbenchNodeTrace>
 }
 
 export type DynamicWorkflowState = {
@@ -3725,6 +3727,10 @@ export type ContextReport = {
 }
 
 export type WebMemoryError = {
+  message: string
+}
+
+export type WorkbenchError = {
   message: string
 }
 
@@ -5807,6 +5813,57 @@ export type ConfigOutputStyleInfo = {
   keep_coding_instructions?: boolean
 }
 
+export type WorkbenchId = string
+
+export type WorkbenchNodeId = string
+
+export type WorkbenchRunOrigin = {
+  itemID: WorkbenchId
+  revision: string
+  mode?: "draft" | "published"
+  conversationID?: string
+  title?: string
+  steps?: Array<{
+    id: WorkbenchNodeId
+    title: string
+  }>
+}
+
+export type WorkbenchNodeTrace = {
+  node: WorkbenchNodeId
+  title: string
+  scope: string
+  status: "running" | "completed" | "failed" | "skipped"
+  detail?: string
+  address?: string
+  kind?:
+    | "start"
+    | "agent"
+    | "llm"
+    | "knowledge"
+    | "output"
+    | "classifier"
+    | "condition"
+    | "iteration"
+    | "loop"
+    | "code"
+    | "template"
+    | "aggregate"
+    | "document"
+    | "assign"
+    | "extract"
+    | "http"
+    | "list"
+    | "tool"
+  startedAt?: number
+  input?: string
+  output?: string
+  inputSize?: number
+  outputSize?: number
+  tokenCount?: number
+  time: number
+}
+
 export type SkillMode = "on" | "name-only" | "user-only" | "off"
 
 export type ProjectDirectories = Array<{
@@ -5868,6 +5925,357 @@ export type WebMemorySave = {
   content: string
   expectedContent: string
   expectedExists: boolean
+}
+
+export type WorkbenchKind = "page" | "file" | "folder" | "space" | "workflow" | "experience"
+
+export type WorkbenchImage = {
+  source: "uploaded" | "generated"
+  reference?: true
+}
+
+export type WorkbenchSummary = {
+  id: WorkbenchId
+  kind: WorkbenchKind
+  title: string
+  description: string
+  revision: string
+  createdAt?: number
+  updatedAt: number
+  sourceSessionID?: string
+  parentID?: WorkbenchId
+  deletedAt?: number
+  status?: "draft" | "ready" | "inactive"
+  path?: string
+  image?: WorkbenchImage
+  nodes?: number
+  publishedRevision?: string
+}
+
+export type WorkbenchListing = {
+  items: Array<WorkbenchSummary>
+  cursor?: string
+}
+
+export type WorkbenchSpace = {
+  kind: "space"
+  comment?: string
+}
+
+export type WorkbenchNodeConfig = {
+  language?: "javascript" | "javascript-main" | "python3" | "template" | "jinja2"
+  input?: string
+  references?: {
+    [key: string]: string
+  }
+  fields?: Array<{
+    name: string
+    type: "string" | "number" | "boolean" | "object" | "array"
+    required: boolean
+    description?: string
+    label?: string
+    widget?: "text" | "paragraph" | "select"
+    options?: Array<string>
+    maxLength?: number
+    default?: unknown
+  }>
+  branches?: Array<{
+    id: string
+    label: string
+    match: "all" | "any"
+    rules: Array<{
+      input: string
+      operator:
+        | "equals"
+        | "not-equals"
+        | "contains"
+        | "not-contains"
+        | "starts-with"
+        | "ends-with"
+        | "empty"
+        | "not-empty"
+        | "gt"
+        | "gte"
+        | "lt"
+        | "lte"
+        | "is-null"
+        | "not-null"
+        | "exists"
+        | "not-exists"
+        | "in"
+        | "not-in"
+        | "all-of"
+      value?: unknown
+    }>
+  }>
+  parallel?: boolean
+  parallelism?: number
+  iterationError?: "terminate" | "continue" | "remove"
+  flatten?: boolean
+  outputSelector?: string
+  model?: string
+  systemPrompt?: string
+  contextSelector?: string
+  imageSelector?: string
+  retry?: {
+    enabled: boolean
+    maxRetries: number
+    intervalMs: number
+  }
+  sampling?: {
+    temperature?: number
+    topP?: number
+    frequencyPenalty?: number
+    presencePenalty?: number
+  }
+  maxTokens?: number
+  count?: number
+  until?: {
+    input: string
+    operator:
+      | "equals"
+      | "not-equals"
+      | "contains"
+      | "not-contains"
+      | "starts-with"
+      | "ends-with"
+      | "empty"
+      | "not-empty"
+      | "gt"
+      | "gte"
+      | "lt"
+      | "lte"
+      | "is-null"
+      | "not-null"
+      | "exists"
+      | "not-exists"
+      | "in"
+      | "not-in"
+      | "all-of"
+    value?: unknown
+  }
+  variable?: string
+  operation?:
+    | "set"
+    | "append"
+    | "clear"
+    | "extend"
+    | "increment"
+    | "decrement"
+    | "multiply"
+    | "divide"
+    | "remove-first"
+    | "remove-last"
+  constant?: unknown
+  method?: "filter" | "sort-asc" | "sort-desc" | "slice" | "combined"
+  serial?: number
+  sort?: "asc" | "desc"
+  groups?: Array<{
+    name: string
+    type: "string" | "number" | "boolean" | "object" | "array"
+    inputs: Array<string>
+  }>
+  aggregateType?: "string" | "number" | "boolean" | "object" | "array"
+  offset?: number
+  limit?: number
+  rules?: Array<{
+    input: string
+    operator:
+      | "equals"
+      | "not-equals"
+      | "contains"
+      | "not-contains"
+      | "starts-with"
+      | "ends-with"
+      | "empty"
+      | "not-empty"
+      | "gt"
+      | "gte"
+      | "lt"
+      | "lte"
+      | "is-null"
+      | "not-null"
+      | "exists"
+      | "not-exists"
+      | "in"
+      | "not-in"
+      | "all-of"
+    value?: unknown
+  }>
+  tool?: string
+  http?: {
+    method: "GET" | "POST" | "HEAD" | "PATCH" | "PUT" | "DELETE"
+    headers?: Array<{
+      key: string
+      value: string
+    }>
+    params?: Array<{
+      key: string
+      value: string
+    }>
+    body?: {
+      type: "none" | "form-data" | "urlencoded" | "json" | "raw" | "binary"
+      text?: string
+      fields?: Array<{
+        key: string
+        value: string
+      }>
+    }
+    timeout?: {
+      connect: number
+      read: number
+      write: number
+    }
+    retry?: {
+      enabled: boolean
+      maxRetries: number
+      intervalMs: number
+    }
+    authorization?: {
+      type: "none" | "bearer" | "basic" | "custom"
+      name?: string
+      username?: string
+      value?: string
+    }
+  }
+  error?: "stop" | "default" | "branch"
+  fallback?: unknown
+}
+
+export type WorkbenchNode = {
+  id: WorkbenchNodeId
+  kind:
+    | "start"
+    | "agent"
+    | "llm"
+    | "knowledge"
+    | "output"
+    | "classifier"
+    | "condition"
+    | "iteration"
+    | "loop"
+    | "code"
+    | "template"
+    | "aggregate"
+    | "document"
+    | "assign"
+    | "extract"
+    | "http"
+    | "list"
+    | "tool"
+  title: string
+  description?: string
+  prompt: string
+  agent: string
+  x: number
+  y: number
+  config?: WorkbenchNodeConfig
+}
+
+export type WorkbenchEdge = {
+  source: WorkbenchNodeId
+  target: WorkbenchNodeId
+  branch?: string
+}
+
+export type WorkbenchGraph = {
+  nodes: Array<WorkbenchNode>
+  edges: Array<WorkbenchEdge>
+}
+
+export type WorkbenchWorkflow = {
+  nodes: Array<WorkbenchNode>
+  edges: Array<WorkbenchEdge>
+  kind: "workflow"
+  name: string
+  scopes?: {
+    [key: string]: WorkbenchGraph
+  }
+  environment?: {
+    [key: string]: unknown
+  }
+  settings?: {
+    maxConcurrency?: number
+  }
+}
+
+export type WorkbenchExperience = {
+  kind: "experience"
+  status: "draft" | "ready" | "inactive"
+  when: string
+  steps: Array<string>
+  exceptions: string
+  source: string
+}
+
+export type WorkbenchData =
+  | {
+      kind: "page"
+      content: string
+    }
+  | {
+      kind: "file"
+      path: string
+    }
+  | {
+      kind: "folder"
+    }
+  | WorkbenchSpace
+  | WorkbenchWorkflow
+  | WorkbenchExperience
+
+export type WorkbenchItem = {
+  title: string
+  description: string
+  sourceSessionID?: string
+  parentID?: WorkbenchId
+  data: WorkbenchData
+  image?: WorkbenchImage
+  sourceRun?: {
+    runId: string
+    itemID: WorkbenchId
+    revision: string
+  }
+  id: WorkbenchId
+  revision: string
+  createdAt: number
+  updatedAt: number
+  deletedAt?: number
+  versionPath?: string
+}
+
+export type WorkbenchSave = {
+  title: string
+  description: string
+  sourceSessionID?: string
+  parentID?: WorkbenchId
+  data: WorkbenchData
+  id?: WorkbenchId
+  expectedRevision?: string
+}
+
+export type WorkbenchLibraryMutation = {
+  id: WorkbenchId
+  expectedRevision: string
+  action: "trash" | "restore" | "record-version" | "restore-version"
+  revision?: string
+}
+
+export type WorkbenchLibraryUpload = {
+  filename: string
+  base64: string
+  id?: WorkbenchId
+  expectedRevision?: string
+  parentID?: WorkbenchId
+  sourceSessionID?: string
+  referencePhoto?: boolean
+}
+
+export type WorkbenchPublication = {
+  name: string
+  path: string
+  revision?: string
+  publishedAt?: number
 }
 
 export type WebHooksEntry = {
@@ -11384,6 +11792,7 @@ export type ExperimentalDynamicWorkflowStateData = {
   query?: {
     directory?: string
     workspace?: string
+    runId?: string
   }
   url: "/experimental/dynamic-workflow/state"
 }
@@ -16269,6 +16678,466 @@ export type WebMemorySaveResponses = {
 }
 
 export type WebMemorySaveResponse = WebMemorySaveResponses[keyof WebMemorySaveResponses]
+
+export type WorkbenchListData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+    cursor?: WorkbenchId
+    kind?: WorkbenchKind
+    trash?: "true"
+  }
+  url: "/web/workbench"
+}
+
+export type WorkbenchListErrors = {
+  /**
+   * WorkbenchError | InvalidRequestError
+   */
+  400: WorkbenchError | InvalidRequestError
+}
+
+export type WorkbenchListError = WorkbenchListErrors[keyof WorkbenchListErrors]
+
+export type WorkbenchListResponses = {
+  /**
+   * Workbench.Listing
+   */
+  200: WorkbenchListing
+}
+
+export type WorkbenchListResponse = WorkbenchListResponses[keyof WorkbenchListResponses]
+
+export type WorkbenchReadData = {
+  body?: never
+  path?: never
+  query: {
+    directory?: string
+    workspace?: string
+    id: WorkbenchId
+  }
+  url: "/web/workbench/item"
+}
+
+export type WorkbenchReadErrors = {
+  /**
+   * WorkbenchError | InvalidRequestError
+   */
+  400: WorkbenchError | InvalidRequestError
+}
+
+export type WorkbenchReadError = WorkbenchReadErrors[keyof WorkbenchReadErrors]
+
+export type WorkbenchReadResponses = {
+  /**
+   * Workbench.Item
+   */
+  200: WorkbenchItem
+}
+
+export type WorkbenchReadResponse = WorkbenchReadResponses[keyof WorkbenchReadResponses]
+
+export type WorkbenchSaveData = {
+  body?: WorkbenchSave
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/web/workbench/item"
+}
+
+export type WorkbenchSaveErrors = {
+  /**
+   * WorkbenchError | InvalidRequestError
+   */
+  400: WorkbenchError | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+}
+
+export type WorkbenchSaveError = WorkbenchSaveErrors[keyof WorkbenchSaveErrors]
+
+export type WorkbenchSaveResponses = {
+  /**
+   * Workbench.Item
+   */
+  200: WorkbenchItem
+}
+
+export type WorkbenchSaveResponse = WorkbenchSaveResponses[keyof WorkbenchSaveResponses]
+
+export type WorkbenchInitializeLibraryData = {
+  body?: {
+    importProject?: boolean
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/web/workbench/library/initialize"
+}
+
+export type WorkbenchInitializeLibraryErrors = {
+  /**
+   * WorkbenchError | InvalidRequestError
+   */
+  400: WorkbenchError | InvalidRequestError
+}
+
+export type WorkbenchInitializeLibraryError = WorkbenchInitializeLibraryErrors[keyof WorkbenchInitializeLibraryErrors]
+
+export type WorkbenchInitializeLibraryResponses = {
+  /**
+   * Success
+   */
+  200: {
+    directory: string
+  }
+}
+
+export type WorkbenchInitializeLibraryResponse =
+  WorkbenchInitializeLibraryResponses[keyof WorkbenchInitializeLibraryResponses]
+
+export type WorkbenchLibraryHistoryData = {
+  body?: never
+  path?: never
+  query: {
+    directory?: string
+    workspace?: string
+    id: WorkbenchId
+  }
+  url: "/web/workbench/library/history"
+}
+
+export type WorkbenchLibraryHistoryErrors = {
+  /**
+   * WorkbenchError | InvalidRequestError
+   */
+  400: WorkbenchError | InvalidRequestError
+}
+
+export type WorkbenchLibraryHistoryError = WorkbenchLibraryHistoryErrors[keyof WorkbenchLibraryHistoryErrors]
+
+export type WorkbenchLibraryHistoryResponses = {
+  /**
+   * Success
+   */
+  200: Array<WorkbenchItem>
+}
+
+export type WorkbenchLibraryHistoryResponse = WorkbenchLibraryHistoryResponses[keyof WorkbenchLibraryHistoryResponses]
+
+export type WorkbenchLibraryMutationData = {
+  body?: WorkbenchLibraryMutation
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/web/workbench/library/item"
+}
+
+export type WorkbenchLibraryMutationErrors = {
+  /**
+   * WorkbenchError | InvalidRequestError
+   */
+  400: WorkbenchError | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+}
+
+export type WorkbenchLibraryMutationError = WorkbenchLibraryMutationErrors[keyof WorkbenchLibraryMutationErrors]
+
+export type WorkbenchLibraryMutationResponses = {
+  /**
+   * Workbench.Item
+   */
+  200: WorkbenchItem
+}
+
+export type WorkbenchLibraryMutationResponse =
+  WorkbenchLibraryMutationResponses[keyof WorkbenchLibraryMutationResponses]
+
+export type WorkbenchLibraryUploadData = {
+  body?: WorkbenchLibraryUpload
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/web/workbench/library/files"
+}
+
+export type WorkbenchLibraryUploadErrors = {
+  /**
+   * WorkbenchError | InvalidRequestError
+   */
+  400: WorkbenchError | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+}
+
+export type WorkbenchLibraryUploadError = WorkbenchLibraryUploadErrors[keyof WorkbenchLibraryUploadErrors]
+
+export type WorkbenchLibraryUploadResponses = {
+  /**
+   * Workbench.Item
+   */
+  200: WorkbenchItem
+}
+
+export type WorkbenchLibraryUploadResponse = WorkbenchLibraryUploadResponses[keyof WorkbenchLibraryUploadResponses]
+
+export type WorkbenchLibraryProposalData = {
+  body?: {
+    action: "generate" | "revise"
+    text: string
+    title: string
+    selection?: string
+    context?: string
+    guidance?: string
+    model?: {
+      providerID: string
+      modelID: string
+    }
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/web/workbench/library/proposal"
+}
+
+export type WorkbenchLibraryProposalErrors = {
+  /**
+   * WorkbenchError | InvalidRequestError
+   */
+  400: WorkbenchError | InvalidRequestError
+}
+
+export type WorkbenchLibraryProposalError = WorkbenchLibraryProposalErrors[keyof WorkbenchLibraryProposalErrors]
+
+export type WorkbenchLibraryProposalResponses = {
+  /**
+   * Success
+   */
+  200: {
+    text: string
+  }
+}
+
+export type WorkbenchLibraryProposalResponse =
+  WorkbenchLibraryProposalResponses[keyof WorkbenchLibraryProposalResponses]
+
+export type WorkbenchPublicationData = {
+  body?: never
+  path?: never
+  query: {
+    directory?: string
+    workspace?: string
+    id: WorkbenchId
+  }
+  url: "/web/workbench/workflow"
+}
+
+export type WorkbenchPublicationErrors = {
+  /**
+   * WorkbenchError | InvalidRequestError
+   */
+  400: WorkbenchError | InvalidRequestError
+}
+
+export type WorkbenchPublicationError = WorkbenchPublicationErrors[keyof WorkbenchPublicationErrors]
+
+export type WorkbenchPublicationResponses = {
+  /**
+   * Success
+   */
+  200: WorkbenchPublication | null
+}
+
+export type WorkbenchPublicationResponse = WorkbenchPublicationResponses[keyof WorkbenchPublicationResponses]
+
+export type WorkbenchPublishData = {
+  body?: {
+    id: WorkbenchId
+    expectedRevision: string
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/web/workbench/workflow"
+}
+
+export type WorkbenchPublishErrors = {
+  /**
+   * WorkbenchError | InvalidRequestError
+   */
+  400: WorkbenchError | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+}
+
+export type WorkbenchPublishError = WorkbenchPublishErrors[keyof WorkbenchPublishErrors]
+
+export type WorkbenchPublishResponses = {
+  /**
+   * Workbench.Publication
+   */
+  200: WorkbenchPublication
+}
+
+export type WorkbenchPublishResponse = WorkbenchPublishResponses[keyof WorkbenchPublishResponses]
+
+export type WorkbenchCheckData = {
+  body?: WorkbenchSave
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/web/workbench/workflow/check"
+}
+
+export type WorkbenchCheckErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type WorkbenchCheckError = WorkbenchCheckErrors[keyof WorkbenchCheckErrors]
+
+export type WorkbenchCheckResponses = {
+  /**
+   * Success
+   */
+  200: {
+    issues: Array<string>
+  }
+}
+
+export type WorkbenchCheckResponse = WorkbenchCheckResponses[keyof WorkbenchCheckResponses]
+
+export type WorkbenchRunData = {
+  body?: {
+    id: WorkbenchId
+    sessionID: string
+    args: unknown
+    mode: "draft" | "published"
+    nodeID?: WorkbenchNodeId
+    expectedRevision?: string
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/web/workbench/workflow/run"
+}
+
+export type WorkbenchRunErrors = {
+  /**
+   * WorkbenchError | InvalidRequestError
+   */
+  400: WorkbenchError | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+}
+
+export type WorkbenchRunError = WorkbenchRunErrors[keyof WorkbenchRunErrors]
+
+export type WorkbenchRunResponses = {
+  /**
+   * Success
+   */
+  200: {
+    runId: string
+  }
+}
+
+export type WorkbenchRunResponse = WorkbenchRunResponses[keyof WorkbenchRunResponses]
+
+export type WorkbenchRunsData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+    id?: WorkbenchId
+    runId?: string
+    snapshot?: "true"
+  }
+  url: "/web/workbench/workflow/runs"
+}
+
+export type WorkbenchRunsErrors = {
+  /**
+   * WorkbenchError | InvalidRequestError
+   */
+  400: WorkbenchError | InvalidRequestError
+}
+
+export type WorkbenchRunsError = WorkbenchRunsErrors[keyof WorkbenchRunsErrors]
+
+export type WorkbenchRunsResponses = {
+  /**
+   * Success
+   */
+  200: {
+    runs: Array<DynamicWorkflowRunProgress>
+    snapshot?: WorkbenchWorkflow
+  }
+}
+
+export type WorkbenchRunsResponse = WorkbenchRunsResponses[keyof WorkbenchRunsResponses]
+
+export type WorkbenchStopData = {
+  body?: {
+    runId: string
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/web/workbench/workflow/stop"
+}
+
+export type WorkbenchStopErrors = {
+  /**
+   * WorkbenchError | InvalidRequestError
+   */
+  400: WorkbenchError | InvalidRequestError
+}
+
+export type WorkbenchStopError = WorkbenchStopErrors[keyof WorkbenchStopErrors]
+
+export type WorkbenchStopResponses = {
+  /**
+   * DynamicWorkflowControlOutcome
+   */
+  200: DynamicWorkflowControlOutcome
+}
+
+export type WorkbenchStopResponse = WorkbenchStopResponses[keyof WorkbenchStopResponses]
 
 export type WebHooksListData = {
   body?: never

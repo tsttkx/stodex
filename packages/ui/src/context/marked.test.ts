@@ -21,8 +21,31 @@ beforeEach(() => {
 
 test("resource link labels preserve inline code and emphasis", async () => {
   const html = await useMarked().parse("[`题解.md`](./docs/notes.md) and [**打开**](https://example.com)")
-  expect(html).toContain('<code>题解.md</code></a>')
-  expect(html).toContain('<strong>打开</strong></a>')
+  expect(html).toContain("<code>题解.md</code></a>")
+  expect(html).toContain("<strong>打开</strong></a>")
+})
+
+test("CJK bold handles adjacent punctuation and marker-edge spaces", async () => {
+  const source = [
+    "1. **双边会晤是否有具体后续。**有没有明确的磋商机制。",
+    "2. **贸易和投资政策是否变化。 **包括市场准入。",
+    "但**“举办 APEC”本身不足以推出某个行业会立刻爆发。**",
+  ].join("\n\n")
+  const html = await useMarked().parse(source)
+  expect(html).toContain("<strong>双边会晤是否有具体后续。</strong>有没有")
+  expect(html).toContain("<strong>贸易和投资政策是否变化。</strong>包括")
+  expect(html).toContain("<strong>“举办 APEC”本身不足以推出某个行业会立刻爆发。</strong>")
+  expect(html).not.toContain("**")
+})
+
+test("CJK emphasis preserves escaped stars, code spans and nested emphasis", async () => {
+  const html = await useMarked().parse("`**中文代码。**`\n\n\\*\\*原样\\*\\*\n\n***加粗斜体***")
+  expect(html).toContain("<code>**中文代码。**</code>")
+  expect(html).toContain("<p>**原样**</p>")
+  expect(html).toContain("<em><strong>加粗斜体</strong></em>")
+  const block = await useMarked().parse("```text\n**中文代码。**\n```")
+  expect(block).not.toContain("<strong>")
+  expect(block).toContain("**中文代码。**")
 })
 
 test.each(["constructor", "__proto__", "toString"])("unknown language %s renders as plain code", async (language) => {
@@ -69,4 +92,31 @@ test("renders bracket-delimited display math without interpreting brackets in pr
   expect(html).toContain('encoding="application/x-tex">8-3=5<')
   expect(html).toContain("An ordinary [interval].")
   expect(html).toContain("\\[x\\]")
+})
+
+test.each([
+  [String.raw`行内$x^2 + y^2 = z^2$公式`, "x^2 + y^2 = z^2", false],
+  [String.raw`分式：\(\frac{a+b}{c}\)`, String.raw`\frac{a+b}{c}`, false],
+  [String.raw`$$\sum_{i=1}^{n}i=\frac{n(n+1)}{2}$$`, String.raw`\sum_{i=1}^{n}i=\frac{n(n+1)}{2}`, true],
+  [
+    "$$\n" + String.raw`\begin{bmatrix}1 & 2 \\ 3 & 4\end{bmatrix}` + "\n$$",
+    String.raw`\begin{bmatrix}1 & 2 \\ 3 & 4\end{bmatrix}`,
+    true,
+  ],
+])("renders common LaTeX delimiters: %s", async (source, formula, display) => {
+  const html = await useMarked().parse(source)
+  expect(html).toContain('class="katex"')
+  expect(html).toContain(`encoding="application/x-tex">${formula.replaceAll("&", "&amp;")}</annotation>`)
+  expect(html.includes('class="katex-display"')).toBe(display)
+  expect(html).not.toContain('class="katex-error"')
+})
+
+test("math delimiters preserve prices, escapes, code and unfinished formulas", async () => {
+  const html = await useMarked().parse(
+    [String.raw`Prices $5 and $10. Escaped \$x\$. Code:`, "`$x^2$`.", "Unfinished: $x^2"].join(" "),
+  )
+  expect(html).not.toContain('class="katex"')
+  expect(html).toContain("Prices $5 and $10.")
+  expect(html).toContain("Escaped $x$.")
+  expect(html).toContain("<code>$x^2$</code>")
 })

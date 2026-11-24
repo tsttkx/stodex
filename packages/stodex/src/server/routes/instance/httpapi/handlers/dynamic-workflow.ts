@@ -25,7 +25,7 @@ export const dynamicWorkflowHandlers = HttpApiBuilder.group(InstanceHttpApi, "dy
         const bridge = yield* EffectBridge.make()
         return yield* Effect.tryPromise({
           try: async () => ({ ok: true, ...await getDynamicWorkflowRuntime(directory).relaunch(ctx.payload,
-            (input) => bridge.promise(relaunchDynamicWorkflow(sessionID, input).pipe(
+            (input, visual) => bridge.promise(relaunchDynamicWorkflow(sessionID, input, visual).pipe(
               Effect.provide(locations.get(session.location).pipe(Layer.orDie)),
             ))) }),
           catch: (cause) => new Error(String(cause)),
@@ -53,12 +53,21 @@ export const dynamicWorkflowHandlers = HttpApiBuilder.group(InstanceHttpApi, "dy
           return result
         }),
       )
-      .handle("state", () =>
+      .handle("state", (ctx) =>
         Effect.gen(function* () {
           const directory = yield* InstanceState.directory
           const { getDynamicWorkflowState, listDynamicWorkflowNames } = yield* Effect.promise(() => import("@/dynamic-workflow/state"))
+          const state = getDynamicWorkflowState(directory)
+          if (ctx.query.runId) {
+            yield* Effect.promise(() => state.loaded)
+            const run = state.store.get(ctx.query.runId)
+            return { runs: run && !run.canvas ? [run] : [], named: [] }
+          }
           return yield* Effect.all({
-            runs: Effect.promise(() => getDynamicWorkflowState(directory).listRuns()),
+            runs: Effect.promise(async () => (await state.listRuns()).filter((run) => !run.canvas).map((run) => ({
+              ...run,
+              nodeTrace: run.nodeTrace?.map(({ input, output, ...metadata }) => metadata),
+            }))),
             named: Effect.promise(() => listDynamicWorkflowNames(directory)),
           }, { concurrency: "unbounded" })
         }),

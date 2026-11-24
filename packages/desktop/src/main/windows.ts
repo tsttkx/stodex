@@ -5,15 +5,17 @@ import oc2ThemeJson from "../../../ui/src/theme/themes/oc-2.json"
 import { randomUUID } from "node:crypto"
 import { rmSync } from "node:fs"
 import { app, BrowserWindow, dialog, net, nativeImage, nativeTheme, protocol } from "electron"
+import type { IpcMainInvokeEvent, WebContents } from "electron"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import type { TitlebarTheme } from "../preload/types"
+import { BACKGROUND_TEST_WINDOW } from "./constants"
 import { exportDebugLogs, write as writeLog } from "./logging"
 import { getStore, removeStoreFile } from "./store"
 import { PINCH_ZOOM_ENABLED_KEY, WINDOW_IDS_KEY } from "./store-keys"
 import { createUnresponsiveSampler } from "./unresponsive"
 import { createWindowRegistry } from "./window-registry"
-import { registerRendererPermissions } from "./renderer-permissions"
+import { isTrustedRendererFrame, registerRendererPermissions } from "./renderer-permissions"
 import { registerRendererNavigation } from "./renderer-navigation"
 
 const root = dirname(fileURLToPath(import.meta.url))
@@ -100,7 +102,7 @@ export function setTitlebar(win: BrowserWindow, theme: Partial<TitlebarTheme> = 
     win.setTitleBarOverlay({
       color: theme.color,
       symbolColor: theme.mode === "dark" ? "#eeeeee" : "#222222",
-      height: 24,
+      height: 44,
     })
 }
 
@@ -164,7 +166,7 @@ export function createMainWindow(id: string = randomUUID()) {
           titleBarOverlay: {
             color: defaultBackgroundColor(),
             symbolColor: tone() === "dark" ? "#eeeeee" : "#222222",
-            height: 24,
+            height: 44,
           },
         }
       : process.platform === "darwin"
@@ -175,10 +177,27 @@ export function createMainWindow(id: string = randomUUID()) {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      backgroundThrottling: !BACKGROUND_TEST_WINDOW,
     },
   })
 
   allowRendererPermissions(win)
+  win.on("page-title-updated", (event) => event.preventDefault())
+  win.webContents.on("before-input-event", (event, input) => {
+    if (
+      process.platform !== "win32" ||
+      input.type !== "keyDown" ||
+      input.key !== "F11" ||
+      input.isAutoRepeat ||
+      input.control ||
+      input.alt ||
+      input.meta ||
+      input.shift
+    )
+      return
+    event.preventDefault()
+    win.setFullScreen(!win.isFullScreen())
+  })
   registerRendererNavigation(win.webContents, isTrustedRendererUrl)
   wireWindowRecovery(win, id)
 
@@ -200,13 +219,43 @@ export function createMainWindow(id: string = randomUUID()) {
   wireZoom(win)
 
   win.once("ready-to-show", () => {
-    win.show()
+    if (!BACKGROUND_TEST_WINDOW) win.show()
   })
 
   return win
 }
 
+// A normal close can be vetoed by the Library while it uploads the final revision.
+function flushLibraryWindow(win: BrowserWindow): Promise<boolean> {
+  if (win.isDestroyed() || win.webContents.isCrashed() || !isTrustedRendererUrl(win.webContents.getURL())) return Promise.resolve(true)
+  return win.webContents.executeJavaScript(`(() => {
+    const pending = []
+    window.dispatchEvent(new CustomEvent("stodex-library-flush", { detail: { waitUntil: job => pending.push(job) } }))
+    return Promise.all(pending).then(results => results.every(Boolean))
+  })()`).catch(() => win.isDestroyed() || win.webContents.isCrashed())
+}
+
+export async function flushLibraryWindows() {
+  const saved = await Promise.all(BrowserWindow.getAllWindows().filter((win) => windowIDs.has(win)).map((win) => flushLibraryWindow(win)))
+  return saved.every(Boolean)
+}
+
 function registerWindow(win: BrowserWindow, id: string) {
+  let checking = false
+  let approved = false
+  win.on("close", (event) => {
+    if (approved || win.webContents.isCrashed()) return
+    event.preventDefault()
+    if (checking) return
+    checking = true
+    void flushLibraryWindow(win).then((saved) => {
+      checking = false
+      if (!saved || win.isDestroyed()) return
+      approved = true
+      win.close()
+      approved = false
+    })
+  })
   windowIDs.set(win, id)
   registry.register(id, win)
 
@@ -269,15 +318,13 @@ export function registerRendererProtocol() {
   })
 }
 
-function loadWindow(win: BrowserWindow, html: string) {
+function rendererUrl(html: string) {
   const devUrl = process.env.ELECTRON_RENDERER_URL
-  if (devUrl) {
-    const url = new URL(html, devUrl)
-    void win.loadURL(url.toString())
-    return
-  }
+  return devUrl ? new URL(html, devUrl).href : `${rendererProtocol}://${rendererHost}/${html}`
+}
 
-  void win.loadURL(`${rendererProtocol}://${rendererHost}/${html}`)
+function loadWindow(win: BrowserWindow, html: string) {
+  void win.loadURL(rendererUrl(html))
 }
 
 function wireWindowRecovery(win: BrowserWindow, name: string) {
@@ -395,17 +442,44 @@ function wireWindowRecovery(win: BrowserWindow, name: string) {
 }
 
 function addDocumentPolicy(response: Response, file: string) {
-  if (!file.toLowerCase().endsWith(".html")) return response
+  const preview = file === join(rendererRoot, "stodex-html-preview.html")
+  const previewScript = file === join(rendererRoot, "stodex-html-preview.js")
+  const html = file.toLowerCase().endsWith(".html")
+  if (!html && !previewScript) return response
   const headers = new Headers(response.headers)
-  headers.set(documentPolicyHeader, jsCallStacksDocumentPolicy)
+  if (html) headers.set(documentPolicyHeader, jsCallStacksDocumentPolicy)
+  if (preview || previewScript) headers.set("Cache-Control", "no-store")
+  if (preview) {
+    // The dedicated host embeds the file in an opaque sandbox. The app shell
+    // keeps its own policy. 'self' serves the host script from oc://renderer.
+    headers.set("X-Stodex-HTML-Preview", "isolated-document")
+    headers.set("Content-Security-Policy", [
+      "default-src 'none'",
+      "script-src 'unsafe-inline' 'self' http: https: data: blob:",
+      "style-src 'unsafe-inline' http: https: data:",
+      "img-src http: https: data: blob:",
+      "font-src http: https: data:",
+      "media-src http: https: data: blob:",
+      "connect-src http: https: data:",
+      "frame-src 'self' http: https: about:",
+      "base-uri 'none'",
+      "form-action 'none'",
+    ].join("; "))
+  }
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
 }
 
 function allowRendererPermissions(win: BrowserWindow) {
-  registerRendererPermissions(win.webContents.session, isTrustedRendererUrl, (contents) => {
-    const window = contents && BrowserWindow.fromWebContents(contents)
-    return !!window && windowIDs.has(window) && !window.isDestroyed()
-  })
+  registerRendererPermissions(win.webContents.session, isTrustedRendererUrl, isRegisteredRendererWindow, rendererUrl("index.html"))
+}
+
+function isRegisteredRendererWindow(contents: WebContents | null) {
+  const window = contents && BrowserWindow.fromWebContents(contents)
+  return !!window && windowIDs.has(window) && !window.isDestroyed()
+}
+
+export function isTrustedRendererEvent(event: IpcMainInvokeEvent) {
+  return isTrustedRendererFrame(event, isTrustedRendererUrl, isRegisteredRendererWindow)
 }
 
 function isTrustedRendererUrl(value?: string) {

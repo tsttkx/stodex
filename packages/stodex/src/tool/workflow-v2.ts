@@ -1,6 +1,7 @@
 export * as WorkflowV2Tools from "./workflow-v2"
 
 import { Cause, Effect, Exit, Layer, Schema } from "effect"
+import path from "node:path"
 import { eq } from "drizzle-orm"
 import { SessionTable } from "@stodex-ai/core/session/sql"
 import { AgentV2 } from "@stodex-ai/core/agent"
@@ -15,16 +16,20 @@ import { SessionFork } from "@stodex-ai/core/session/fork"
 import { SessionMessage } from "@stodex-ai/core/session/message"
 import { Prompt } from "@stodex-ai/core/session/prompt"
 import { SessionStore } from "@stodex-ai/core/session/store"
+import { TeamStore } from "@stodex-ai/core/team-store"
 import { SessionSchema } from "@stodex-ai/core/session/schema"
 import { Tool } from "@stodex-ai/core/tool/tool"
 import { ToolRegistry } from "@stodex-ai/core/tool/registry"
 import { Tools } from "@stodex-ai/core/tool/tools"
 import { Wildcard } from "@stodex-ai/core/util/wildcard"
+import { Workbench } from "@stodex-ai/schema/workbench"
 import { EffectBridge } from "@/effect/bridge"
 import { InstanceRef, WorkspaceRef } from "@/effect/instance-ref"
 import { Project } from "@/project/project"
 import { MessageID, SessionID } from "@/session/schema"
 import type { DynamicWorkflowHost } from "@/dynamic-workflow/runtime"
+import { VisualWorkflowLaunch } from "@/workbench/launch"
+import { workbenchConversations } from "@/workbench/conversation"
 import { Parameters } from "./workflow-schema"
 import type { WorkflowDefinition } from "./workflow"
 import DESCRIPTION from "./workflow.txt"
@@ -41,18 +46,16 @@ export const make = (input: Input) =>
     const agents = yield* AgentV2.Service
     const database = yield* Database.Service
     const events = yield* EventV2.Service
+    const workbenchConversation = yield* workbenchConversations
     const location = yield* Location.Service
     const projects = input.project ?? (yield* Project.Service)
-    return Tool.make({
-      description: DESCRIPTION,
-      input: Parameters,
+    const definition = {
       output: Schema.Struct({
         title: Schema.String,
         metadata: Schema.Record(Schema.String, Schema.Unknown),
         output: Schema.String,
       }),
-      toModelOutput: ({ output }) => [{ type: "text" as const, text: output.output }],
-      execute: (params, context) =>
+      execute: (params: typeof Parameters.Type, context: Tool.Context) =>
         Effect.gen(function* () {
           const spawn = context.spawnAgent
           if (!spawn) return yield* new Tool.Failure({ message: "Dynamic Workflow requires the V2 subagent runner" })
@@ -69,7 +72,28 @@ export const make = (input: Input) =>
           return yield* Effect.gen(function* () {
             const definition = yield* input.definition()
             const bridge = yield* EffectBridge.make()
-            const host: Pick<DynamicWorkflowHost, "task" | "notifyFinished"> = {
+            const visual = yield* VisualWorkflowLaunch
+            const conversationID = visual ? yield* workbenchConversation(context.sessionID, location.directory) : context.sessionID
+            const host: Pick<DynamicWorkflowHost, "task" | "notifyFinished" | "authorizeHttp" | "canvasConversationID"> = {
+              canvasConversationID: visual ? conversationID : undefined,
+              authorizeHttp: visual ? (request, signal) =>
+                bridge.promise(Effect.gen(function* () {
+                  const aborted = Effect.callback<never>((resume) => {
+                    const abort = () => resume(Effect.interrupt)
+                    if (signal.aborted) abort()
+                    if (!signal.aborted) signal.addEventListener("abort", abort, { once: true })
+                    return Effect.sync(() => signal.removeEventListener("abort", abort))
+                  })
+                  yield* permission.assert({
+                    sessionID: context.sessionID,
+                    agent: context.agent,
+                    action: "webfetch",
+                    resources: [request.url],
+                    save: [],
+                    metadata: { workflowID: request.runId, method: request.method, dynamicWorkflow: true },
+                    forcePrompt: request.method !== "GET" && request.method !== "HEAD",
+                  }).pipe(Effect.raceFirst(aborted))
+                })) : undefined,
               task: {
                 execute: (task, childContext) =>
                   Effect.gen(function* () {
@@ -97,6 +121,7 @@ export const make = (input: Input) =>
                         interactive: childContext.extra?.dynamicWorkflowInteractive === true,
                         allowedTools: childContext.extra?.dynamicWorkflowAllowedTools,
                         outputTokenBudget: budget,
+                        sampling: childContext.extra?.dynamicWorkflowSampling,
                       },
                     }
                     const stopped = Effect.callback<never>((resume) => {
@@ -109,6 +134,8 @@ export const make = (input: Input) =>
                     const outcome = yield* spawn({
                       agent,
                       prompt: task.prompt,
+                      files: Array.isArray(childContext.extra?.dynamicWorkflowImages) ? childContext.extra.dynamicWorkflowImages : undefined,
+                      system: typeof childContext.extra?.dynamicWorkflowSystem === "string" ? childContext.extra.dynamicWorkflowSystem : undefined,
                       description: task.description,
                       model,
                       permissions: inherited,
@@ -181,7 +208,7 @@ export const make = (input: Input) =>
                   SessionInput.admit(database.db, events, {
                     // The progress bridge deduplicates terminal events. A resumed run can finish in the same state again.
                     id: SessionMessage.ID.make(`msg_workflow_notification_${run.runId}_${SessionMessage.ID.create()}`),
-                    sessionID: context.sessionID,
+                    sessionID: conversationID,
                     prompt: Prompt.make({
                       text: message,
                       system: "Write a delivery report for this background Workflow in the conversation's language: completed work, actual deliverables and usage when provided, supplied verification results, and remaining limitations or failures. Do not merely acknowledge the status. Clearly identify missing evidence. Do not poll, restart, or dispatch work. After reporting, return to idle.",
@@ -239,7 +266,47 @@ export const make = (input: Input) =>
             Effect.provideService(WorkspaceRef, location.workspaceID),
           )
         }),
-    })
+    }
+    return {
+      workflow: Tool.make({
+        description: DESCRIPTION,
+        input: Parameters,
+        ...definition,
+        toModelOutput: ({ output }) => [{ type: "text" as const, text: output.output }],
+      }),
+      canvas_workflow_run: Tool.withPermission(Tool.make({
+        description: "Run a saved canvas workflow graph in this conversation. Select draft or published, supply its exact revision and JSON args. Launch uses the workflow permission prompt. Then use canvas_workflow_status, canvas_workflow_result or canvas_workflow_stop with the returned runId.",
+        searchHint: "launch run execute canvas workflow draft published",
+        shouldDefer: true,
+        input: Schema.Struct({
+          id: Workbench.ID,
+          expectedRevision: Schema.String,
+          mode: Schema.Literals(["draft", "published"]),
+          args: Schema.Json,
+        }),
+        output: Schema.Struct({ runId: Schema.String, message: Schema.String }),
+        execute: (params, context) => Effect.gen(function* () {
+          const folder = path.join(location.directory, ".stodex", "workspace", "items")
+          yield* permission.assert({
+            sessionID: context.sessionID,
+            agent: context.agent,
+            action: "read",
+            resources: [path.join(folder, `${params.id}.json`)],
+            save: [path.join(folder, "*")],
+            source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
+          }).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.fail(new Tool.Failure({ message: "Conversation was not found" }))))
+          const { prepareCanvasRun } = yield* Effect.promise(() => import("@/workbench/runs"))
+          const launch = yield* Effect.tryPromise({
+            try: () => prepareCanvasRun(location.directory, params),
+            catch: (error) => new Tool.Failure({ message: error instanceof Error ? error.message : String(error) }),
+          })
+          const result = yield* definition.execute(launch, context).pipe(Effect.provideService(VisualWorkflowLaunch, true))
+          const runId = result.metadata.runId
+          if (typeof runId !== "string") return yield* new Tool.Failure({ message: result.output })
+          return { runId, message: "Canvas workflow started. Completion is reported to this conversation. Use canvas_workflow_status for progress and canvas_workflow_result for recorded output." }
+        }),
+      }), "workflow.start"),
+    }
   })
 
 export const node = (input: Input) =>
@@ -248,14 +315,14 @@ export const node = (input: Input) =>
     layer: Layer.effectDiscard(
       Effect.gen(function* () {
         const tools = yield* Tools.Service
-        const tool = yield* make(input)
-        yield* tools.register({ workflow: tool }).pipe(Effect.orDie)
+        yield* tools.register(yield* make(input)).pipe(Effect.orDie)
       }),
     ),
     deps: [
       ToolRegistry.toolsNode,
       PermissionV2.node,
       SessionStore.node,
+      TeamStore.node,
       AgentV2.node,
       Database.node,
       EventV2.node,

@@ -661,7 +661,13 @@ const layer: Layer.Layer<
 
     const listGlobal = Effect.fn("Session.listGlobal")(function* (input?: GlobalListInput) {
       const conditions: SQL[] = []
-      if (input?.directory) conditions.push(eq(SessionTable.directory, input.directory))
+      if (input?.directory) {
+        const directory = input.directory
+        const windows = /^[a-z]:[\\/]/i.test(directory) || directory.startsWith("\\\\")
+        conditions.push(windows
+          ? sql`lower(rtrim(replace(${SessionTable.directory}, char(92), '/'), '/')) = ${directory.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase()}`
+          : eq(SessionTable.directory, directory))
+      }
       if (input?.roots) conditions.push(isNull(SessionTable.parent_id))
       if (input?.hasConversation)
         conditions.push(sql`(

@@ -1,5 +1,6 @@
-import { createEffect, createMemo, For, lazy, onCleanup, onMount, Show, Suspense, type ParentProps } from "solid-js"
+import { createEffect, createMemo, createSignal, For, lazy, on, onCleanup, onMount, Show, Suspense, type ParentProps } from "solid-js"
 import { createStore } from "solid-js/store"
+import { base64Encode } from "@stodex-ai/core/util/encode"
 import { createMediaQuery } from "@solid-primitives/media"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { useLocation, useNavigate, useSearchParams } from "@solidjs/router"
@@ -12,8 +13,12 @@ import { useNotification } from "@/context/notification"
 import { useLanguage } from "@/context/language"
 import { useTabs } from "@/context/tabs"
 import { useLayout } from "@/context/layout"
+import { usePlatform } from "@/context/platform"
 import { useGlobal } from "@/context/global"
 import { ServerConnection, useServer } from "@/context/server"
+import { ServerSDKProvider } from "@/context/server-sdk"
+import { ServerSyncProvider } from "@/context/server-sync"
+import { deepLinkEvent, drainPendingDeepLinks, parseLibraryTableDeepLink } from "@/pages/layout/deep-links"
 import { legacySessionServer, parseServerKey, sessionHref } from "@/utils/session-route"
 import { webAgentMain } from "@/utils/web-agent-main"
 import { Persist, persisted } from "@/utils/persist"
@@ -22,10 +27,17 @@ import { WebAgents } from "./web-agents"
 import { WebSessionHistory } from "./web-session-history"
 import { WebResizeHandle } from "./web-resize-handle"
 import { WebSessionLoading } from "./web-session-loading"
+import { WebApplicationLoading } from "./web-application-loading"
+import { useDirectoryPicker } from "./directory-picker"
+import { CanvasActivityContext, createCanvasActivity, type CanvasActivity } from "./workbench/canvas-data"
+import { useWorkbenchText } from "./workbench/copy"
+import { WorkbenchIcon } from "./workbench/icon"
+import "./workbench/canvas-activity.css"
 import "./web-layout.css"
 import "./web-messages.css"
 
 const ActivityCenter = lazy(() => import("./web-activity-center"))
+const Library = lazy(() => import("./workbench/page"))
 
 export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
   onMount(() => {
@@ -34,8 +46,13 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
     onCleanup(() => document.body.removeAttribute("data-web-layout"))
   })
   const language = useLanguage()
+  const workbenchText = useWorkbenchText()
+  const platform = usePlatform()
+  const nativeToolbar = () =>
+    platform.platform === "desktop" && (platform.os === "windows" || platform.os === "macos")
   const notification = useNotification()
   const command = useCommand()
+  const pickDirectory = useDirectoryPicker()
   const dialog = useDialog()
   const tabs = useTabs()
   const layout = useLayout()
@@ -44,15 +61,30 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
   const navigate = useNavigate()
   const location = useLocation()
   // Keep the reference columns on laptop widths; use a drawer on smaller screens.
-  const [query, setQuery] = useSearchParams<{ activity?: string; draftId?: string; directory?: string }>()
+  const [query, setQuery] = useSearchParams<{
+    activity?: string
+    draftId?: string
+    directory?: string
+    workbenchItem?: string
+    workbenchTable?: string
+    workbenchDirectory?: string
+    workbenchCreate?: string
+    libraryLocal?: string
+  }>()
   const activity = () => {
     const value = query.activity
     if (value === "status") return "usage"
     if (value === "tasks" || value === "session-tasks" || value === "usage" || value === "stats") return value
   }
+  const applicationPage = () => !!activity() || ["agents", "library", "workflows", "experience"].includes(query.activity ?? "")
   const showActivity = (view?: ReturnType<typeof activity>) => {
     setState("open", false)
-    setQuery({ activity: view }, { scroll: false, replace: !!activity() })
+    setQuery({ activity: view, libraryLocal: undefined }, { scroll: false, replace: !!activity() })
+  }
+  const home = () => {
+    setState("agents", false)
+    close()
+    setQuery({ activity: undefined, workbenchItem: undefined, workbenchTable: undefined, workbenchDirectory: undefined, workbenchCreate: undefined, libraryLocal: undefined }, { scroll: false, replace: !!query.activity })
   }
   const compact = createMediaQuery("(max-width: 1023px)")
   const [state, setState] = createStore({
@@ -80,14 +112,41 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
     )
   let navigation!: HTMLElement
   let main!: HTMLDivElement
+  let conversation!: HTMLDivElement
   const reducedMotion = createMediaQuery("(prefers-reduced-motion: reduce)")
-  const motion = { main: undefined as Animation | undefined, sidebar: undefined as Animation | undefined }
+  const motion = {
+    main: undefined as Animation | undefined,
+    sidebar: undefined as Animation | undefined,
+    conversation: undefined as Animation | undefined,
+  }
   onCleanup(() => {
     motion.main?.cancel()
     motion.sidebar?.cancel()
+    motion.conversation?.cancel()
   })
+  const motionTiming = { duration: 180, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" }
+  const showSidebar = (slide = false) => {
+    const sidebar = navigation.querySelector<HTMLElement>(".web-session-sidebar")
+    motion.sidebar = sidebar?.animate(
+      slide ? [{ opacity: 0, transform: "translateX(-8px)" }, { opacity: 1, transform: "none" }]
+        : [{ opacity: 0.65 }, { opacity: 1 }],
+      motionTiming,
+    )
+  }
+  createEffect(on(applicationPage, (standalone) => {
+    motion.conversation?.cancel()
+    motion.sidebar?.cancel()
+    motion.main?.cancel()
+    if (standalone || reducedMotion()) return
+    motion.conversation = conversation.animate(
+      [{ opacity: 0.65 }, { opacity: 1 }],
+      motionTiming,
+    )
+    if (!compact() && !preferences.collapsed) showSidebar()
+  }, { defer: true }))
   const close = () => setState("open", false)
   const toggle = () => {
+    if (applicationPage()) return
     if (compact()) return setState("open", !state.open)
     const before = main.getBoundingClientRect().left
     motion.main?.cancel()
@@ -96,17 +155,8 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
     if (reducedMotion()) return
     // Reflow the conversation once, then animate its offset on the compositor.
     const offset = before - main.getBoundingClientRect().left
-    const options = { duration: 180, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" }
-    motion.main = main.animate([{ transform: `translateX(${offset}px)` }, { transform: "none" }], options)
-    const sidebar = navigation.querySelector<HTMLElement>(".web-session-sidebar")
-    if (!preferences.collapsed && sidebar)
-      motion.sidebar = sidebar.animate(
-        [
-          { opacity: 0, transform: "translateX(-8px)" },
-          { opacity: 1, transform: "none" },
-        ],
-        options,
-      )
+    motion.main = main.animate([{ transform: `translateX(${offset}px)` }, { transform: "none" }], motionTiming)
+    if (!preferences.collapsed) showSidebar(true)
   }
   const search = async () => {
     const connection = agentServer()
@@ -115,12 +165,34 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
     const { DialogWebSessionSearch } = await import("./dialog-web-session-search")
     if (agentServer() !== connection) return
     close()
+    const directory = activityDirectory()
+    const sessionID = currentSessionID()
+    if (sessionID && !directory) return
+    const draftID = query.draftId
     dialog.show(() => (
       <DialogWebSessionSearch
         connection={connection}
+        directory={directory}
+        sessionID={sessionID}
+        draftID={draftID}
+        openDirectory={() => {
+          pickDirectory({
+            server: connection,
+            title: language.t("web.search.openFolder"),
+            start: directory,
+            onSelect: (result) => {
+              const selected = Array.isArray(result) ? result[0] : result
+              if (!selected || agentServer() !== connection) return
+              const target = global.ensureServerCtx(connection)
+              target.projects.open(selected)
+              target.projects.touch(selected)
+              tabs.newDraft({ server: key, directory: selected }, "")
+            },
+          })
+        }}
         current={() => {
           const current = agentServer()
-          return !!current && ServerConnection.key(current) === key
+          return !!current && ServerConnection.key(current) === key && activityDirectory() === directory
         }}
       />
     ))
@@ -163,7 +235,56 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
     const id = currentSessionID()
     if (id) return global.ensureServerCtx(connection).sync.session.data.info[id]?.directory
     const draft = tabs.store.find((tab) => tab.type === "draft" && tab.draftID === query.draftId && tab.server === ServerConnection.key(connection))
-    return draft?.type === "draft" ? draft.directory : query.directory
+    if (draft?.type === "draft") return draft.directory
+    const route = layout.route()
+    return route.type === "dir-new-sesssion" ? route.dir : query.directory
+  }
+  const baseServer = createMemo(() => server.list.find((item) => item.type === "sidecar" && item.variant === "base"))
+  const libraryServer = createMemo(() =>
+    // Native table links are issued only by the local library, even over a remote chat.
+    query.libraryLocal === "1" ? baseServer() : agentServer() ?? baseServer() ?? server.current,
+  )
+  const libraryHostDirectory = () => libraryServer() === agentServer() ? activityDirectory() : undefined
+  const libraryHostSession = () => libraryServer() === agentServer() ? currentSessionID() : undefined
+  const [tableLink, setTableLink] = createSignal<ReturnType<typeof parseLibraryTableDeepLink>>()
+  onMount(() => {
+    if (platform.platform !== "desktop") return
+    const receive = () => {
+      const urls = drainPendingDeepLinks(window, (url) => url.startsWith("stodex://open-table?"))
+      const next = urls.map(parseLibraryTableDeepLink).findLast((link) => !!link)
+      if (next) setTableLink(next)
+    }
+    receive()
+    window.addEventListener(deepLinkEvent, receive)
+    onCleanup(() => window.removeEventListener(deepLinkEvent, receive))
+  })
+  createEffect(() => {
+    const link = tableLink()
+    if (!link || !server.ready()) return
+    const connection = baseServer()
+    if (!connection) return
+    setTableLink(undefined)
+    close()
+    setQuery({
+      activity: "library",
+      workbenchItem: link.item,
+      workbenchTable: link.table,
+      workbenchDirectory: link.project,
+      workbenchCreate: undefined,
+      libraryLocal: "1",
+    }, { scroll: false })
+  })
+  const [canvasState, setCanvasState] = createSignal<CanvasActivity>()
+  createEffect(on([agentServer, activityDirectory], ([server, directory]) => {
+    if (!server || !directory) return setCanvasState(undefined)
+    const sdk = global.ensureServerCtx(server).sdk.ensureDirSdkContext(directory)
+    setCanvasState(createCanvasActivity(sdk))
+  }))
+  const canvasActivity = () => {
+    const state = canvasState()
+    const server = agentServer()
+    if (state && server && state.sdk.directory === activityDirectory() && state.sdk.scope === global.ensureServerCtx(server).sdk.scope)
+      return state
   }
   const historyServer = createMemo<ServerConnection.Any | undefined>((previous) => {
     const current = agentServer()
@@ -205,6 +326,20 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
   }
 
   command.register("web.agents.open", () => [
+    {
+      id: "web.project.create",
+      title: language.t("web.project.create"),
+      disabled: !agentServer(),
+      hidden: true,
+      onSelect: () => void createProject(),
+    },
+    {
+      id: "sidebar.toggle",
+      title: language.t("command.sidebar.toggle"),
+      category: language.t("command.category.view"),
+      keybind: "mod+b",
+      onSelect: toggle,
+    },
     ...(["usage", "tasks", "session-tasks", "stats"] as const).map((page) => ({
       id: `web.activity.${page}`,
       title: language.t(page.includes("tasks") ? "web.activity.tasks" : "web.activity.usage"),
@@ -286,24 +421,31 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
   })
 
   return (
-    <div ref={container} data-component="web-layout" data-sidebar-collapsed={preferences.collapsed}>
-      <Show when={compact() && state.open}>
+    <CanvasActivityContext.Provider value={canvasActivity}>
+    <div ref={container} data-component="web-layout" data-sidebar-collapsed={preferences.collapsed} data-application-page={applicationPage()}>
+      <Show when={compact() && state.open && !applicationPage()}>
         <div class="web-navigation-backdrop" onClick={close} aria-hidden="true" />
       </Show>
       <aside
         ref={navigation}
         class="web-navigation"
-        style={{ width: !compact() && !preferences.collapsed ? `${navigationWidth()}px` : undefined }}
+        style={{ width: applicationPage() ? "52px" : !compact() && !preferences.collapsed ? `${navigationWidth()}px` : undefined }}
         data-open={state.open}
-        role={compact() ? "dialog" : undefined}
-        aria-modal={compact() && state.open ? true : undefined}
+        role={compact() && !applicationPage() ? "dialog" : undefined}
+        aria-modal={compact() && state.open && !applicationPage() ? true : undefined}
         aria-label={language.t("sidebar.nav.projectsAndSessions")}
-        inert={compact() && !state.open}
+        inert={compact() && !state.open && !applicationPage()}
       >
         <nav class="web-rail" aria-label="Stodex">
           <button class="web-brand" type="button" aria-label={language.t("command.session.new")} onClick={newSession}>
             <Mark class="w-5 h-6" />
           </button>
+          <IconButtonV2
+            data-action="activity-home"
+            icon={<svg width="20" height="20" viewBox="0 0 24 24" fill={!applicationPage() ? "currentColor" : "none"} stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 10 8-7 8 7v9a2 2 0 0 1-2 2h-4v-7h-4v7H6a2 2 0 0 1-2-2Z" /></svg>}
+            size="large" variant="ghost-muted" aria-label={language.t("home.title")} title={language.t("home.title")}
+            aria-pressed={!applicationPage()} onClick={home}
+          />
           <IconButtonV2
             data-action="agent-manager"
             icon={<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -332,8 +474,26 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
               disabled={!agentServer()} onClick={() => showActivity(page)}
             />}
           </For>
+          <For each={["library", "workflows", "experience"] as const}>
+            {(page) => <div class="canvas-rail-wrap"><IconButtonV2 data-action={`activity-${page}`} size="large" variant="ghost-muted"
+              icon={<WorkbenchIcon name={page} size={20} />}
+              aria-label={language.t(`web.workspace.${page}`)} title={language.t(`web.workspace.${page}`)} aria-pressed={query.activity === page}
+               disabled={page === "library" ? !libraryServer() : !activityDirectory()} onClick={() => {
+                close()
+                 if (page === "library" && query.activity === page) return
+                 setQuery({ activity: page, workbenchItem: undefined, workbenchTable: undefined, workbenchDirectory: undefined, workbenchCreate: undefined, libraryLocal: undefined }, { scroll: false, replace: !!query.activity })
+              }} />
+              <Show when={page === "workflows" && canvasActivity()}>
+                {(activity) => <>
+                  <Show when={activity().count()}>{(count) => <span class="canvas-rail-badge" role="status" aria-label={`${workbenchText("canvasActive")} ${count()}`}>{count() > 99 ? "99+" : count()}</span>}</Show>
+                  <Show when={activity().unread()}><span class="canvas-unread" role="status" aria-label={workbenchText("canvasUnread")} /></Show>
+                </>}
+              </Show>
+            </div>}
+          </For>
           <div class="flex-1" />
           <IconButtonV2
+            data-action="activity-settings"
             icon={<Icon name="settings-gear" />}
             size="large"
             variant="ghost-muted"
@@ -344,7 +504,7 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
             }}
           />
         </nav>
-        <div class="web-session-sidebar" style={{ display: state.agents ? "none" : undefined }}>
+        <div class="web-session-sidebar" style={{ display: state.agents || applicationPage() ? "none" : undefined }}>
           <div class="web-sidebar-heading">
             <span>Stodex</span>
             <div class="flex-1" />
@@ -355,14 +515,16 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
               title={language.t("home.sessions.search.placeholder")}
               onClick={() => void search()}
             />
-            <IconButtonV2
-              icon={<Icon name="sidebar-right" />}
-              variant="ghost-muted"
-              aria-label={language.t("command.sidebar.toggle")}
-              title={language.t("command.sidebar.toggle")}
-              aria-expanded={compact() ? state.open : !preferences.collapsed}
-              onClick={toggle}
-            />
+            <Show when={!nativeToolbar()}>
+              <IconButtonV2
+                icon={<Icon name="sidebar-right" />}
+                variant="ghost-muted"
+                aria-label={language.t("command.sidebar.toggle")}
+                title={language.t("command.sidebar.toggle")}
+                aria-expanded={compact() ? state.open : !preferences.collapsed}
+                onClick={toggle}
+              />
+            </Show>
             <Show when={compact()}>
               <IconButtonV2
                 icon={<Icon name="close" />}
@@ -438,11 +600,11 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
             connection={historyServer()}
             grouped={state.grouped}
             currentSessionID={currentSessionID()}
-            visible={!state.agents && (compact() ? state.open : !preferences.collapsed)}
+            visible={!state.agents && !applicationPage() && (compact() ? state.open : !preferences.collapsed)}
             onNavigate={() => { close(); if (activity()) showActivity() }}
           />
         </div>
-        <Show when={state.agents}>
+        <Show when={state.agents && !applicationPage()}>
           <WebAgents
             connection={agentServer()}
             mainHref={state.mainHref}
@@ -450,7 +612,7 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
             onNavigate={close}
           />
         </Show>
-        <Show when={!compact() && !preferences.collapsed}>
+        <Show when={!compact() && !preferences.collapsed && !applicationPage()}>
           <WebResizeHandle
             label={language.t("sidebar.nav.projectsAndSessions")}
             size={navigationWidth()}
@@ -465,13 +627,18 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
           />
         </Show>
       </aside>
-      <div ref={main} class="web-main" inert={compact() && state.open}>
-        <div style={{ display: "contents", visibility: activity() ? "hidden" : undefined }} inert={!!activity()} aria-hidden={activity() ? "true" : undefined}>
+      <div ref={main} class="web-main" inert={compact() && state.open && !applicationPage()}>
+        <div ref={conversation} class="web-conversation-surface" style={{
+          visibility: applicationPage() ? "hidden" : undefined,
+          position: applicationPage() ? "absolute" : undefined,
+          width: applicationPage() ? `${state.width - (compact() ? 0 : preferences.collapsed ? 52 : navigationWidth())}px` : undefined,
+          left: applicationPage() && !compact() && !preferences.collapsed ? `${navigationWidth() - 52}px` : undefined,
+        }} inert={applicationPage()} aria-hidden={applicationPage() ? "true" : undefined}>
         <Titlebar
           update={props.update}
           navigation={{
             mount: () => undefined,
-            expanded: () => (compact() ? state.open : !preferences.collapsed),
+            expanded: () => !applicationPage() && (compact() ? state.open : !preferences.collapsed),
             toggle,
             onNavigate: close,
           }}
@@ -491,16 +658,34 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
           <div id="stodex-web-browser-sidebar" />
         </div>
         </div>
+        <div id="stodex-web-application-surface" style={{ display: applicationPage() && !activity() ? "block" : "none" }}>
+          <Show when={query.activity === "library" && libraryServer()} keyed>
+            {(connection) => (
+              <ServerSDKProvider server={() => connection}>
+                <ServerSyncProvider server={() => connection}>
+                  <Suspense fallback={<WebApplicationLoading library />}>
+                    <div class="web-standalone-page">
+                      <Library page="library" hostDirectory={libraryHostDirectory} hostSessionID={libraryHostSession} onClose={home} />
+                    </div>
+                  </Suspense>
+                </ServerSyncProvider>
+              </ServerSDKProvider>
+            )}
+          </Show>
+        </div>
         <Show when={activity() && agentServer()} keyed>
           {(connection) => <div class="web-activity-surface">
-            <Suspense fallback={<WebSessionLoading />}>
-              <ActivityCenter page={activity()!} connection={connection} sessionID={currentSessionID()}
-                directory={activityDirectory()}
-                onPage={showActivity} onClose={() => showActivity()} />
+            <Suspense fallback={<WebApplicationLoading />}>
+              <div class="web-standalone-page">
+                <ActivityCenter page={activity()!} connection={connection} sessionID={currentSessionID()}
+                  directory={activityDirectory()}
+                  onPage={showActivity} onClose={() => showActivity()} />
+              </div>
             </Suspense>
           </div>}
         </Show>
       </div>
     </div>
+    </CanvasActivityContext.Provider>
   )
 }

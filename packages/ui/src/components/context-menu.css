@@ -16,15 +16,14 @@
     outline: none;
   }
 
-  animation: contextMenuContentHide var(--transition-duration) var(--transition-easing) forwards;
+  @media (prefers-reduced-motion: no-preference) {
+    &[data-closed] {
+      animation: contextMenuContentHide 150ms ease-out;
+    }
 
-  @starting-style {
-    animation: none;
-  }
-
-  &[data-expanded] {
-    pointer-events: auto;
-    animation: contextMenuContentShow var(--transition-duration) var(--transition-easing) forwards;
+    &[data-expanded] {
+      animation: contextMenuContentShow 150ms ease-out;
+    }
   }
 }
 
@@ -50,9 +49,9 @@
     letter-spacing: var(--letter-spacing-normal);
     color: var(--text-strong);
 
-    transition-property: background-color, color;
-    transition-duration: var(--transition-duration);
-    transition-timing-function: var(--transition-easing);
+    @media (prefers-reduced-motion: no-preference) {
+      transition: background-color 150ms ease-out, color 150ms ease-out;
+    }
     user-select: none;
 
     &:hover {

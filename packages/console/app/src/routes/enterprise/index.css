@@ -391,8 +391,8 @@
           -webkit-text-fill-color: var(--color-text-strong) !important;
         }
 
-        input:-moz-autofill {
-          -moz-text-fill-color: var(--color-text-strong) !important;
+        input:autofill {
+          color: var(--color-text-strong) !important;
         }
 
         input,

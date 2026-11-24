@@ -1323,7 +1323,8 @@ const layer = Layer.effect(
         for (const [providerID, provider] of Object.entries(modelAPIProviders)) {
           const localID = ProviderV2.ID.make(providerID)
           database[localID] = provider
-          providers[localID] = toPublicInfo(provider)
+          // The SDK needs each model's configured credentials. HTTP catalog handlers redact their own copies.
+          providers[localID] = structuredClone(provider)
           modelLoaders[localID] = async (sdk, modelID, _options, model) => {
             if (model?.api.npm === "@ai-sdk/openai" && sdk.responses) return sdk.responses(modelID)
             return sdk.languageModel(modelID)

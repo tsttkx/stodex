@@ -1,6 +1,6 @@
 import { WebLoading } from "@/components/web-loading"
 import { WebSessionDetailsPopover } from "./web-session-details-popover"
-import { createEffect, createMemo, For, lazy, on, onCleanup, Show, Suspense } from "solid-js"
+import { createEffect, createMemo, createSignal, For, lazy, on, onCleanup, Show, Suspense } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Portal } from "solid-js/web"
 import { useQuery } from "@tanstack/solid-query"
@@ -33,6 +33,13 @@ const Workflows = lazy(() =>
   import("./dialog-web-workflows").then((module) => ({ default: module.DialogWebWorkflows })),
 )
 
+function elapsedLabel(seconds: number) {
+  const hours = Math.floor(seconds / 3600)
+  const minutes = Math.floor(seconds / 60) % 60
+  const remainder = seconds % 60
+  return [hours && `${hours}h`, minutes && `${minutes}m`, remainder && `${remainder}s`].filter(Boolean).join(" ") || "0s"
+}
+
 type Props = {
   requestedAgent?: { id: string }
   onAgentRequestHandled?: () => void
@@ -45,6 +52,10 @@ type Props = {
   onKindChange?: (kind: "subagents" | "workflows") => void
   onOpenChange: (open: boolean) => void
   onOpenSources: () => void
+  onOpenCanvas?: () => void
+  canvasLabel?: string
+  canvasCount?: number
+  canvasUnread?: boolean
   onOpenReview: () => void
   onChangesVisible: (visible: boolean) => void
   changes: () => readonly { additions: number; deletions: number }[]
@@ -69,6 +80,10 @@ export function WebSubagents(props: Props) {
               panelMount={props.panelMount}
               onOpenChange={props.onOpenChange}
               onOpenSources={props.onOpenSources}
+              onOpenCanvas={props.onOpenCanvas}
+              canvasLabel={props.canvasLabel}
+              canvasCount={props.canvasCount}
+              canvasUnread={props.canvasUnread}
               onOpenReview={props.onOpenReview}
               changes={props.changes}
               onChangesVisible={props.onChangesVisible}
@@ -264,6 +279,18 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
   const active = createMemo(() => entries().filter((entry) => entry.active))
   const done = createMemo(() => entries().filter((entry) => !entry.active))
   const rows = createMemo(() => new Map(entries().map((entry) => [entry.key, entry])))
+  const [now, setNow] = createSignal(Date.now())
+  const clockRate = createMemo(() => {
+    if (!props.opened || (props.kind ?? state.kind) !== "subagents" || state.selected || !subagentEntries().length) return 0
+    return subagentEntries().some((entry) => entry.active) ? 1_000 : 30_000
+  })
+  createEffect(() => {
+    const rate = clockRate()
+    if (!rate) return
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), rate)
+    onCleanup(() => clearInterval(timer))
+  })
   const byID = createMemo(() => new Map(all().map((task) => [task.childID, task])))
   const selectTask = (task: WebSubagent) => {
     if (task.state !== "preparing") void props.sync.session.sync(task.childID).catch(() => {})
@@ -411,6 +438,16 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
           <span>{queryError() && !subagentEntries().length ? language.t("web.subagents.title") : countLabel()}</span>
         </button>
       </WebSessionCardSection>
+      <Show when={props.onOpenCanvas}>
+        <button type="button" class="web-session-card-row canvas-overview-row" data-action="session-card-canvas"
+          onClick={() => { setState("popup", false); props.onOpenCanvas?.() }}>
+          <WebSessionCardIcon kind="workflow" />
+          <span>{props.canvasLabel}</span>
+          <Show when={props.canvasCount}><small>{props.canvasCount}</small></Show>
+          <Show when={props.canvasUnread}><i class="canvas-unread" aria-hidden="true" /></Show>
+          <WebSessionCardIcon kind="disclosure" />
+        </button>
+      </Show>
     </WebSessionCard>
   )
   const body = () => (
@@ -537,6 +574,8 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
                         <Show when={rows().get(key)}>
                           {(entry) => {
                             const rowStatus = () => (entry().task ? status(entry().task!) : entry().workflow!.status)
+                            const start = () => entry().task?.timeCreated || undefined
+                            const elapsed = () => Math.max(0, Math.floor((now() - (start() || now())) / 1000))
                             const label = () =>
                               entry().task
                                 ? language.t(`web.subagents.status.${status(entry().task!)}`)
@@ -584,16 +623,24 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
                                 <Show when={rowStatus() !== "completed"}>
                                   <span class="web-subagents-state">{label()}</span>
                                 </Show>
-                                <time
-                                  dateTime={new Date(entry().updatedAt).toISOString()}
-                                  title={new Date(entry().updatedAt).toLocaleString()}
-                                >
-                                  {getRelativeTime(
-                                    new Date(entry().updatedAt).toISOString(),
-                                    language.t,
-                                    Math.max(tasks.dataUpdatedAt, workflows.query.dataUpdatedAt),
-                                  )}
-                                </time>
+                                <Show when={entry().active && entry().task} fallback={
+                                  <time
+                                    data-subagent-timing={entry().task ? "finished" : undefined}
+                                    dateTime={new Date(entry().updatedAt).toISOString()}
+                                    title={new Date(entry().updatedAt).toLocaleString(entry().task ? language.intl() : undefined)}
+                                  >
+                                    {getRelativeTime(
+                                      new Date(entry().updatedAt).toISOString(),
+                                      language.t,
+                                      entry().task ? now() : Math.max(tasks.dataUpdatedAt, workflows.query.dataUpdatedAt),
+                                    )}
+                                  </time>
+                                }>
+                                  <time data-subagent-timing="elapsed" dateTime={start() ? `PT${elapsed()}S` : undefined}
+                                    title={start() ? new Date(start()!).toLocaleString(language.intl()) : undefined}>
+                                    {start() ? elapsedLabel(elapsed()) : "—"}
+                                  </time>
+                                </Show>
                               </button>
                             )
                           }}

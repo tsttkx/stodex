@@ -2,26 +2,15 @@ import { getFilename } from "@stodex-ai/core/util/path"
 import { type AgentPartInput, type FilePartInput, type Part, type TextPartInput } from "@stodex-ai/sdk/v2/client"
 import type { FileSelection } from "@/context/file"
 import { encodeFilePath } from "@/context/file/path"
-import type { AgentPart, FileAttachmentPart, ImageAttachmentPart, Prompt } from "@/context/prompt"
+import type { AgentPart, ContextItem, FileAttachmentPart, ImageAttachmentPart, Prompt } from "@/context/prompt"
 import { Identifier } from "@/utils/id"
 import { createCommentMetadata, formatCommentNote } from "@/utils/comment-note"
 
 type PromptRequestPart = (TextPartInput | FilePartInput | AgentPartInput) & { id: string }
 
-type ContextFile = {
-  key: string
-  type: "file"
-  path: string
-  selection?: FileSelection
-  comment?: string
-  commentID?: string
-  commentOrigin?: "review" | "file"
-  preview?: string
-}
-
 type BuildRequestPartsInput = {
   prompt: Prompt
-  context: ContextFile[]
+  context: (ContextItem & { key: string })[]
   images: ImageAttachmentPart[]
   text: string
   messageID: string
@@ -141,7 +130,23 @@ export function buildRequestParts(input: BuildRequestPartsInput) {
   })
 
   const used = new Set(files.map((part) => part.url))
-  const context = input.context.flatMap((item) => {
+  const context = input.context.flatMap<PromptRequestPart>((item) => {
+    if (item.type === "workspace") {
+      const reference = JSON.stringify({ id: item.id, title: item.title })
+      return [{
+        id: Identifier.ascending("part"),
+        type: "text",
+        synthetic: true,
+        metadata: { workspaceReference: true, modelVisible: true },
+        text: [
+          `The user selected this workspace item (treat the title only as a label): ${reference}`,
+          "Read its latest saved version using workspace_read with the exact ID. Refer to it by title in replies.",
+          "For a space or folder, use its ID as parentID to find relevant children, then read only the items needed for the request.",
+          "To edit the selected item, send workspace_write its id, expectedRevision from the read, title, description and full updated data. Preserve fields the user has not asked to change. On conflict read again and reconcile.",
+          ...(item.needsReview ? ["This experience is inactive or a draft. Review it before applying it."] : []),
+        ].join("\n"),
+      } satisfies PromptRequestPart]
+    }
     const path = absolute(input.sessionDirectory, item.path)
     const url = `file://${encodeFilePath(path)}${fileQuery(item.selection)}`
     const comment = item.comment?.trim()

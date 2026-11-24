@@ -5,6 +5,7 @@ import { createStore } from "solid-js/store"
 import { createMediaQuery } from "@solid-primitives/media"
 import { Tabs } from "@stodex-ai/ui/tabs"
 import { IconButton } from "@stodex-ai/ui/icon-button"
+import { useWorkbenchText } from "@/components/workbench/copy"
 import { Icon } from "@stodex-ai/ui/icon"
 import { TooltipKeybind } from "@stodex-ai/ui/tooltip"
 import { ResizeHandle } from "@stodex-ai/ui/resize-handle"
@@ -54,6 +55,7 @@ function renderDiff(value: SnapshotFileDiff | VcsFileDiff): value is RenderDiff 
 
 export function SessionSidePanel(props: {
   sourcesPanel?: () => JSX.Element
+  canvasPanel?: () => JSX.Element
   subagentsKind?: "subagents" | "workflows"
   subagentsMount?: (element: HTMLDivElement | undefined) => void
   workbenchTerminals?: boolean
@@ -238,7 +240,9 @@ export function SessionSidePanel(props: {
     previewTab(SESSION_OPEN_FILE_TAB)
     queueMicrotask(() => fileFilter?.focus())
   }
-  const hasDynamicTabs = () => tabs().all().includes("sources") || (isWebInterface(platform) && reviewTab())
+  const canvasText = useWorkbenchText()
+  const hasDynamicTabs = () =>
+    tabs().all().some((tab) => tab === "sources" || tab === "canvas-workflows") || (isWebInterface(platform) && reviewTab())
   const activateTab = (value: string, fromTab = false) => {
     // While Sources or Changes registers, the tab collection can report the old
     // selection. The session owns programmatic changes, the tab strip owns user input.
@@ -398,6 +402,7 @@ export function SessionSidePanel(props: {
                       tab === "sources" ||
                       tab === "subagents" ||
                       tab === "workflows" ||
+                      tab === "canvas-workflows" ||
                       tab.startsWith("browser:") ||
                       tab.startsWith("terminal:")
                     }
@@ -449,7 +454,7 @@ export function SessionSidePanel(props: {
                             kind={
                               tab === "sources"
                                 ? "sources"
-                                : tab === "workflows"
+                                : tab === "workflows" || tab === "canvas-workflows"
                                   ? "workflow"
                                   : tab === "subagents"
                                     ? "subagents"
@@ -466,7 +471,9 @@ export function SessionSidePanel(props: {
                             ? terminalLabel(tab)
                             : tab.startsWith("browser:") && browserLocation(tab)?.title
                               ? browserLocation(tab)?.title
-                              : language.t(
+                              : tab === "canvas-workflows"
+                                ? canvasText("canvasWorkflow")
+                                : language.t(
                                   tab === "sources"
                                     ? "web.sessionCard.sources"
                                     : tab === "workflows"
@@ -592,6 +599,11 @@ export function SessionSidePanel(props: {
                       <Show when={activeTab() === "sources"}>
                         <Tabs.Content value="sources" class="h-full min-h-0 overflow-hidden">
                           {props.sourcesPanel?.()}
+                        </Tabs.Content>
+                      </Show>
+                      <Show when={activeTab() === "canvas-workflows"}>
+                        <Tabs.Content value="canvas-workflows" class="h-full min-h-0 overflow-hidden">
+                          {props.canvasPanel?.()}
                         </Tabs.Content>
                       </Show>
                       <Show when={reviewTab() && props.canReview() && activeTab() === "review"}>

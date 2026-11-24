@@ -1,7 +1,8 @@
 import type { ProgressEvent } from "@stodex-ai/workflow-engine"
 import { requireWorkflowRunId, WORKFLOW_RUN_ID_PATTERN } from "@stodex-ai/workflow-engine/paths"
 import { Effect, Option, Schema } from "effect"
-import { mkdir, readdir, rename, rm } from "node:fs/promises"
+import { Workbench } from "@stodex-ai/schema/workbench"
+import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
 import type { DynamicWorkflowProgressBus, DynamicWorkflowProgressStore, DynamicWorkflowRunProgress } from "./progress"
 
@@ -15,6 +16,7 @@ const StateFile = Schema.Struct({
   run: Schema.Struct({
     runId: Schema.String,
     hostSessionID: Schema.optional(Schema.String),
+    canvas: Schema.optional(Workbench.RunOrigin),
     workflowName: Schema.String,
     status: Schema.Literals(["running", "completed", "failed", "killed"]),
     paused: Schema.optional(Schema.Boolean),
@@ -38,6 +40,7 @@ const StateFile = Schema.Struct({
       sessionId: Schema.optional(Schema.String),
     })),
     agentCount: Schema.Number,
+    nodeTrace: Schema.optional(Schema.Array(Workbench.NodeTrace)),
     returnValue: Schema.optional(Schema.Unknown),
     error: Schema.optional(Schema.String),
     startedAt: Schema.Number,
@@ -59,12 +62,12 @@ export async function writeDynamicWorkflowRun(directory: string, run: DynamicWor
     .catch(() => undefined)
     .then(async () => {
       await mkdir(runDirectory, { recursive: true })
-      await Bun.write(temporary, JSON.stringify({ schemaVersion: SCHEMA_VERSION, run }))
+      await writeFile(path.toNamespacedPath(temporary), JSON.stringify({ schemaVersion: SCHEMA_VERSION, run }))
       // Windows readers can briefly deny replacement. Keep the old snapshot
       // intact and keep this retry inside the per-run ordered write queue.
       for (let attempt = 0; ; attempt++) {
         try {
-          await rename(temporary, target)
+          await rename(path.toNamespacedPath(temporary), path.toNamespacedPath(target))
           break
         } catch (error) {
           if (process.platform !== "win32" || attempt >= 10 ||
@@ -80,19 +83,47 @@ export async function writeDynamicWorkflowRun(directory: string, run: DynamicWor
   })
 }
 
-export async function readDynamicWorkflowRun(directory: string, runId: string) {
+export async function readDynamicWorkflowRun(directory: string, runId: string): Promise<DynamicWorkflowRunProgress | undefined> {
   if (!WORKFLOW_RUN_ID_PATTERN.test(runId)) return
-  const file = Bun.file(path.join(dynamicWorkflowRunsDirectory(directory), runId, STATE_FILE))
-  if (!(await file.exists())) return
-  const parsed = await file.json().catch(() => undefined)
-  const decoded = decodeStateFile(parsed)
+  const file = path.toNamespacedPath(path.join(dynamicWorkflowRunsDirectory(directory), runId, STATE_FILE))
+  const raw = await readFile(file, "utf8").catch(() => undefined)
+  if (!raw) return
+  const parsed = Schema.decodeUnknownOption(Schema.UnknownFromJsonString)(raw)
+  if (Option.isNone(parsed)) return
+  const decoded = decodeStateFile(parsed.value)
   if (Option.isNone(decoded) || decoded.value.run.runId !== runId) return
+  const trace = decoded.value.run.nodeTrace
   return {
     ...decoded.value.run,
     phases: decoded.value.run.phases.map((phase) => ({ ...phase })),
     declaredPhases: [...decoded.value.run.declaredPhases],
     agents: decoded.value.run.agents.map((agent) => ({ ...agent })),
+    nodeTrace: trace?.some(step => !step.address && step.status === "running" && step.startedAt === undefined)
+      ? legacyNodeTrace(trace) : trace?.slice(),
   }
+}
+
+// Legacy snapshots kept individual start/finish events and had no invocation IDs or payloads.
+function legacyNodeTrace(events: readonly Workbench.NodeTrace[]) {
+  const steps: Workbench.NodeTrace[] = []
+  const pending = new Map<string, number[]>()
+  for (const event of events) {
+    const key = event.scope + "/" + event.node
+    const queue = pending.get(key) ?? []
+    if (!event.address && event.status === "running") {
+      // Parallel visits of the same node cannot be timed individually in old event streams.
+      const startedAt = queue.length ? undefined : event.time
+      if (queue.length === 1) steps[queue[0]] = { ...steps[queue[0]], startedAt: undefined }
+      queue.push(steps.length)
+      pending.set(key, queue)
+      steps.push({ ...event, startedAt })
+      continue
+    }
+    const index = event.address || event.status === "skipped" ? undefined : queue.shift()
+    if (index === undefined) steps.push(event)
+    else steps[index] = { ...event, startedAt: queue.length ? undefined : steps[index].startedAt }
+  }
+  return steps
 }
 
 export async function listPersistedDynamicWorkflowRuns(directory: string, limit = KEEP_MAX_RUNS) {
@@ -137,14 +168,37 @@ export function persistDynamicWorkflowRuns(
   store: DynamicWorkflowProgressStore,
   isRunning?: (runId: string) => boolean,
 ) {
-  return bus.subscribe((event: ProgressEvent) => {
-    if (event.type === "log" || event.type === "agent_progress") return
-    const run = store.get(event.runId)
-    if (!run) return
+  const pending = new Map<string, ReturnType<typeof setTimeout>>()
+  const save = (run: DynamicWorkflowRunProgress, terminal: boolean) => {
     void writeDynamicWorkflowRun(directory, run)
       .then(() => {
-        if (event.type === "run_done") return cleanupDynamicWorkflowRuns(directory, KEEP_MAX_RUNS, isRunning)
+        if (terminal) return cleanupDynamicWorkflowRuns(directory, KEEP_MAX_RUNS, isRunning)
       })
       .catch(error => Effect.runSync(Effect.logWarning("failed to persist dynamic workflow run", { runId: run.runId, error })))
+  }
+  const unsubscribe = bus.subscribe((event: ProgressEvent) => {
+    if (event.type === "agent_progress") return
+    const run = store.get(event.runId)
+    if (!run) return
+    if (event.type === "log") {
+      if (!run.nodeTrace?.length || !event.message.startsWith("studio-node ") || pending.has(run.runId)) return
+      pending.set(run.runId, setTimeout(() => {
+        pending.delete(run.runId)
+        save(run, false)
+      }, 200))
+      return
+    }
+    clearTimeout(pending.get(run.runId))
+    pending.delete(run.runId)
+    save(run, event.type === "run_done")
   })
+  return () => {
+    unsubscribe()
+    pending.forEach((timer, id) => {
+      clearTimeout(timer)
+      const run = store.get(id)
+      if (run) save(run, false)
+    })
+    pending.clear()
+  }
 }

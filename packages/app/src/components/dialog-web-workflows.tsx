@@ -114,6 +114,7 @@ export function DialogWebWorkflows(props: {
       .find(
         (request) =>
           !permission.autoResponds(request, sdk.directory) &&
+          request.metadata.workflowKind !== "canvas" &&
           ((request.sessionID === sessionID && request.permission === "workflow.start") ||
             (selected &&
               (request.metadata.workflowID === selected.id ||

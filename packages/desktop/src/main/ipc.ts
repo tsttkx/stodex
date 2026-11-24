@@ -2,14 +2,14 @@ import { execFile } from "node:child_process"
 import { stat } from "node:fs/promises"
 import { basename } from "node:path"
 import { app, BrowserWindow, Notification, clipboard, dialog, ipcMain, shell } from "electron"
-import type { IpcMainEvent, IpcMainInvokeEvent } from "electron"
+import type { IpcMainEvent, IpcMainInvokeEvent, WebContents } from "electron"
 import type { DesktopMenuAction } from "@stodex-ai/app/desktop-menu"
 
 import type { FatalRendererError, ServerReadyData, TitlebarTheme } from "../preload/types"
 import { runDesktopMenuAction } from "./desktop-menu-actions"
 import { assertAttachmentBudget, createPickedFileAuthorizations } from "./attachment-picker"
 import { getStore, removeStoreFileIfEmpty } from "./store"
-import { getPinchZoomEnabled, getWindowID, setPinchZoomEnabled, setTitlebar } from "./windows"
+import { getPinchZoomEnabled, getWindowID, isTrustedRendererEvent, setPinchZoomEnabled, setTitlebar } from "./windows"
 import type { UpdaterController } from "./updater-controller"
 import { createUpdaterSubscriptions } from "./updater-subscriptions"
 
@@ -24,7 +24,7 @@ type Deps = {
   killSidecar: () => Promise<void> | void
   relaunch: () => void
   awaitInitialization: () => Promise<ServerReadyData>
-  consumeInitialDeepLinks: () => Promise<string[]> | string[]
+  consumeInitialDeepLinks: (sender: WebContents) => Promise<string[]> | string[]
   getDefaultServerUrl: () => Promise<string | null> | string | null
   setDefaultServerUrl: (url: string | null) => Promise<void> | void
   isFirstLaunchOnboardingPending: () => Promise<boolean> | boolean
@@ -47,7 +47,7 @@ export function registerIpcHandlers(deps: Deps) {
 
   ipcMain.handle("kill-sidecar", () => deps.killSidecar())
   ipcMain.handle("await-initialization", () => deps.awaitInitialization())
-  ipcMain.handle("consume-initial-deep-links", () => deps.consumeInitialDeepLinks())
+  ipcMain.handle("consume-initial-deep-links", (event) => isTrustedRendererEvent(event) ? deps.consumeInitialDeepLinks(event.sender) : [])
   ipcMain.handle("get-default-server-url", () => deps.getDefaultServerUrl())
   ipcMain.handle("set-default-server-url", (_event: IpcMainInvokeEvent, url: string | null) =>
     deps.setDefaultServerUrl(url),
@@ -190,6 +190,13 @@ export function registerIpcHandlers(deps: Deps) {
     const buffer = Uint8Array.from(image.toPNG()).buffer
     const size = image.getSize()
     return { buffer, width: size.width, height: size.height }
+  })
+
+  ipcMain.handle("write-clipboard-text", (event, text: unknown) => {
+    if (!isTrustedRendererEvent(event)) throw new Error("Clipboard access requires the Stodex main window")
+    if (typeof text !== "string") throw new TypeError("Clipboard text must be a string")
+    clipboard.writeText(text)
+    if (clipboard.readText() !== text) throw new Error("The system clipboard did not accept the text")
   })
 
   ipcMain.on("show-notification", (_event: IpcMainEvent, title: string, body?: string) => {

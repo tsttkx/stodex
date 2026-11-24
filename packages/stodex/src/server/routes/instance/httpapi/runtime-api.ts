@@ -23,6 +23,7 @@ import { WorkspaceApi } from "./groups/workspace"
 import { WebInsightsApi } from "./groups/web-insights"
 import { WebSessionContextPlanApi } from "./groups/web-session-context-plan"
 import { WebMemoryApi } from "./groups/web-memory"
+import { WorkbenchApi } from "./groups/workbench"
 import { WebHooksApi } from "./groups/web-hooks"
 import { GlobalApi } from "./groups/global"
 import { NativeApi } from "./groups/native"
@@ -62,5 +63,6 @@ export const InstanceHttpApi = HttpApi.make("stodex-instance")
   .addHttpApi(WebInsightsApi)
   .addHttpApi(WebSessionContextPlanApi)
   .addHttpApi(WebMemoryApi)
+  .addHttpApi(WorkbenchApi)
   .addHttpApi(WebHooksApi)
   .middleware(SchemaErrorMiddleware)

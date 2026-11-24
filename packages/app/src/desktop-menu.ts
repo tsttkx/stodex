@@ -1,6 +1,8 @@
 export type DesktopMenuPlatform = "macos" | "windows"
 
 export type DesktopMenuAction =
+  | "app.about"
+  | "app.quit"
   | "app.checkForUpdates"
   | "app.relaunch"
   | "edit.undo"
@@ -158,7 +160,13 @@ export const DESKTOP_MENU: DesktopMenu[] = [
       { type: "item", label: "Zoom In", action: "view.zoomIn", role: "zoomIn", accelerator: { windows: "Ctrl++" } },
       { type: "item", label: "Zoom Out", action: "view.zoomOut", role: "zoomOut", accelerator: { windows: "Ctrl+-" } },
       { type: "separator" },
-      { type: "item", label: "Toggle Full Screen", action: "view.toggleFullscreen", role: "togglefullscreen" },
+      {
+        type: "item",
+        label: "Toggle Full Screen",
+        action: "view.toggleFullscreen",
+        role: "togglefullscreen",
+        accelerator: { windows: "F11" },
+      },
     ],
   },
   {
@@ -200,7 +208,11 @@ export const DESKTOP_MENU: DesktopMenu[] = [
     id: "help",
     label: "Help",
     items: [
-      { type: "item", label: "Stodex Documentation", href: "https://github.com/tsttkx/tech/tree/dev/packages/web/src/content/docs" },
+      {
+        type: "item",
+        label: "Stodex Documentation",
+        href: "https://github.com/tsttkx/tech/tree/dev/packages/web/src/content/docs",
+      },
       { type: "item", label: "Support Forum", href: "https://github.com/tsttkx/tech/issues" },
       { type: "item", label: "Export Logs...", command: "logs.export" },
       { type: "separator" },

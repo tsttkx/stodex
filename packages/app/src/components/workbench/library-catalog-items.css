@@ -1,0 +1,170 @@
+.wb-items.wb-catalog-items {
+  container: library-catalog / inline-size;
+  min-width: 0;
+}
+
+.wb-items.wb-catalog-items[data-view="list"] {
+  display: block;
+}
+
+.wb-catalog-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  text-align: start;
+  font-size: 13px;
+}
+
+.wb-catalog-table col:nth-child(2) { width: 20%; }
+.wb-catalog-table col:nth-child(3) { width: 14%; }
+
+.wb-catalog-table :is(th, td) {
+  border-block-end: 1px solid color-mix(in srgb, var(--wb-line) 72%, transparent);
+  padding-inline: 12px;
+  text-align: start;
+}
+
+.wb-catalog-table th {
+  padding-block: 11px;
+  color: var(--wb-muted);
+  font-size: 12px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-catalog-table td:first-child { padding: 0; }
+.wb-catalog-table tbody tr:last-child td { border-block-end: 0; }
+.wb-catalog-table tbody tr { cursor: pointer; }
+.wb-catalog-table tbody tr:is(:hover, :focus-within) {
+  background: light-dark(#eff1f3, #25282c);
+}
+
+.wb-catalog-table tbody tr:has(.wb-catalog-name:focus-visible) {
+  outline: 2px solid var(--border-focus);
+  outline-offset: -2px;
+}
+
+.wb-page .wb-catalog-table .wb-catalog-name {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 49px;
+  width: 100%;
+  padding-inline: 12px;
+  text-align: start;
+}
+
+.wb-page .wb-catalog-table .wb-catalog-name:hover { background: transparent; }
+.wb-page .wb-catalog-table .wb-catalog-name:focus-visible { outline: 0; }
+
+.wb-catalog-file-badge {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  box-sizing: border-box;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--wb-line);
+  border-radius: 9px;
+  background: var(--wb-paper);
+  color: var(--text-base);
+}
+
+.wb-catalog-file-badge[data-icon="file"] { color: light-dark(#3a6bb4, #a4c1fb); }
+.wb-catalog-file-badge[data-page] { color: light-dark(#2666af, #91bdf6); }
+.wb-catalog-file-badge[data-icon="slides"] { color: light-dark(#bd4b38, #f3a28d); }
+.wb-catalog-file-badge[data-icon="sheet"] { color: light-dark(#2f7c5f, #87c4a8); }
+.wb-catalog-file-badge[data-icon="image"] { color: light-dark(#7055a6, #c4afea); }
+
+.wb-catalog-source {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.wb-catalog-source > svg { color: var(--text-base); }
+
+.wb-catalog-title,
+.wb-catalog-metadata,
+.wb-catalog-source > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-catalog-metadata { color: var(--wb-muted); }
+.wb-catalog-table .wb-catalog-metadata { font-size: 12px; }
+.wb-catalog-favorite { flex: 0 0 auto; color: var(--wb-muted); }
+
+.wb-items.wb-catalog-items[data-view="grid"] {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 188px), 1fr));
+  gap: 14px;
+}
+
+.wb-page .wb-catalog-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--wb-line);
+  border-radius: 12px;
+  padding: 0;
+  text-align: start;
+  overflow: hidden;
+}
+
+.wb-page .wb-catalog-card:hover:not(:disabled) { border-color: var(--border-weak-base); }
+
+.wb-catalog-card-icon {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 2;
+  background: var(--wb-tint);
+  color: var(--wb-muted);
+}
+
+.wb-catalog-card-body {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  padding: 12px;
+  min-width: 0;
+}
+
+.wb-catalog-card .wb-catalog-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-strong);
+  font-weight: 550;
+}
+
+.wb-catalog-card .wb-catalog-metadata,
+.wb-catalog-card-meta {
+  color: var(--wb-muted);
+  font-size: 12px;
+}
+
+.wb-catalog-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 8px;
+}
+
+@container library-catalog (max-width: 480px) {
+  .wb-catalog-table :is(th, td),
+  .wb-page .wb-catalog-table .wb-catalog-name { padding-inline: 7px; }
+  .wb-catalog-table td:first-child { padding: 0; }
+  .wb-page .wb-catalog-table .wb-catalog-name { gap: 5px; }
+  .wb-catalog-file-badge { width: 28px; height: 28px; }
+  .wb-catalog-source { gap: 4px; }
+  .wb-catalog-table th, .wb-catalog-table .wb-catalog-metadata { font-size: 11px; }
+  .wb-catalog-items[data-columns="activity"] col:nth-child(2) { width: 21%; }
+  .wb-catalog-items[data-columns="activity"] col:nth-child(3) { width: 31%; }
+  .wb-catalog-items[data-columns="slides"] col:nth-child(2) { width: 32%; }
+  .wb-catalog-items[data-columns="slides"] col:nth-child(3) { width: 19%; }
+}

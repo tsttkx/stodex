@@ -1,0 +1,258 @@
+/* Share surface colors with the workflow canvas and portalled workbench sheets. */
+.wb-page:is([data-page="library"], [data-page="workflows"]),
+.wb-library-menu,
+body:has(.wb-page:is([data-page="library"], [data-page="workflows"])) .wb-sheet-layer {
+  --wb-paper: light-dark(#fff, #202020);
+  --wb-line: light-dark(#ebebeb, #383838);
+  --wb-focus-line: light-dark(#888, #aaa);
+  --wb-muted: light-dark(#737373, #adadad);
+  --wb-tint: light-dark(#f5f5f5, #2c2c2c);
+  --wb-selected: light-dark(#efefef, #353535);
+  --wb-ink: light-dark(#1b1b1b, #ededed);
+  --wb-floating-shadow: 0 7px 18px -4px rgb(0 0 0 / 11%), 0 1px 3px rgb(0 0 0 / 3%);
+  --wb-tool-shadow: 0 2px 8px rgb(0 0 0 / 4%);
+}
+
+.wb-page[data-page="workflows"] {
+  color: var(--wb-ink);
+
+  .wb-column { max-width: 1440px; padding: 34px clamp(18px, 5vw, 80px) 64px; }
+  .wb-heading h1 { font-size: 24px; letter-spacing: -.02em; }
+  .wb-heading .wb-primary { min-height: 34px; padding: 0 15px; border-radius: 999px; background: var(--wb-ink); color: var(--wb-paper); }
+  .wb-heading .wb-primary:hover:not(:disabled) { background: light-dark(#333, #d9d9d9); }
+  .wb-items .wb-item { background: var(--wb-paper); border-radius: 15px; box-shadow: var(--wb-tool-shadow); }
+  .wb-items .wb-item:hover { transform: none; box-shadow: var(--wb-floating-shadow); }
+}
+
+.wb-page[data-page="library"] {
+  color: var(--wb-ink);
+
+  .wb-navigation {
+    padding-inline: 8px;
+    background: light-dark(#fcfcfc, #1c1c1c);
+  }
+  .wb-navigation button { gap: 9px; border-radius: 9px; }
+  .wb-navigation :is(.wb-nav-file, .wb-library-trash) { font-size: 13px; }
+  .wb-navigation button:is(.selected, [aria-current="true"]) { background: var(--wb-selected); }
+  .wb-nav-spaces-heading { color: var(--wb-muted); }
+
+  :is(.wb-primary, .wb-secondary, .wb-space-switcher, .wb-library-filename, .wb-add-reference-photo) {
+    border-radius: 999px;
+    font-weight: 500;
+  }
+  .wb-primary { background: light-dark(#1b1b1b, #eee); color: var(--wb-paper); }
+  .wb-primary:hover:not(:disabled) { background: light-dark(#333, #d9d9d9); }
+  .wb-secondary { background: var(--wb-paper); }
+  :is(.wb-space-tab-list, .wb-catalog-tabs, .wb-catalog-view) button { border-radius: 999px; }
+  :is(.wb-space-tab-list, .wb-catalog-tabs, .wb-catalog-view) button:is([aria-selected="true"], [aria-pressed="true"]) {
+    background: var(--wb-selected);
+    color: var(--wb-ink);
+  }
+  .wb-catalog-table tbody tr:is(:hover, :focus-within) { background: var(--wb-tint); }
+  .wb-catalog-table th { color: var(--wb-muted); font-weight: 400; }
+  .wb-catalog-file-badge { border-radius: 9px; background: var(--wb-paper); }
+  :is(.wb-catalog-card, .wb-image-gallery-tile) {
+    border: 1px solid var(--wb-line);
+    border-radius: 15px;
+    box-shadow: var(--wb-tool-shadow);
+    background: var(--wb-paper);
+  }
+  .wb-template-cover { border-color: var(--wb-line); border-radius: 12px; }
+  .wb-search { border-color: var(--wb-line); border-radius: 999px; background: var(--wb-paper); }
+  .wb-search:focus-within { border-color: var(--wb-focus-line); }
+  .wb-search input::placeholder { color: var(--wb-muted); }
+
+  :is(.wb-slide-rail, .wb-history-panel, .wb-page-slash-menu, .wb-page-mention, .wb-page-proposal) {
+    background: var(--wb-paper);
+    border: 1px solid var(--wb-line);
+    border-radius: 16px;
+    box-shadow: var(--wb-floating-shadow);
+  }
+  :is(.wb-inline-tools, .wb-page-title-menu, .wb-selection-tools, .wb-slide-format, .wb-image-block-actions) {
+    background: var(--wb-paper);
+    border: 1px solid var(--wb-line);
+    border-radius: 999px;
+    box-shadow: var(--wb-tool-shadow);
+  }
+  :is(.wb-review-toolbar-button, .wb-history-tool, .wb-pane-switch) {
+    border-radius: 9px;
+  }
+  .wb-pane-switch:is(:hover, [aria-expanded="true"]) { background: var(--wb-selected); }
+  .wb-page-slash-option, .wb-page-mention .prompt-mention-option { border-radius: 9px; }
+  .wb-page-slash-option[data-active], .wb-page-mention .prompt-mention-option[data-active] { background: var(--wb-selected); }
+  .wb-page-slash-label, .wb-page-slash-hint { color: var(--wb-muted); }
+  .wb-library-toolbar {
+    min-height: 48px;
+    padding: 6px 12px;
+    background: var(--wb-paper);
+    border-block-end: 1px solid var(--wb-line);
+  }
+  .wb-library-tools > button, .wb-inline-tools > button { border-radius: 9px; }
+  .wb-reference-tabs { background: var(--wb-paper); border-color: var(--wb-line); }
+  .wb-reference-tabs [role="tab"][aria-selected="true"] { border-radius: 9px; background: var(--wb-paper); }
+  .wb-workbook-footer { background: var(--wb-paper); border-color: var(--wb-line); }
+  .wb-workbook-footer select { border-radius: 9px; }
+}
+
+.web-file-actions-menu.wb-library-menu {
+  color: var(--wb-ink);
+  background: var(--wb-paper);
+  border: 1px solid var(--wb-line);
+  border-radius: 16px;
+  padding: 5px 7px;
+  box-shadow: var(--wb-floating-shadow);
+  max-height: min(70dvh, var(--kb-popper-content-available-height, 70dvh));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+
+  [data-component="menu-v2-item"] {
+    --menu-v2-fg: var(--wb-ink);
+    --menu-v2-hover: var(--wb-selected);
+    min-height: 32px;
+    height: auto;
+    border-radius: 8px;
+    padding-inline: 5px;
+    cursor: pointer;
+  }
+  [data-slot="menu-v2-item-content"] { gap: 9px; font-size: 13px; line-height: 18px; font-weight: 400; }
+  [data-slot="menu-v2-group-label"] { height: 28px; padding-inline: 5px; font-size: 13px; font-weight: 400; color: var(--wb-muted); }
+  [data-slot="menu-v2-separator"] { width: auto; margin: 4px 0; background: var(--wb-line); }
+  [data-slot="menu-v2-item-shortcut"] { color: var(--wb-muted); }
+  [data-disabled] { cursor: default; }
+}
+
+body:has(.wb-page:is([data-page="library"], [data-page="workflows"])) .wb-sheet-layer {
+  .wb-sheet { border-radius: 18px; border: 1px solid var(--wb-line); box-shadow: var(--wb-floating-shadow); background: var(--wb-paper); }
+  .wb-sheet-backdrop { background: rgb(0 0 0 / 16%); }
+  .wb-sheet header h2 { color: var(--wb-ink); font-size: 16px; font-weight: 600; }
+  .wb-sheet header button { border-radius: 8px; color: var(--wb-muted); }
+  :is(.wb-primary, .wb-secondary) { border-radius: 999px; }
+  :is(input, textarea, select):not([type="checkbox"], [type="radio"], [type="file"], [type="color"]) {
+    background: var(--wb-paper);
+    border: 1px solid var(--wb-line);
+    border-radius: 10px;
+    &:focus-visible {
+      border-color: var(--wb-focus-line);
+      outline: none;
+      @media (forced-colors: active) {
+        outline: 1px solid Highlight;
+        outline-offset: -1px;
+      }
+    }
+  }
+  .wb-primary { background: light-dark(#1b1b1b, #eee); color: var(--wb-paper); }
+}
+
+
+[data-slot="dialog-content"]:has(.wb-picker-dialog) {
+  background: light-dark(#fff, #202020);
+  border: 1px solid light-dark(#ebebeb, #383838);
+  border-radius: 16px;
+  box-shadow: 0 7px 18px -4px rgb(0 0 0 / 11%);
+}
+:is(.wb-picker-dialog, .wb-tab-picker) .prompt-mention-option {
+  min-height: 32px;
+  gap: 9px;
+  border-radius: 8px;
+}
+:is(.wb-picker-dialog, .wb-tab-picker) .prompt-mention-option[data-active] {
+  background: light-dark(#efefef, #353535);
+}
+
+/* Chromium keeps keyboard navigation and exposes these as native comboboxes. */
+@supports (appearance: base-select) {
+  :is(.wb-page[data-page="library"], body:has(.wb-page[data-page="library"]) .wb-sheet-layer) select,
+  :is(.wb-page[data-page="library"], body:has(.wb-page[data-page="library"]) .wb-sheet-layer) select::picker(select) {
+    appearance: base-select;
+  }
+  :is(.wb-page[data-page="library"], body:has(.wb-page[data-page="library"]) .wb-sheet-layer) select {
+    align-items: center;
+    gap: 8px;
+    &::picker-icon { font-size: 11px; color: var(--wb-muted); }
+    &::picker(select) {
+      margin-block: 4px;
+      max-height: min(50dvh, 320px);
+      padding: 5px;
+      border: 1px solid var(--wb-line);
+      border-radius: 14px;
+      background: var(--wb-paper);
+      color: var(--wb-ink);
+      box-shadow: var(--wb-floating-shadow);
+    }
+    option {
+      min-height: 31px;
+      padding: 5px 8px;
+      border-radius: 8px;
+      font-size: 13px;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    option:is(:hover, :focus-visible, :checked) { background: var(--wb-selected); }
+    option::checkmark { order: 1; margin-inline-start: auto; }
+  }
+}
+
+.wb-md-formatbar {
+  position: fixed;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 0;
+  padding: 3px;
+  width: max-content;
+  white-space: nowrap;
+  max-width: calc(100vw - 12px);
+  border: 1px solid var(--wb-line);
+  border-radius: 12px;
+  background: var(--wb-paper);
+  color: var(--wb-ink);
+  box-shadow: var(--wb-floating-shadow);
+}
+.wb-md-formatbar button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  padding-inline: 6px;
+  font-size: 13px;
+}
+.wb-md-formatbar b { font-size: 12px; font-weight: 650; }
+.wb-md-formatbar i { font: italic 13px Georgia, serif; }
+.wb-md-formatbar svg { width: 14px; height: 14px; }
+.wb-md-formatbar button[aria-haspopup="menu"] { padding-inline: 7px; gap: 3px; }
+.wb-md-formatbar button[aria-haspopup="menu"] svg { width: 12px; }
+.web-file-actions-menu.wb-library-menu.wb-md-style-menu {
+  width: 200px;
+  max-width: calc(100vw - 16px);
+  padding: 4px;
+  border-radius: 14px;
+}
+.web-file-actions-menu.wb-md-style-menu [data-component="menu-v2-item"] {
+  --menu-v2-accent: var(--wb-ink);
+  height: 28.5px;
+  min-height: 28.5px;
+  padding-inline: 8px;
+}
+.wb-md-formatbar button:is(:hover, [aria-expanded="true"]) { background: var(--wb-tint); }
+.wb-md-formatbar button[aria-pressed="true"] { background: light-dark(#e9f0fd, #283950); color: light-dark(#2463bd, #9bc2ff); }
+
+.wb-page[data-page="library"] .wb-space-type-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  align-items: center;
+  margin-block: 8px 18px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.wb-space-type-tabs > button {
+  flex: 0 0 auto;
+  min-height: 36px;
+  padding-inline: 16px;
+  white-space: nowrap;
+  font-size: 13px;
+}
+.wb-space-type-tabs > button[aria-pressed="true"] { font-weight: 500; }

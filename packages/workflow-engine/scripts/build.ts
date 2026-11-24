@@ -1,4 +1,4 @@
-import { mkdir, rm } from 'node:fs/promises'
+import { cp, mkdir, rm } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = new URL('../', import.meta.url)
@@ -19,4 +19,5 @@ if (exitCode !== 0) {
   process.exit(exitCode)
 }
 
+await cp(new URL('src/engine/assets/', ROOT), new URL('engine/assets/', DIST), { recursive: true })
 console.log('✓ build complete')

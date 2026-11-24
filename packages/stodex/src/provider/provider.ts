@@ -4,6 +4,7 @@ import { ModelV2 } from "@stodex-ai/core/model"
 import { ProviderV2 } from "@stodex-ai/core/provider"
 import type { ModelsDev } from "@stodex-ai/core/models-dev"
 import { optional } from "@stodex-ai/core/schema"
+import { publicProviderSettings } from "@stodex-ai/server/credential-response"
 import { mapValues } from "remeda/operations/mapValues"
 import { mergeDeep } from "remeda/operations/mergeDeep"
 import { sortBy } from "remeda/operations/sortBy"
@@ -129,7 +130,14 @@ export type ConfigProvidersResult = Types.DeepMutable<Schema.Schema.Type<typeof 
 
 export function toPublicInfo(provider: Info): Info {
   return JSON.parse(
-    JSON.stringify(provider, (_, value) => {
+    JSON.stringify({
+      ...provider,
+      key: undefined,
+      options: publicProviderSettings(provider.options),
+      models: Object.fromEntries(Object.entries(provider.models).map(([id, model]) => [id, {
+        ...model, options: publicProviderSettings(model.options), headers: {},
+      }])),
+    }, (_, value) => {
       if (typeof value === "function" || typeof value === "symbol" || value === undefined) return undefined
       if (typeof value === "bigint") return value.toString()
       return value

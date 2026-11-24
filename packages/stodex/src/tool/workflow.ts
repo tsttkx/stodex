@@ -1,5 +1,6 @@
 import { Parameters } from "./workflow-schema"
 export { Parameters } from "./workflow-schema"
+import type { EventV2 } from "@stodex-ai/core/event"
 import { DynamicWorkflowEvent } from "@stodex-ai/schema/dynamic-workflow-event"
 import type { WorkflowInput } from "@stodex-ai/workflow-engine"
 import DESCRIPTION from "./workflow.txt"
@@ -20,7 +21,6 @@ import {
   isDynamicWorkflowInteractive,
 } from "@/dynamic-workflow/permission"
 
-
 export const WorkflowTool = Tool.define(
   "workflow",
   Effect.gen(function* () {
@@ -30,128 +30,147 @@ export const WorkflowTool = Tool.define(
     const events = yield* EventV2Bridge.Service
     const flags = yield* RuntimeFlags.Service
 
-    return {
-      description: DESCRIPTION,
-      parameters: Parameters,
-      execute: (params: Schema.Schema.Type<typeof Parameters>, ctx: Tool.Context) =>
-        Effect.gen(function* () {
-          const instance = yield* InstanceState.context
-          const bridge = yield* EffectBridge.make()
-          if ([params.name, params.title, params.description].some(isStaticWorkflowLabel)) {
-            return yield* Effect.fail(
-              new Error(
-                'The workflow tool launches Dynamic Workflow only, but this invocation is labeled Static Workflow. Start Static Workflow with coordinator_execution, run intake/architect planning, then use coordinator_control({ action: "resume" }). Do not disguise a Dynamic JavaScript run by naming it static.',
-              ),
-            )
-          }
-          const { getDynamicWorkflowRuntime } = yield* Effect.promise(() => import("@/dynamic-workflow/runtime"))
-          const runtime = getDynamicWorkflowRuntime(instance.directory)
-          const prepared = yield* Effect.tryPromise({
-            try: () => runtime.prepare(params as WorkflowInput),
-            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
-          })
-          const session = yield* sessions.get(ctx.sessionID)
-          const interactive =
-            ctx.extra?.dynamicWorkflowInteractive === true ||
-            isDynamicWorkflowInteractive(flags.client, prepared.grantKey, session.permission ?? [])
-          if (
-            !interactive &&
-            Permission.evaluate("workflow.start", prepared.grantKey, session.permission ?? []).action !== "allow"
-          ) {
-            return yield* Effect.fail(
-              new DynamicWorkflowPermissionRequiredError({
-                workflowID: prepared.workflowID,
-                permission: "workflow.start",
-                patterns: [prepared.grantKey],
-                toolID: "workflow",
-              }),
-            )
-          }
-          if (interactive) {
-            yield* ctx.ask({
-              permission: "workflow.start",
-              patterns: [prepared.grantKey],
-              always: [prepared.grantKey],
-              metadata: {
-                description: prepared.description ?? prepared.workflowName,
-                approvalScope: DYNAMIC_WORKFLOW_APPROVAL_SCOPE,
-                approvalSessionID: ctx.sessionID,
-                dynamicWorkflow: true,
-                workflowKind: "dynamic",
-                workflowID: prepared.workflowID,
-                sourceHash: prepared.sourceHash,
-                capabilityHash: prepared.capabilityHash,
-              },
-            })
-          }
-          const ops = ctx.extra?.promptOps as TaskPromptOps | undefined
-          const adapted = ctx.extra?.workflowHost as Pick<DynamicWorkflowHost, "task" | "notifyFinished"> | undefined
-          if (!ops && !adapted)
-            return yield* Effect.fail(new Error("WorkflowTool requires a session execution boundary"))
-          const host: DynamicWorkflowHost = {
-            task: adapted?.task ?? task,
-            bridge,
-            context: ctx,
-            sessions,
-            interactive,
-            publishUpdated(runId) {
-              bridge.fork(
-                events
-                  .publish(DynamicWorkflowEvent.Event.Updated, {
-                    directory: instance.directory,
-                    runId,
-                  })
-                  .pipe(Effect.ignore),
-              )
-            },
-            notifyFinished(run, message) {
-              if (adapted) return adapted.notifyFinished(run, message)
-              bridge.fork(
-                notifyDynamicWorkflowMainAgent({
-                  sessions,
-                  ops: ops!,
-                  sessionID: ctx.sessionID,
-                  agent: ctx.agent,
-                  message,
-                }).pipe(
-                  Effect.catchCause((cause) =>
-                    Effect.logError("failed to notify main agent after Dynamic Workflow finished", {
-                      runId: run.runId,
-                      sessionID: ctx.sessionID,
-                      cause: Cause.pretty(cause),
-                    }),
-                  ),
-                ),
-              )
-            },
-          }
-          const result = yield* Effect.tryPromise({
-            try: () => runtime.launch(prepared, host),
-            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
-          })
-          return {
-            title: prepared.workflowName,
-            metadata: {
-              runId: result.runId,
-              workflowName: prepared.workflowName,
-              description: prepared.description,
-              scriptPath: result.scriptPath,
-              sessionTurnBoundary: true,
-            },
-            output: [
-              `Dynamic Workflow "${prepared.workflowName}" started in the background.`,
-              `workflow: ${prepared.workflowName}`,
-              `run_id: ${result.runId} (internal control ID; refer to the workflow by its name when replying to the user)`,
-              `script: ${result.scriptPath ?? "inline script"}`,
-              "",
-              "Completion will be reported automatically. Do not poll or wait; yield control to the user now.",
-              "Use /workflow for live progress and controls.",
-            ].join("\n"),
-          }
-        }).pipe(Effect.orDie),
-    }
+    return workflowDefinition({ sessions, events, client: flags.client, task })
   }),
 )
+
+export function workflowDefinition(input: {
+  sessions: Session.Interface
+  events: Pick<EventV2.Interface, "publish">
+  client: string
+  task?: DynamicWorkflowHost["task"]
+}) {
+  const sessions = input.sessions
+  const events = input.events
+  return {
+    description: DESCRIPTION,
+    parameters: Parameters,
+    execute: (params: Schema.Schema.Type<typeof Parameters>, ctx: Tool.Context) =>
+      Effect.gen(function* () {
+        const instance = yield* InstanceState.context
+        const bridge = yield* EffectBridge.make()
+        if ([params.name, params.title, params.description].some(isStaticWorkflowLabel)) {
+          return yield* Effect.fail(
+            new Error(
+              'The workflow tool launches Dynamic Workflow only, but this invocation is labeled Static Workflow. Start Static Workflow with coordinator_execution, run intake/architect planning, then use coordinator_control({ action: "resume" }). Do not disguise a Dynamic JavaScript run by naming it static.',
+            ),
+          )
+        }
+        const { getDynamicWorkflowRuntime } = yield* Effect.promise(() => import("@/dynamic-workflow/runtime"))
+        const runtime = getDynamicWorkflowRuntime(instance.directory)
+        const prepared = yield* Effect.tryPromise({
+          try: () => runtime.prepare(params as WorkflowInput),
+          catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+        })
+        const adapted = ctx.extra?.workflowHost as Pick<DynamicWorkflowHost, "task" | "notifyFinished" | "authorizeHttp" | "canvasConversationID"> | undefined
+        if (!adapted?.authorizeHttp && prepared.script.startsWith("// Stodex visual workflow ")) {
+          const { canvasRunOrigin } = yield* Effect.promise(() => import("@/workbench/workflow"))
+          if (canvasRunOrigin(prepared.script)) return yield* Effect.fail(new Error("Launch this published canvas with canvas_workflow_run"))
+        }
+        const session = yield* sessions.get(ctx.sessionID)
+        const interactive =
+          ctx.extra?.dynamicWorkflowInteractive === true ||
+          isDynamicWorkflowInteractive(input.client, prepared.grantKey, session.permission ?? [])
+        if (
+          !interactive &&
+          Permission.evaluate("workflow.start", prepared.grantKey, session.permission ?? []).action !== "allow"
+        ) {
+          return yield* Effect.fail(
+            new DynamicWorkflowPermissionRequiredError({
+              workflowID: prepared.workflowID,
+              permission: "workflow.start",
+              patterns: [prepared.grantKey],
+              toolID: "workflow",
+            }),
+          )
+        }
+        if (interactive) {
+          yield* ctx.ask({
+            permission: "workflow.start",
+            patterns: [prepared.grantKey],
+            always: [prepared.grantKey],
+            metadata: {
+              description: prepared.description ?? prepared.workflowName,
+              approvalScope: DYNAMIC_WORKFLOW_APPROVAL_SCOPE,
+              approvalSessionID: ctx.sessionID,
+              dynamicWorkflow: true,
+              workflowKind: adapted?.authorizeHttp ? "canvas" : "dynamic",
+              workflowName: prepared.workflowName,
+              workflowID: prepared.workflowID,
+              sourceHash: prepared.sourceHash,
+              capabilityHash: prepared.capabilityHash,
+            },
+          })
+        }
+        const ops = ctx.extra?.promptOps as TaskPromptOps | undefined
+        const task = adapted?.task ?? input.task
+        if (!task || (!ops && !adapted))
+          return yield* Effect.fail(new Error("WorkflowTool requires a session execution boundary"))
+        const host: DynamicWorkflowHost = {
+          task,
+          bridge,
+          context: ctx,
+          sessions,
+          interactive,
+          authorizeHttp: adapted?.authorizeHttp,
+          canvasConversationID: adapted?.canvasConversationID,
+          publishUpdated(runId) {
+            bridge.fork(
+              events
+                .publish(DynamicWorkflowEvent.Event.Updated, {
+                  directory: instance.directory,
+                  runId,
+                })
+                .pipe(Effect.ignore),
+            )
+          },
+          notifyFinished(run, message) {
+            if (adapted) return adapted.notifyFinished(run, message)
+            bridge.fork(
+              notifyDynamicWorkflowMainAgent({
+                sessions,
+                ops: ops!,
+                sessionID: ctx.sessionID,
+                agent: ctx.agent,
+                message,
+              }).pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logError("failed to notify main agent after Dynamic Workflow finished", {
+                    runId: run.runId,
+                    sessionID: ctx.sessionID,
+                    cause: Cause.pretty(cause),
+                  }),
+                ),
+              ),
+            )
+          },
+        }
+        const result = yield* Effect.tryPromise({
+          try: () => runtime.launch(prepared, host),
+          catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+        })
+        return {
+          title: prepared.workflowName,
+          metadata: {
+            runId: result.runId,
+            workflowName: prepared.workflowName,
+            description: prepared.description,
+            scriptPath: result.scriptPath,
+            sessionTurnBoundary: true,
+          },
+          output: [
+            `Dynamic Workflow "${prepared.workflowName}" started in the background.`,
+            `workflow: ${prepared.workflowName}`,
+            `run_id: ${result.runId} (internal control ID; refer to the workflow by its name when replying to the user)`,
+            `script: ${result.scriptPath ?? "inline script"}`,
+            "",
+            "Completion will be reported automatically. Do not poll or wait; yield control to the user now.",
+            "Use /workflow for live progress and controls.",
+          ].join("\n"),
+        }
+      }).pipe(Effect.orDie),
+  }
+}
 
 export type WorkflowDefinition = Tool.InferDef<typeof WorkflowTool>
 

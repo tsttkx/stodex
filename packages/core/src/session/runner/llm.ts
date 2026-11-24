@@ -1,3 +1,4 @@
+import { Workbench } from "@stodex-ai/schema/workbench"
 import {
   LLM,
   LLMClient,
@@ -1416,7 +1417,7 @@ const layer = Layer.effect(
               id: childID,
               isolation: spawn.isolation,
               parent: session,
-              prompt: Prompt.make({ text: spawn.prompt }),
+              prompt: Prompt.make({ text: spawn.prompt, system: spawn.system, files: spawn.files }),
               ...(memberSubagent ? { contextMode: "fresh" as const } : { teamMemberName: spawn.name }),
               cacheSafeParams: {
                 ...cacheSafeParams,
@@ -2012,6 +2013,7 @@ const layer = Layer.effect(
       const checklistInput = querySource === "repl_main_thread" && !session.parentID
         ? ToolGuidance.placeChecklist(messagesWithMCPInstructions, historyMessages, checklist)
         : { messages: messagesWithMCPInstructions, placement: undefined }
+      const workflowGeneration = Workbench.workflowSampling(session.metadata?.dynamicWorkflow)
       const request = yield* sessionPlugin.transformRequest({
         sessionID: session.id,
         agent: agent.id,
@@ -2029,7 +2031,7 @@ const layer = Layer.effect(
           thinking,
           effort,
           http: anthropicBeta ? { headers: { "anthropic-beta": anthropicBeta } } : undefined,
-          generation: maxOutputTokensOverride === undefined ? undefined : { maxTokens: maxOutputTokensOverride },
+          generation: maxOutputTokensOverride === undefined && !workflowGeneration ? undefined : { ...workflowGeneration, maxTokens: maxOutputTokensOverride },
           providerOptions: {
             openai: { promptCacheKey: cacheSafeParams.toolUseContext.promptCacheKey },
             ...(taskBudget === undefined ? {} : { anthropic: { taskBudget } }),

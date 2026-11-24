@@ -124,7 +124,7 @@ function WebPageLink(props: { input: FileLinkInput }) {
   const [state, setState] = createStore({ iconFailed: false })
   return (
     <HoverCard openDelay={250} closeDelay={150} placement="top-start" gutter={6}>
-      <HoverCard.Trigger class="web-page-link" href={props.input.href} target="_blank" rel="noopener noreferrer">
+      <HoverCard.Trigger class="web-page-link external-link" href={props.input.href} target="_blank" rel="noopener noreferrer">
         <Show when={props.input.code} fallback={props.input.title}>
           <code>{props.input.title}</code>
         </Show>
@@ -148,7 +148,7 @@ function WebPageLink(props: { input: FileLinkInput }) {
             </span>
             <span>{url()?.hostname ?? props.input.href}</span>
           </span>
-          <a href={props.input.href} target="_blank" rel="noopener noreferrer">
+          <a class="external-link" href={props.input.href} target="_blank" rel="noopener noreferrer">
             {language.t("web.link.open")}
             <svg
               width="14"

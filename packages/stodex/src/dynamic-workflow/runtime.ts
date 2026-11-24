@@ -21,6 +21,7 @@ import type { Shape } from "@/effect/bridge"
 import type { Session } from "@/session/session"
 import type { TaskTool } from "@/tool/task"
 import type { Tool } from "@/tool/tool"
+import type { Workbench } from "@stodex-ai/schema/workbench"
 import type { DynamicWorkflowProgressBus, DynamicWorkflowRunProgress } from "./progress"
 import { getDynamicWorkflowState, listDynamicWorkflowNames } from "./state"
 import {
@@ -54,12 +55,15 @@ export type DynamicWorkflowHost = {
   context: Tool.Context
   sessions: Session.Interface
   interactive: boolean
+  canvasConversationID?: string
+  authorizeHttp?: (request: { runId: string; method: string; url: string }, signal: AbortSignal) => Promise<void>
   publishUpdated: (runId: string) => void
   notifyFinished: (run: DynamicWorkflowRunProgress, message: string) => void
 }
 
 type RunBinding = {
   host: DynamicWorkflowHost
+  canvas?: Workbench.RunOrigin
   started: boolean
   controller: AbortController
   agentControllers: Map<number, AbortController>
@@ -77,7 +81,7 @@ export type DynamicWorkflowRuntime = {
   launch(input: PreparedDynamicWorkflow, host: DynamicWorkflowHost): Promise<{ runId: string; scriptPath?: string }>
   relaunch(
     input: { runId: string; sessionID: string; mode: "resume" | "rerun" },
-    execute: (input: WorkflowInput) => Promise<{ runId: string }>,
+    execute: (input: WorkflowInput, visual: boolean) => Promise<{ runId: string }>,
   ): Promise<{ runId: string }>
   listRuns(): Promise<DynamicWorkflowRunProgress[]>
   getRun(runId: string): Promise<DynamicWorkflowRunProgress | undefined>
@@ -120,8 +124,10 @@ function makeDynamicWorkflowRuntime(directory: string): DynamicWorkflowRuntime {
 
   bus.subscribe((event) => {
     const run = store.get(event.runId)
-    const hostSessionID = bindings.get(event.runId)?.host.context.sessionID
-    if (run && hostSessionID) run.hostSessionID = hostSessionID
+    const binding = bindings.get(event.runId)
+    if (!run || !binding) return
+    run.hostSessionID = binding.host.context.sessionID
+    if (binding.canvas) run.canvas = binding.canvas
   })
   persistDynamicWorkflowRuns(directory, bus, store, (runId) => bindings.has(runId))
   bus.subscribe((event) => bindings.get(event.runId)?.host.publishUpdated(event.runId))
@@ -262,7 +268,21 @@ function makeDynamicWorkflowRuntime(directory: string): DynamicWorkflowRuntime {
         maxConcurrency: input.maxConcurrency,
         description: prepared.description,
         title: prepared.workflowName,
+        visual: Boolean(host.authorizeHttp),
       }))
+      const authorizeHttp = host.authorizeHttp
+      if (authorizeHttp) {
+        const binding = bindings.get(registered.runId)
+        const { canvasRunOrigin } = await import("@/workbench/workflow")
+        const origin = canvasRunOrigin(prepared.script)
+        if (binding && origin) binding.canvas = { ...origin, conversationID: host.canvasConversationID ?? host.context.sessionID }
+      }
+      const http = authorizeHttp
+        ? (await import("@/workbench/http")).makeWorkflowHttp({
+            directory: path.join(dynamicWorkflowRunsDirectory(directory), registered.runId),
+            authorize: (method, url, signal) => authorizeHttp({ runId: registered.runId, method, url }, signal),
+          })
+        : undefined
       void runWorkflow({
         script: prepared.script,
         args: normalizeArgs(input.args),
@@ -277,6 +297,7 @@ function makeDynamicWorkflowRuntime(directory: string): DynamicWorkflowRuntime {
         maxConcurrency: input.maxConcurrency,
         resume: input.resumeFromRunId !== undefined,
         scriptChanged: input.resumeFromRunId !== undefined && previousSourceHash !== prepared.sourceHash,
+        http,
       })
         .then((result) => completeRun(ports, registered.runId, result))
         .catch((error) => {
@@ -321,13 +342,17 @@ function makeDynamicWorkflowRuntime(directory: string): DynamicWorkflowRuntime {
               maxConcurrency: Schema.optional(Schema.Number),
               description: Schema.optional(Schema.String),
               title: Schema.optional(Schema.String),
+              visual: Schema.optional(Schema.Boolean),
             }))(await launchFile.json())
           : { title: run.workflowName, description: run.description }
         return await execute({
-          ...options,
+          args: options.args,
+          maxConcurrency: options.maxConcurrency,
+          description: options.description,
+          title: options.title,
           scriptPath: path.join(dynamicWorkflowRunsDirectory(directory), input.runId, "script.js"),
           ...(input.mode === "resume" ? { resumeFromRunId: input.runId } : {}),
-        })
+        }, options.visual === true)
       } finally {
         relaunching.delete(input.runId)
       }
@@ -550,6 +575,9 @@ function makeStodexAdapter(): AgentAdapter {
                 dynamicWorkflowHostSessionID: host.context.sessionID,
                 dynamicWorkflowInteractive: host.interactive,
                 dynamicWorkflowModel: params.model,
+                dynamicWorkflowSystem: params.systemPrompt,
+                dynamicWorkflowImages: params.images ? workflowImages(params.images) : undefined,
+                dynamicWorkflowSampling: params.sampling,
                 dynamicWorkflowIsolation: params.isolation,
                 dynamicWorkflowMaxTokens: params.maxTokens,
                 dynamicWorkflowAllowedTools: normalizeAllowedTools(params.allowedTools),
@@ -741,6 +769,19 @@ function normalizeAllowedTools(tools: string[] | undefined) {
 
 function hash(value: string) {
   return new Bun.CryptoHasher("sha256").update(value).digest("hex")
+}
+
+function workflowImages(images: unknown) {
+  if (!Array.isArray(images) || images.length > 10) throw new Error("Select up to ten image files")
+  let size = 0
+  return images.map((file: unknown) => {
+    if (!file || typeof file !== "object" || !("mime" in file) || typeof file.mime !== "string" ||
+      !/^image\/(png|jpeg|webp|gif)$/.test(file.mime) || !("base64" in file) || typeof file.base64 !== "string" ||
+      !file.base64.length || (size += file.base64.length) > 16_000_000 || !/^[a-zA-Z0-9+/]+={0,2}$/.test(file.base64))
+      throw new Error("Vision requires PNG, JPEG, WebP or GIF file data")
+    return { mime: file.mime, uri: "data:" + file.mime + ";base64," + file.base64,
+      name: "name" in file && typeof file.name === "string" ? file.name : undefined }
+  })
 }
 
 async function readSourceHash(directory: string, runId: string) {

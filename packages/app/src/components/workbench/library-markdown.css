@@ -1,0 +1,132 @@
+.wb-page[data-page="library"] .wb-library-file[data-markdown] {
+  background: var(--wb-paper);
+}
+.wb-library-file[data-markdown] .wb-library-toolbar {
+  padding: 5px 8px;
+  min-height: 44px;
+  gap: 4px;
+  border: 0;
+  background: var(--wb-paper);
+}
+.wb-library-file[data-markdown] .wb-library-toolbar > .wb-library-filename,
+.wb-md-actions :is(.wb-markdown-history, .wb-md-delivery) {
+  border: 1px solid var(--wb-line);
+  background: var(--wb-paper);
+  border-radius: 999px;
+  box-shadow: var(--wb-tool-shadow);
+}
+.wb-library-file[data-markdown] .wb-library-toolbar > .wb-library-filename {
+  max-width: min(24rem, 40%);
+  padding-inline: 12px 8px;
+  font-size: 13px;
+}
+.wb-library-file[data-markdown] .wb-library-toolbar { flex-wrap: nowrap; }
+.wb-md-actions, .wb-md-actions :is(.wb-markdown-history, .wb-md-delivery) {
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+.wb-md-actions { gap: 4px; margin-inline-start: auto; }
+.wb-md-history-mount:not(:has(.wb-markdown-history)) { display: none; }
+.wb-md-actions :is(.wb-markdown-history, .wb-md-delivery) { height: 34px; padding: 2px; }
+.wb-md-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  min-width: 28px;
+  padding: 0 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--wb-ink);
+}
+.wb-md-delivery [data-component="menu-v2-trigger"] { padding-inline: 8px; }
+.wb-md-actions button svg { width: 15px; height: 15px; }
+.wb-md-actions button:not(:disabled):hover { background: var(--wb-selected); }
+.wb-page[data-page="library"] .web-file-preview-text[data-markdown] {
+  padding: 24px clamp(16px, 4%, 48px) 48px;
+  background: var(--wb-paper);
+  scrollbar-gutter: stable both-edges;
+}
+.wb-page .web-file-preview-text[data-markdown] [data-component="markdown"] {
+  width: min(100%, 704px);
+  margin-inline: auto;
+  color: var(--wb-ink);
+  font: 400 16px/26px "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  overflow-wrap: anywhere;
+
+  &::selection, *::selection {
+    background-color: light-dark(#bdd5f4, #38557d);
+    color: var(--wb-ink);
+  }
+  :is(h1, h2, h3, h4, h5, h6) {
+    color: inherit;
+    font-weight: 600;
+    margin: 16px 0 12px;
+    line-height: 1.35;
+  }
+  h1 { font-size: 24px; }
+  h2 { font-size: 20px; }
+  h3 { font-size: 18px; }
+  :is(h4, h5, h6) { font-size: 16px; }
+  > :first-child, > [data-markdown-block]:first-child > :first-child { margin-block-start: 0; }
+  p { margin: 0 0 16px; }
+  blockquote {
+    color: inherit;
+    border-inline-start: 2px solid var(--wb-line);
+    margin: 16px 0;
+    padding-inline-start: 12px;
+  }
+  blockquote > :last-child { margin-block-end: 0; }
+  blockquote p:has(+ :is(ol, ul)), li { margin-block-end: 0; }
+  :is(ol, ul) { margin: 0 0 16px; padding-inline-start: 24px; }
+  li::marker { color: inherit; }
+  hr { border: 0; border-block-start: 1px solid var(--wb-line); margin: 16px 0; }
+  pre, pre.shiki, [data-component="markdown-code"][data-code-kind="shell"] pre {
+    width: 100%;
+    max-width: 100%;
+    margin: 12px 0 16px;
+    padding: 12px;
+    border: 0;
+    border-radius: 8px;
+    background: var(--wb-tint);
+    color: var(--wb-ink);
+    font: 400 15px/26px var(--font-family-mono);
+    white-space: pre;
+    word-break: normal;
+    overflow-wrap: normal;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: thin;
+    scrollbar-color: light-dark(#b5b5b5, #666) transparent;
+  }
+  /* Shiki supplies an inline background for highlighted fences. */
+  pre.shiki { background-color: var(--wb-tint) !important; }
+  pre::-webkit-scrollbar { display: block; height: 6px; }
+  pre code { font: inherit; white-space: inherit; }
+}
+.wb-saving-slot { display: inline-flex; flex: 0 0 18px; height: 24px; align-items: center; }
+.wb-saving-ring { display: grid; width: 18px; height: 24px; place-items: center; border-radius: 6px; }
+.wb-saving-ring::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid var(--wb-line);
+  border-top-color: var(--wb-muted);
+  border-radius: 50%;
+  animation: wb-saving-turn 800ms linear infinite;
+}
+[data-component="tooltip"].wb-saving-tooltip {
+  background: #1b1b1b;
+  color: #fff;
+  border-radius: 9px;
+  padding: 6px 10px;
+  font: 500 12px/17px var(--font-family-sans);
+  box-shadow: 0 3px 12px rgb(0 0 0 / 12%);
+}
+@keyframes wb-saving-turn { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) {
+  .wb-saving-ring::before { animation: none; }
+}

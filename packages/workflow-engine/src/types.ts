@@ -21,6 +21,9 @@ export type AgentRunParams = {
   /** JSON Schema; when provided, agent returns a validated object instead of text. */
   schema?: object
   model?: string
+  systemPrompt?: string
+  images?: { name?: string; mime: string; base64: string }[]
+  sampling?: { temperature?: number; topP?: number; frequencyPenalty?: number; presencePenalty?: number }
   /** Output token cap (passed through to the agent backend, e.g. LLM max_tokens). */
   maxTokens?: number
   /** Custom subagent type (resolved from the registry). */
@@ -116,6 +119,7 @@ export type ProgressEvent =
   | {
       type: 'agent_done'
       runId: string
+      traceAddress?: string
       agentId: number
       label?: string
       phase?: string

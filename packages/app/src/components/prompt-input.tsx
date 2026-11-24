@@ -1,4 +1,5 @@
 import { webDirectoryAllowsChat, webDirectoryStatus } from "@/utils/web-directory-status"
+import { useQueryClient } from "@tanstack/solid-query"
 import "./web-loading-ring.css"
 import { useFilteredList } from "@stodex-ai/ui/hooks"
 import { useSpring } from "@stodex-ai/ui/motion-spring"
@@ -11,6 +12,7 @@ import {
   onCleanup,
   createMemo,
   createSignal,
+  untrack,
   createResource,
   Switch,
   Match,
@@ -31,6 +33,7 @@ import {
 } from "@/context/prompt"
 import { useLayout } from "@/context/layout"
 import { useSDK } from "@/context/sdk"
+import { useServerSDK } from "@/context/server-sdk"
 import { useSync } from "@/context/sync"
 import { useComments } from "@/context/comments"
 import { Button } from "@stodex-ai/ui/button"
@@ -61,7 +64,7 @@ import {
   visitEditorDOM,
 } from "./prompt-input/editor-dom"
 import { createPromptAttachments } from "./prompt-input/attachments"
-import { ACCEPTED_FILE_TYPES, pickAttachmentFiles } from "./prompt-input/files"
+import { ACCEPTED_FILE_TYPES, attachmentMime, LIBRARY_OFFICE_FILE_TYPES, pickAttachmentFiles } from "./prompt-input/files"
 import {
   canNavigateHistoryAtCursor,
   navigatePromptHistory,
@@ -220,6 +223,8 @@ const EXAMPLES = [
 
 export const PromptInput: Component<PromptInputProps> = (props) => {
   const sdk = useSDK()
+  const serverSDK = useServerSDK()
+  const queryClient = useQueryClient()
 
   const sync = useSync()
   const files = useFile()
@@ -394,7 +399,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
   const commentCount = createMemo(() => {
     if (store.mode === "shell") return 0
-    return prompt.context.items().filter((item) => !!item.comment?.trim()).length
+    return prompt.context.items().filter((item) => item.type === "file" && !!item.comment?.trim()).length
   })
   const blank = createMemo(() => {
     const text = prompt
@@ -425,7 +430,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const contextItems = createMemo(() => {
     const items = prompt.context.items()
     if (store.mode !== "shell") return items
-    return items.filter((item) => !item.comment?.trim())
+    return items.filter((item) => item.type === "file" && !item.comment?.trim())
   })
 
   const hasUserPrompt = createMemo(() => {
@@ -537,13 +542,63 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   }
 
   const escBlur = () => platform.platform === "desktop" && platform.os === "macos"
+  const uploadTypes = () => isWebInterface(platform) ? [...ACCEPTED_FILE_TYPES, ...LIBRARY_OFFICE_FILE_TYPES] : ACCEPTED_FILE_TYPES
+
+  const addPickedFiles = async (files: File[]) => {
+    const target = prompt.capture()
+    const server = serverSDK()
+    const sourceSessionID = props.controls.session.id
+    const office = new Set(isWebInterface(platform)
+      ? files.filter((file) => LIBRARY_OFFICE_FILE_TYPES.some((extension) => file.name.toLowerCase().endsWith(extension)))
+      : [])
+    const ordinary = files.filter((file) => !office.has(file))
+    const attached = ordinary.length ? await addAttachments(ordinary) : false
+    if (platform.platform !== "web" && !office.size) return
+    for (const file of files) {
+      if (!office.has(file) && (platform.platform !== "web" || !attached || !await attachmentMime(file))) continue
+      try {
+        if (file.size > 20 * 1024 * 1024) throw new Error(language.t("prompt.toast.libraryUploadTooLarge"))
+        const { personalLibraryQuery, readLibraryUploadBytes } = await import("./workbench/personal-library")
+        const [directory, base64] = await Promise.all([
+          queryClient.fetchQuery(personalLibraryQuery(server)),
+          readLibraryUploadBytes(file),
+        ])
+        const { data } = await server.createClient({ directory }).workbench.libraryUpload({
+          workbenchLibraryUpload: { filename: file.name, base64, sourceSessionID: sourceSessionID || undefined },
+        }, { throwOnError: true })
+        void queryClient.invalidateQueries({ queryKey: [server.scope, directory, "web-workbench"] })
+        if (office.has(file)) target.context.add({ type: "workspace", id: data.id, title: data.title })
+      } catch (error) {
+        showToast({
+          variant: "error",
+          title: language.t("prompt.toast.libraryUploadFailed"),
+          description: formatServerError(error, language.t),
+        })
+      }
+    }
+  }
+
+  const pickLibrary = async () => {
+    const context = prompt.capture()
+    const server = serverSDK()
+    const { PersonalLibraryPicker } = await import("./workbench/personal-library-picker")
+    if (server.scope !== serverSDK().scope) return
+    dialog.show(() => <PersonalLibraryPicker server={server} title={language.t("prompt.menu.addFromLibrary")}
+      onSelect={(item) => {
+        if (item.kind === "chat") return
+        context.context.add({ type: "workspace", id: item.id, title: item.title })
+        dialog.close()
+        editorRef?.focus()
+      }} />)
+  }
 
   const pick = () => {
     pickAttachmentFiles({
       picker: platform.openAttachmentPickerDialog,
       directory: () => sdk().directory,
       fallback: () => fileInputRef?.click(),
-      onFile: addAttachment,
+      accept: uploadTypes(),
+      onFile: (file) => addPickedFiles([file]),
       onError: (error) =>
         showToast({
           variant: "error",
@@ -1290,15 +1345,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         }
 
         for (const item of edit.context) {
-          prompt.context.add({
-            type: item.type,
-            path: item.path,
-            selection: item.selection,
-            comment: item.comment,
-            commentID: item.commentID,
-            commentOrigin: item.commentOrigin,
-            preview: item.preview,
-          })
+          prompt.context.add(item)
         }
 
         setStore("mode", "normal")
@@ -1333,7 +1380,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     return true
   }
 
-  const { addAttachment, addAttachments, removeAttachment, handlePaste } = createPromptAttachments({
+  const { addAttachments, removeAttachment, handlePaste } = createPromptAttachments({
     prompt,
     editor: () => editorRef,
     isDialogActive: () => !!dialog.active,
@@ -1353,11 +1400,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       ref={(el) => (fileInputRef = el)}
       type="file"
       multiple
-      accept={ACCEPTED_FILE_TYPES.join(",")}
+      accept={uploadTypes().join(",")}
       class="hidden"
       onChange={(e) => {
         const list = e.currentTarget.files
-        if (list) void addAttachments(Array.from(list))
+        if (list) void addPickedFiles(Array.from(list))
         e.currentTarget.value = ""
       }}
     />
@@ -1901,7 +1948,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                 }}
                 openComment={openComment}
                 remove={(item) => {
-                  if (item.commentID) comments.remove(item.path, item.commentID)
+                  if (item.type === "file" && item.commentID) comments.remove(item.path, item.commentID)
                   prompt.context.remove(item.key)
                 }}
                 t={(key) => language.t(key as Parameters<typeof language.t>[0])}
@@ -2036,6 +2083,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                                 </Show>
                                 {language.t("prompt.menu.imagesAndFiles")}
                               </MenuV2.Item>
+                              <Show when={isWebInterface(platform)}>
+                                <MenuV2.Item onSelect={() => void pickLibrary()}>
+                                  <Icon name="folder" size="small" />{language.t("prompt.menu.addFromLibrary")}
+                                </MenuV2.Item>
+                              </Show>
                             </MenuV2.Group>
                             <MenuV2.Group>
                               <Show when={isWebInterface(platform)} fallback={<MenuV2.Separator />}>
@@ -2225,7 +2277,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
               }}
               openComment={openComment}
               remove={(item) => {
-                if (item.commentID) comments.remove(item.path, item.commentID)
+                if (item.type === "file" && item.commentID) comments.remove(item.path, item.commentID)
                 prompt.context.remove(item.key)
               }}
               t={(key) => language.t(key as Parameters<typeof language.t>[0])}
@@ -2308,11 +2360,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                   data-action="prompt-attach-file"
                   type="file"
                   multiple
-                  accept={ACCEPTED_FILE_TYPES.join(",")}
+                  accept={uploadTypes().join(",")}
                   class="hidden"
                   onChange={(e) => {
                     const list = e.currentTarget.files
-                    if (list) void addAttachments(Array.from(list))
+                    if (list) void addPickedFiles(Array.from(list))
                     e.currentTarget.value = ""
                   }}
                 />

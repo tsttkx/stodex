@@ -80,7 +80,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    color: var(--icon-weak);
+    color: var(--icon-base);
 
     [data-component="icon"] {
       width: 20px;
@@ -630,7 +630,7 @@
   }
 
   [data-slot="collapsible-arrow"] {
-    color: var(--icon-weaker);
+    color: var(--icon-weak-base);
     cursor: pointer;
   }
 }
@@ -1312,7 +1312,7 @@
 
   [data-component="icon"] {
     flex-shrink: 0;
-    color: var(--icon-weak);
+    color: var(--icon-base);
   }
 }
 

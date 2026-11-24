@@ -4,6 +4,7 @@ import * as Tool from "./tool"
 import DESCRIPTION from "./task.txt"
 import { ToolJsonSchema } from "./json-schema"
 import { SessionV1 } from "@stodex-ai/core/v1/session"
+import { ModelV2 } from "@stodex-ai/core/model"
 import { BackgroundJob } from "@/background/job"
 import { Session } from "@/session/session"
 import { SessionID, MessageID, PartID } from "../session/schema"
@@ -494,6 +495,7 @@ export const TaskTool = Tool.define(
                         : ctx.sessionID,
                     interactive: ctx.extra?.dynamicWorkflowInteractive === true,
                     ...(dynamicWorkflowMaxTokens ? { outputTokenBudget: dynamicWorkflowMaxTokens } : {}),
+                    ...(ctx.extra?.dynamicWorkflowSampling ? { sampling: ctx.extra.dynamicWorkflowSampling } : {}),
                     ...(dynamicWorkflowAllowedTools ? { allowedTools: dynamicWorkflowAllowedTools } : {}),
                   },
                 }
@@ -541,7 +543,7 @@ export const TaskTool = Tool.define(
         const coordinatorModel = ctx.extra?.coordinatorModel as
           | { modelID: SessionV1.Assistant["modelID"]; providerID: SessionV1.Assistant["providerID"] }
           | undefined
-        const dynamicWorkflowModel = ctx.extra?.dynamicWorkflowModel as SessionV1.Assistant["modelID"] | undefined
+        const dynamicWorkflowModel = ctx.extra?.dynamicWorkflowModel
         const msg = coordinatorModel
           ? undefined
           : yield* MessageV2.get({ sessionID: ctx.sessionID, messageID: ctx.messageID }).pipe(
@@ -554,10 +556,12 @@ export const TaskTool = Tool.define(
           (msg?.info.role === "assistant" ? msg.info.variant : undefined)
 
         const model =
-          next.model ??
-          (dynamicWorkflowModel && msg?.info.role === "assistant"
-            ? { modelID: dynamicWorkflowModel, providerID: msg.info.providerID }
+          (typeof dynamicWorkflowModel === "string" && dynamicWorkflowModel && msg?.info.role === "assistant"
+            ? dynamicWorkflowModel.includes("/")
+              ? ModelV2.parse(dynamicWorkflowModel)
+              : { modelID: ModelV2.ID.make(dynamicWorkflowModel), providerID: msg.info.providerID }
             : undefined) ??
+          next.model ??
           coordinatorModel ??
           (msg?.info.role === "assistant" ? { modelID: msg.info.modelID, providerID: msg.info.providerID } : undefined)
         if (!model) return yield* Effect.fail(new Error("Coordinator dispatcher could not resolve a parent model"))
@@ -790,7 +794,11 @@ export const TaskTool = Tool.define(
                 params.prompt,
               ].join("\n")
             : params.prompt
-          const parts = steering?.parts ?? (yield* ops.resolvePromptParts(prompt))
+          const resolved = steering?.parts ?? (yield* ops.resolvePromptParts(prompt))
+          const media = dynamicWorkflow && Array.isArray(ctx.extra?.dynamicWorkflowImages) ? ctx.extra.dynamicWorkflowImages : []
+          const parts = media.length ? [...resolved, ...media.map(file => ({
+            type: "file" as const, mime: file.mime, url: file.uri, filename: file.name,
+          }))] : resolved
           if (execution && (pipelinePlanning || pipelineController)) {
             const current = getCoordinatorExecution(instance.directory, execution.id)
             if (
@@ -812,6 +820,7 @@ export const TaskTool = Tool.define(
             variant: next.model ? undefined : variant,
             agent: next.name,
             parts,
+            ...(dynamicWorkflow && typeof ctx.extra?.dynamicWorkflowSystem === "string" ? { system: ctx.extra.dynamicWorkflowSystem } : {}),
           }
           const completionCheck = yield* Effect.gen(function* () {
             if (execution?.review_protocol === "structured" && dispatch?.ok && dispatch.role === "reviewer") {

@@ -13,6 +13,7 @@
   --color-text-disabled: #86868b;
 
   --color-accent: #007aff;
+  --color-accent-alpha: color-mix(in srgb, var(--color-accent) 16%, transparent);
   --color-accent-hover: #0056b3;
   --color-accent-active: #004085;
 

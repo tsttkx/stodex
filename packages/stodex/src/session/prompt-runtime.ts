@@ -1,4 +1,5 @@
 import { LayerNode } from "@stodex-ai/core/effect/layer-node"
+import { Workbench } from "@stodex-ai/schema/workbench"
 import { CrossSpawnSpawner } from "@stodex-ai/core/cross-spawn-spawner"
 import { PermissionV1 } from "@stodex-ai/core/v1/permission"
 import path from "path"
@@ -2159,6 +2160,7 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
             model,
             maxOutputTokens,
             toolChoice: format.type === "json_schema" ? "required" : undefined,
+            sampling: Workbench.workflowSampling(dynamicWorkflow),
           })
 
           if (structured !== undefined) {

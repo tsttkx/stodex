@@ -77,6 +77,29 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
     }
     await header.getByRole("button", { name: "Session details", exact: true }).click()
     const details = page.locator(".web-session-card-popup")
+    await details.evaluate(async (element) => {
+      await Promise.all(element.getAnimations().map((animation) => animation.finished.catch(() => {})))
+    })
+    const closing = await details.evaluateHandle((element) => {
+      const positions: number[] = []
+      let frame = 0
+      const sample = () => {
+        if (!element.isConnected) return
+        if (Number(getComputedStyle(element).opacity) <= 0.01) return
+        positions.push(element.getBoundingClientRect().left)
+        frame = requestAnimationFrame(sample)
+      }
+      sample()
+      return () => {
+        cancelAnimationFrame(frame)
+        return positions
+      }
+    })
+    await header.getByRole("button", { name: "Session details", exact: true }).click()
+    await expect(details).toBeHidden()
+    const positions = await closing.evaluate((stop) => stop())
+    expect(Math.max(...positions) - Math.min(...positions), JSON.stringify(positions)).toBeLessThan(1)
+    await header.getByRole("button", { name: "Session details", exact: true }).click()
     const project = details.locator(".web-session-card-project")
     if ((await project.getAttribute("aria-expanded")) === "false") await project.click()
     await details.locator('[data-action="session-card-review"]').click()

@@ -12,7 +12,7 @@ let embeddedUIPromise: Promise<Record<string, string> | null> | undefined
 const localUIRoots = new WeakMap<Record<string, string>, string>()
 
 export const csp = (hash = "") =>
-  `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'${hash ? ` 'sha256-${hash}'` : ""}; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; media-src 'self' data:; connect-src * data:; frame-src 'self' http: https:`
+  `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'${hash ? ` 'sha256-${hash}'` : ""}; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; media-src 'self' data: blob:; connect-src * data:; frame-src 'self' http: https:`
 export const DEFAULT_CSP = csp()
 
 export function themePreloadHash(body: string) {

@@ -58,6 +58,8 @@
     "access": "public"
   },
   "dependencies": {
+    "@runno/sandbox": "0.10.3",
+    "@runno/wasi": "0.10.3",
     "ajv": "^8.18.0",
     "zod": "catalog:"
   },

@@ -15,6 +15,24 @@ import {
   type DynamicWorkflowRunProgress,
 } from "../../src/dynamic-workflow/progress"
 
+test("legacy trace pairs restore as steps without invented inputs or ambiguous durations", async () => {
+  await using tmp = await tmpdir()
+  const row = { node: "n_code", title: "Code", scope: "root" }
+  await writeDynamicWorkflowRun(tmp.path, {
+    runId: "legacy-trace", workflowName: "studio-history", status: "completed", startedAt: 1, updatedAt: 12,
+    phases: [], declaredPhases: [], currentPhase: null, agents: [], agentCount: 0,
+    nodeTrace: [
+      { ...row, time: 1, status: "running" }, { ...row, time: 3, status: "completed" },
+      { ...row, time: 6, status: "running" }, { ...row, time: 7, status: "running" },
+      { ...row, time: 9, status: "completed" }, { ...row, time: 12, status: "failed", detail: "invalid input" },
+    ],
+  })
+  const saved = await readDynamicWorkflowRun(tmp.path, "legacy-trace")
+  expect(saved?.nodeTrace?.map(step => [step.startedAt, step.time, step.status, step.input])).toEqual([
+    [1, 3, "completed", undefined], [undefined, 9, "completed", undefined], [undefined, 12, "failed", undefined],
+  ])
+})
+
 test.each(["../escaped", "..\\escaped"])("rejects snapshot writes outside the run directory: %s", async (runId) => {
   await using tmp = await tmpdir()
   const outside = path.join(tmp.path, ".stodex", "escaped", "state.json")

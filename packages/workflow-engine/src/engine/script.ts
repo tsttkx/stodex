@@ -3,6 +3,7 @@ import type { WorkflowMeta } from "../types.js"
 import { WorkflowAbortedError } from "./errors.js"
 
 declare const STODEX_SCRIPT_WORKER_PATH: string | undefined
+declare const STODEX_PYTHON_WORKER_PATH: string | undefined
 
 export class ScriptError extends Error {
   constructor(message: string) {
@@ -12,6 +13,7 @@ export class ScriptError extends Error {
 }
 
 export type WorkflowHooks = {
+  http?: (key: string, request: unknown) => Promise<unknown>
   agent: (prompt: string, opts?: Record<string, unknown>) => Promise<unknown>
   parallel: <T>(thunks: Array<() => Promise<T>>) => Promise<Array<T | null>>
   pipeline: <T, R>(
@@ -147,7 +149,7 @@ export function parseScript(source: string): ParsedScript {
   }
 }
 
-type WorkerHook = "agent" | "phase" | "log" | "workflow"
+type WorkerHook = "agent" | "phase" | "log" | "workflow" | "http" | "python" | "delay"
 
 type WorkerRequest =
   | { type: "hook"; id: number; hook: WorkerHook; args: unknown[] }
@@ -160,10 +162,14 @@ function executeIsolated(body: string, hooks: WorkflowHooks, args: unknown, budg
   return new Promise<unknown>((resolve, reject) => {
     const worker = new Worker(workerURL(), { type: "module" })
     let settled = false
+    const lifetime = new AbortController()
+    let pythonCalls = 0
+    let waits = 0
     const pending = new Set<Promise<unknown>>()
     const finish = (result: { value: unknown } | { error: unknown }) => {
       if (settled) return
       settled = true
+      lifetime.abort()
       signal?.removeEventListener("abort", abort)
       void worker.terminate()
       if ("error" in result) {
@@ -205,7 +211,10 @@ function executeIsolated(body: string, hooks: WorkflowHooks, args: unknown, budg
         if (message.hook === "log") hooks.log(String(message.args[0] ?? ""))
         return
       }
-      const operation = callHook(hooks, message.hook, message.args)
+      const operation = message.hook === "delay" ? boundedDelay(message.args[0], ++waits, pending.size, lifetime.signal) :
+        message.hook !== "python" ? callHook(hooks, message.hook, message.args) :
+        ++pythonCalls > 2048 || pending.size >= 64 ? Promise.reject(new ScriptError("Python node execution limit exceeded")) :
+        runPython(message.args, lifetime.signal)
       pending.add(operation)
       void operation.then(
         (value) => {
@@ -245,7 +254,55 @@ function executeIsolated(body: string, hooks: WorkflowHooks, args: unknown, budg
   })
 }
 
+let activeInterpreters = 0
+async function runPython(args: unknown[], signal: AbortSignal) {
+  const [source, inputs, language] = args
+  if (typeof source !== "string" || source.length > 20_000 || typeof inputs !== "string" || inputs.length > 256_000 ||
+    (language !== "python3" && language !== "jinja2")) throw new ScriptError("Invalid Python node input")
+  while (activeInterpreters >= 4 && !signal.aborted) await Bun.sleep(25)
+  if (signal.aborted) throw new WorkflowAbortedError()
+  const target = typeof STODEX_PYTHON_WORKER_PATH === "string" ? STODEX_PYTHON_WORKER_PATH :
+    new URL(import.meta.url.endsWith(".ts") ? "./python-worker.ts" : "./python-worker.js", import.meta.url)
+  const worker = new Worker(target, { type: "module" })
+  activeInterpreters++
+  const pending = Promise.withResolvers<unknown>()
+  const abort = () => pending.reject(new WorkflowAbortedError())
+  let deadline = setTimeout(() => pending.reject(new ScriptError("Python initialization timed out")), 30_000)
+  try {
+    signal.addEventListener("abort", abort, { once: true })
+    worker.onmessage = (event: MessageEvent<{ ready?: boolean; result?: unknown; error?: string }>) => {
+      if (event.data.ready) {
+        clearTimeout(deadline)
+        deadline = setTimeout(() => pending.reject(new ScriptError("Python execution timed out")), 8_000)
+        return
+      }
+      if (event.data.error) pending.reject(new ScriptError(event.data.error))
+      else pending.resolve(event.data.result)
+    }
+    worker.onerror = event => pending.reject(new ScriptError(event.message || "Python worker failed"))
+    worker.postMessage({ source, inputs, language })
+    return await pending.promise
+  } finally {
+    clearTimeout(deadline)
+    signal.removeEventListener("abort", abort)
+    worker.terminate()
+    activeInterpreters--
+  }
+}
+
+async function boundedDelay(ms: unknown, count: number, pending: number, signal: AbortSignal) {
+  if (typeof ms !== "number" || !Number.isInteger(ms) || ms < 0 || ms > 5000 || count > 2048 || pending >= 64)
+    throw new ScriptError("Invalid workflow retry interval or retry limit exceeded")
+  const { setTimeout } = await import("node:timers/promises")
+  await setTimeout(ms, undefined, { signal })
+}
+
 function callHook(hooks: WorkflowHooks, hook: WorkerHook, args: unknown[]) {
+  if (hook === "http") {
+    if (!hooks.http || typeof args[0] !== "string")
+      return Promise.reject(new ScriptError("HTTP requests require a configured visual HTTP node"))
+    return hooks.http(args[0], args[1])
+  }
   if (hook === "agent") {
     const prompt = args[0]
     const options = args[1]
@@ -299,7 +356,7 @@ function workerURL() {
 }
 
 export function userFunctionSource(body: string) {
-  return `(async function(agent, parallel, pipeline, phase, log, workflow, args, budget, Date, Math) {\n${body}\n})`
+  return `(async function(agent, parallel, pipeline, phase, log, workflow, args, budget, Date, Math, __stodexVisualCode, __stodexVisualHttp, __stodexVisualDelay) {\n${body}\n})`
 }
 
 function errorMessage(error: unknown) {

@@ -30,6 +30,7 @@ export default function WebFileEditor(props: {
   active: boolean
   file?: WebEditorFile
   readOnly?: boolean
+  confirmDiscard?: () => Promise<boolean>
 }) {
   const workspace = useFile()
   const file = props.file ?? workspace
@@ -169,8 +170,9 @@ export default function WebFileEditor(props: {
           variant="ghost"
           aria-label={language.t("web.editor.discard")}
           disabled={props.readOnly || current()?.saving}
-          onClick={() => {
-            if (window.confirm(language.t("web.editor.discardConfirm"))) void file.discard(props.path)
+          onClick={async () => {
+            const confirmed = props.confirmDiscard ? await props.confirmDiscard() : window.confirm(language.t("web.editor.discardConfirm"))
+            if (confirmed) void file.discard(props.path)
           }}
         >
           <Show when={toolbar}>

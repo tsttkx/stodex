@@ -52,8 +52,11 @@
   right: 0;
 }
 
-[data-titlebar-tab][data-title-overflow="true"]:hover:not([data-editing="true"]) [data-slot="tab-close"]::before,
-[data-titlebar-tab][data-title-overflow="true"][data-active="true"]:not([data-editing="true"])
+[data-titlebar-tab] [data-slot="tab-close"]:has(:focus-visible) {
+  background-color: var(--tab-bg);
+}
+
+[data-titlebar-tab][data-title-overflow="true"]:is(:hover, [data-active="true"], :has([data-slot="tab-close"] :focus-visible)):not([data-editing="true"])
   [data-slot="tab-close"]::before {
   right: 100%;
 }

@@ -21,6 +21,7 @@ import { Deferred, Effect, JsonSchema, Layer, Schema } from "effect"
 import { MCP } from "."
 import { LspV2Tools } from "@/tool/lsp-v2"
 import { ConfigV2Tool } from "@/tool/config-v2"
+import { WorkbenchV2Tools } from "@/tool/workbench-v2"
 import { WorktreeV2Tools } from "@/tool/worktree-v2"
 import { CoordinatorV2Tools } from "@/tool/coordinator-v2"
 import { WorkflowV2Tools } from "@/tool/workflow-v2"
@@ -679,6 +680,7 @@ export const services = (input: {
     LspV2Tools.node,
     FileMutationLsp.node,
     ConfigV2Tool.node,
+    WorkbenchV2Tools.node,
     WorktreeV2Tools.node({ worktree: input.worktree }),
     CoordinatorV2Tools.node({
       project: input.project,

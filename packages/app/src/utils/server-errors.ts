@@ -31,6 +31,11 @@ export function formatServerError(error: unknown, translate?: Translator, fallba
   if (isProviderModelNotFoundErrorLike(unwrapped)) return parseReadableProviderModelNotFoundError(unwrapped, translate)
   if (error instanceof Error && error.message) return error.message
   if (typeof error === "string" && error) return error
+  if (unwrapped && typeof unwrapped === "object") {
+    const value = unwrapped as { message?: unknown; data?: { message?: unknown } }
+    if (typeof value.message === "string" && value.message.trim()) return value.message
+    if (typeof value.data?.message === "string" && value.data.message.trim()) return value.data.message
+  }
   if (fallback) return fallback
   return tr(translate, "error.chain.unknown", "Unknown error")
 }
@@ -40,6 +45,11 @@ function unwrapNamedError(error: unknown): unknown {
     return (error.cause as Record<string, unknown>).body
   }
   return error
+}
+
+export function isConflictError(error: unknown) {
+  const value = unwrapNamedError(error)
+  return typeof value === "object" && value !== null && "_tag" in value && value._tag === "ConflictError"
 }
 
 // Client-synthesized session not-found errors share one constructor and
@@ -68,13 +78,20 @@ function isConfigInvalidErrorLike(error: unknown): error is ConfigInvalidError {
   const o = error as Record<string, unknown>
   if (o.name !== "ConfigInvalidError" || typeof o.data !== "object" || o.data === null) return false
   const data = o.data as Record<string, unknown>
-  return (data.path === undefined || typeof data.path === "string") &&
+  return (
+    (data.path === undefined || typeof data.path === "string") &&
     (data.message === undefined || typeof data.message === "string") &&
-    (data.issues === undefined || (Array.isArray(data.issues) && data.issues.every((issue: unknown) => {
-      if (typeof issue !== "object" || issue === null || !("message" in issue) || !("path" in issue)) return false
-      return typeof issue.message === "string" && Array.isArray(issue.path) &&
-        issue.path.every((part: unknown) => typeof part === "string" || typeof part === "number")
-    })))
+    (data.issues === undefined ||
+      (Array.isArray(data.issues) &&
+        data.issues.every((issue: unknown) => {
+          if (typeof issue !== "object" || issue === null || !("message" in issue) || !("path" in issue)) return false
+          return (
+            typeof issue.message === "string" &&
+            Array.isArray(issue.path) &&
+            issue.path.every((part: unknown) => typeof part === "string" || typeof part === "number")
+          )
+        })))
+  )
 }
 
 function isProviderModelNotFoundErrorLike(error: unknown): error is ProviderModelNotFoundError {
@@ -82,8 +99,12 @@ function isProviderModelNotFoundErrorLike(error: unknown): error is ProviderMode
   const o = error as Record<string, unknown>
   if (o.name !== "ProviderModelNotFoundError" || typeof o.data !== "object" || o.data === null) return false
   const data = o.data as Record<string, unknown>
-  return typeof data.providerID === "string" && typeof data.modelID === "string" &&
-    (data.suggestions === undefined || (Array.isArray(data.suggestions) && data.suggestions.every((value: unknown) => typeof value === "string")))
+  return (
+    typeof data.providerID === "string" &&
+    typeof data.modelID === "string" &&
+    (data.suggestions === undefined ||
+      (Array.isArray(data.suggestions) && data.suggestions.every((value: unknown) => typeof value === "string")))
+  )
 }
 
 export function parseReadableConfigInvalidError(errorInput: ConfigInvalidError, translator?: Translator) {

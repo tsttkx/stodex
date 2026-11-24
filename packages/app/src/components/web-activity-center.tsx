@@ -1,6 +1,6 @@
 import { createEffect, createMemo, lazy, onCleanup, onMount, Show, Suspense } from "solid-js"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
-import { Icon } from "@stodex-ai/ui/v2/icon"
+import { Icon } from "@stodex-ai/ui/icon"
 import { useGlobal } from "@/context/global"
 import { useLanguage } from "@/context/language"
 import { serverName, type ServerConnection } from "@/context/server"
@@ -45,10 +45,14 @@ export default function ActivityCenter(props: {
     if (area) area.scrollTop = 0
   })
   return (
-    <section class="activity-page" aria-label={lang.t(tasks() ? "web.activity.tasks" : "web.activity.usage")}>
+    <section
+      class="activity-page"
+      data-page={tasks() ? "tasks" : "usage"}
+      aria-label={lang.t(tasks() ? "web.activity.tasks" : "web.activity.usage")}
+    >
       <header class="activity-toolbar">
         <button ref={back} onClick={props.onClose}>
-          <Icon name="chevron-left" />
+          <Icon name="chevron-left" size="small" />
           {lang.t("web.activity.back")}
         </button>
         <span class="activity-server">{serverName(props.connection)}</span>
@@ -56,6 +60,9 @@ export default function ActivityCenter(props: {
       <div class="activity-scroll" ref={area} data-scrollable>
         <div class="activity-column" classList={{ "usage-dashboard": !tasks() }}>
           <h1>{lang.t(tasks() ? "web.activity.tasks" : "web.activity.usage")}</h1>
+          <Show when={tasks()}>
+            <p class="activity-page-intro">{lang.t("web.activity.tasksDescription")}</p>
+          </Show>
           <Show
             when={!tasks()}
             fallback={

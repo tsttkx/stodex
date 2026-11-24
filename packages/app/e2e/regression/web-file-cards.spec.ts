@@ -73,6 +73,27 @@ async function setup(page: Page, attached = false, pages = 2, thinking = false, 
   await expect(page.locator('[data-component="web-file-card"]')).toHaveCount(prose ? count : attached ? 4 : 3)
 }
 
+test("web links and the preview Open action both retain system-browser dispatch and browser popup behavior", async ({ page }) => {
+  await setup(page)
+  await page.context().route("https://example.com/report.pdf", (route) => route.fulfill({ contentType: "text/html", body: "External destination" }))
+  const link = page.locator('a.web-page-link[href="https://example.com/report.pdf"]')
+  await expect(link).toHaveClass(/external-link/)
+  const first = page.waitForEvent("popup")
+  await link.click()
+  const browser = await first
+  await expect(browser).toHaveURL("https://example.com/report.pdf")
+  await browser.close()
+  await link.hover()
+  const open = page.locator('.web-link-preview a[href="https://example.com/report.pdf"]')
+  await expect(open).toBeVisible()
+  await expect(open).toHaveClass(/external-link/)
+  const second = page.waitForEvent("popup")
+  await open.click()
+  const previewBrowser = await second
+  await expect(previewBrowser).toHaveURL("https://example.com/report.pdf")
+  await previewBrowser.close()
+})
+
 for (const width of [1440, 390])
   test(`standalone file lists align with the reply without bullets at ${width}px`, async ({ page }, info) => {
     await page.setViewportSize({ width, height: 1000 })

@@ -44,6 +44,7 @@ import { newTabTooltipKeybind } from "./command-tooltip-keybind"
 import { useDirectoryPicker } from "./directory-picker"
 import { useWebSessionTitle } from "./use-web-session-title"
 import { createSessionOwnership } from "@/pages/session/session-ownership"
+import { DesktopToolbar } from "./desktop-toolbar"
 
 type TauriDesktopWindow = {
   startDragging?: () => Promise<void>
@@ -124,6 +125,12 @@ export function Titlebar(props: {
     () => !isWebInterface(platform) && platform.platform === "desktop" && platform.os === "linux",
   )
   const web = createMemo(() => isWebInterface(platform))
+  const nativeToolbar = () =>
+    web() && platform.platform === "desktop" && (platform.os === "windows" || platform.os === "macos")
+  const [toolbarMount, setToolbarMount] = createSignal<HTMLElement | null>(null)
+  onMount(() => {
+    if (nativeToolbar()) setToolbarMount(document.getElementById("stodex-desktop-toolbar"))
+  })
   const zoom = () => platform.webviewZoom?.() ?? 1
   const titlebarZoom = () => (windows() ? Math.max(zoom(), minTitlebarZoom) : zoom())
   const counterZoom = () => (windows() && titlebarZoom() < 1 ? 1 / titlebarZoom() : 1)
@@ -265,6 +272,7 @@ export function Titlebar(props: {
   return (
     <header
       data-slot={useV2Titlebar() ? "titlebar-v2" : undefined}
+      data-web-new-session={web() && creating() ? "" : undefined}
       classList={{
         "shrink-0 relative flex flex-row": true,
         "h-9 bg-v2-background-bg-deep overflow-visible": useV2Titlebar(),
@@ -285,6 +293,19 @@ export function Titlebar(props: {
       onMouseDown={drag}
       onDblClick={maximize}
     >
+      <Show when={toolbarMount()}>
+        {(mount) => (
+          <Portal mount={mount()}>
+            <DesktopToolbar
+              canBack={canBack()}
+              canForward={canForward()}
+              back={back}
+              forward={forward}
+              sidebar={props.navigation}
+            />
+          </Portal>
+        )}
+      </Show>
       <Switch>
         <Match when={useV2Titlebar()}>
           {(_) => {
@@ -410,14 +431,18 @@ export function Titlebar(props: {
               )
             })
             const headingTitle = useWebSessionTitle(headingSession, headingContext)
+            const managingAgents = () => new URLSearchParams(location.search).get("activity") === "agents"
             const headingText = () =>
-              headingTitle() ??
-              (layout.route().type === "session"
-                ? ""
-                : creating() || web()
-                  ? language.t("command.session.new")
-                  : language.t("home.title"))
+              managingAgents()
+                ? language.t("web.agents.manager.title")
+                : (headingTitle() ??
+                  (layout.route().type === "session"
+                    ? ""
+                    : creating() || web()
+                      ? language.t("command.session.new")
+                      : language.t("home.title")))
             const headingDirectory = createMemo(() => {
+              if (managingAgents()) return
               if (!props.navigation) return
               const directory = headingSession()?.directory
               const ctx = headingContext()
@@ -577,6 +602,24 @@ export function Titlebar(props: {
               const current = currentTab()
 
               return [
+                ...(nativeToolbar()
+                  ? [
+                      {
+                        id: "project.open",
+                        title: language.t("command.project.open"),
+                        category: language.t("command.category.project"),
+                        keybind: "mod+o",
+                        onSelect: () => {
+                          const route = layout.route()
+                          const key = "server" in route && route.server ? route.server : server.key
+                          const connection = global.servers
+                            .list()
+                            .find((connection) => ServerConnection.key(connection) === key)
+                          if (connection) pickNewDirectory(connection)
+                        },
+                      },
+                    ]
+                  : []),
                 {
                   id: "tab.new",
                   category: "tab",
@@ -674,17 +717,19 @@ export function Titlebar(props: {
                 <Show when={props.navigation}>
                   {(navigation) => (
                     <>
-                      <IconButtonV2
-                        icon={<IconV2 name="menu" />}
-                        variant="ghost-muted"
-                        size="large"
-                        aria-label={language.t("sidebar.menu.toggle")}
-                        aria-expanded={navigation().expanded()}
-                        onClick={navigation().toggle}
-                      />
+                      <Show when={!nativeToolbar()}>
+                        <IconButtonV2
+                          icon={<IconV2 name="menu" />}
+                          variant="ghost-muted"
+                          size="large"
+                          aria-label={language.t("sidebar.menu.toggle")}
+                          aria-expanded={navigation().expanded()}
+                          onClick={navigation().toggle}
+                        />
+                      </Show>
                       <div class="web-conversation-heading">
                         <span>{headingText() || <WebLoading />}</span>
-                        <Show when={headingSession()?.directory}>
+                        <Show when={!managingAgents() && headingSession()?.directory}>
                           <small title={headingSession()?.directory}>{headingDirectory()} · Stodex</small>
                         </Show>
                       </div>

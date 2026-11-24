@@ -23,7 +23,25 @@ import { webActivityKind, webAgentActivity } from "@/utils/web-activity"
 import { webToolFiles, webToolFileKey, webToolAttachments, webReadImages } from "./web-tool-files"
 import { webSearchResults } from "./web-search-results"
 import { createDisclosureReveal } from "./disclosure-scroll"
+import { workbenchText } from "@/components/workbench/copy"
 export { webToolFiles } from "./web-tool-files"
+
+const canvasTools: Record<string, Parameters<typeof workbenchText>[1]> = {
+  canvas_workflow_list: "canvasToolList",
+  canvas_workflow_get: "canvasToolRead",
+  canvas_workflow_create: "canvasToolCreate",
+  canvas_workflow_update: "canvasToolUpdate",
+  canvas_workflow_validate: "canvasToolValidate",
+  canvas_workflow_publish: "canvasToolPublish",
+  canvas_workflow_runs: "canvasToolHistory",
+  canvas_workflow_save_result: "canvasToolDeliver",
+  workspace_read: "workspaceToolRead",
+  workspace_write: "workspaceToolWrite",
+  canvas_workflow_run: "canvasToolRun",
+  canvas_workflow_status: "canvasToolStatus",
+  canvas_workflow_result: "canvasToolResult",
+  canvas_workflow_stop: "canvasToolStop",
+}
 
 export function WebImageActivity(props: {
   images: { url: string; name: string }[]
@@ -181,7 +199,7 @@ export function WebProcessGroup(props: {
         if (/^task[_-]?output$/i.test(category))
           return language.t("web.activity.taskOutput") + (count > 1 ? ` ×${count}` : "")
         return language.t("web.activity.tool.done", {
-          tool: getToolInfo(category).title,
+          tool: Object.hasOwn(canvasTools, category) ? workbenchText(language.locale(), canvasTools[category]) : getToolInfo(category).title,
           detail: count > 1 ? ` ×${count}` : "",
         })
       })
@@ -225,7 +243,8 @@ export function WebProcessGroup(props: {
       <Match when={props.images}>
         <WebImageActivity images={parts().flatMap(webReadImages)} open={!!props.open} onOpenChange={props.onOpenChange} />
       </Match>
-      <Match when={tools().length === 1 && parts().length === 1 && webToolFiles(tools()[0]).length > 0}>
+      <Match when={tools().length === 1 && parts().length === 1 &&
+        (tools()[0].tool === "canvas_workflow_run" || webToolFiles(tools()[0]).length > 0)}>
         {props.render(props.groups[0])}
       </Match>
       <Match when={true}>
@@ -826,6 +845,8 @@ function toolSummary(part: ToolPart, language: ReturnType<typeof useLanguage>, f
     (value): value is string => typeof value === "string" && !!value,
   )
   const status = state.status === "completed" ? "done" : state.status === "error" ? "failed" : "running"
+  const canvasAction = Object.hasOwn(canvasTools, part.tool) ? canvasTools[part.tool] : undefined
+  if (canvasAction) return language.t(`web.activity.tool.${status}`, { tool: workbenchText(language.locale(), canvasAction), detail: "" })
   const agent = webAgentActivity(part)
   if (agent)
     return language.t(agent.status === "started" ? "web.activity.agentsStarted" : "web.activity.agentsCompleted", {

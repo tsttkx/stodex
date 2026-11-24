@@ -29,6 +29,8 @@ export type RequestInput = {
   readonly temperature?: number
   readonly topP?: number
   readonly topK?: number
+  readonly frequencyPenalty?: number
+  readonly presencePenalty?: number
   readonly maxOutputTokens?: number
   readonly providerOptions?: LLMRequest["providerOptions"]
   readonly headers?: Record<string, string>
@@ -137,6 +139,8 @@ const generation = (input: RequestInput) => {
     temperature: input.temperature,
     topP: input.topP,
     topK: input.topK,
+    frequencyPenalty: input.frequencyPenalty,
+    presencePenalty: input.presencePenalty,
     maxTokens: input.maxOutputTokens,
   }
   return Object.values(result).some((value) => value !== undefined) ? result : undefined

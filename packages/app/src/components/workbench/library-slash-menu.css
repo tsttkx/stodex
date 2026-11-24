@@ -1,0 +1,82 @@
+.wb-page-slash-menu {
+  position: absolute;
+  z-index: 5;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 4px;
+  border: 1px solid var(--wb-line);
+  border-radius: 14px;
+  background: var(--wb-paper);
+  box-shadow: 0 6px 20px #00000012;
+}
+
+.wb-page-slash-scroll {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.wb-page-slash-group + .wb-page-slash-group {
+  margin-top: 4px;
+}
+
+.wb-page-slash-label {
+  padding: 5px 8px 2px;
+  color: var(--wb-muted);
+  font-size: 11px;
+}
+
+.wb-page-slash-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 28px;
+  padding: 3px 8px;
+  border-radius: 9px;
+  text-align: start;
+}
+
+.wb-page-slash-option[data-active] {
+  background: var(--wb-tint);
+  color: var(--text-strong);
+}
+
+.wb-page-slash-icon {
+  display: grid;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--wb-muted);
+}
+
+.wb-page-slash-text {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  flex: 1;
+  min-width: 0;
+}
+.wb-page-slash-text > :first-child { flex: none; }
+
+.wb-page-slash-hint {
+  color: var(--wb-muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-page-slash-notation {
+  padding-inline: 6px;
+  border-radius: 6px;
+  background: var(--wb-tint);
+  color: var(--wb-muted);
+  font: 11px var(--font-family-mono, monospace);
+}

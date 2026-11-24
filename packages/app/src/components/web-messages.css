@@ -65,6 +65,8 @@ body[data-web-layout],
   }
   [data-slot="session-turn-thinking"] {
     margin-top: 8px;
+    /* Match the completed action row so finishing a reply keeps its position. */
+    min-height: 40px;
     padding-bottom: 12px;
   }
   .web-turn-error {
@@ -1370,7 +1372,8 @@ body[data-web-layout],
     padding-block-start: 12px;
     [data-component="web-task-notification"] { margin: 0; padding: 0; }
   }
-  [data-component="web-task-notification"][data-shell] {
+  [data-component="web-task-notification"][data-workflow] { padding-block: 3px; font-size: 13px; line-height: 18px; }
+  [data-component="web-task-notification"]:is([data-shell], [data-workflow]) {
     [data-slot="notification-heading"] { min-height: 24px; gap: 6px; }
     [data-slot="notification-summary"] { font-weight: 400; color: var(--web-chat-muted); }
     [data-slot="notification-heading"]:is(:hover, :focus-within) [data-slot="notification-summary"] {
@@ -1494,12 +1497,12 @@ body[data-web-layout],
 
 [data-component="web-layout"] .web-turn-timing {
   width: 100%;
-  margin-top: 24px;
-  padding-bottom: 8px;
+  margin-top: 14px;
+  padding-bottom: 5px;
   border-bottom: 1px solid light-dark(#e8e8e8, #383838);
   color: light-dark(#8e8e8e, #a1a1aa);
-  font-size: var(--web-message-font-size, 13px);
-  line-height: max(20px, 1.5em);
+  font-size: 12px;
+  line-height: 18px;
   font-variant-numeric: tabular-nums;
 }
 

@@ -8,13 +8,16 @@ import {
   createMemo,
   createResource,
   lazy,
+  onMount,
   onCleanup,
   type ParentProps,
   Show,
   Suspense,
 } from "solid-js"
+import { createStore } from "solid-js/store"
+import { Portal } from "solid-js/web"
 import { isWebInterface, usePlatform } from "@/context/platform"
-import { WebSessionLoading } from "@/components/web-session-loading"
+import { WebApplicationLoading } from "@/components/web-application-loading"
 import { useLanguage } from "@/context/language"
 import { LocalProvider } from "@/context/local"
 import { SDKProvider } from "@/context/sdk"
@@ -27,6 +30,7 @@ import { useServerSync } from "@/context/server-sync"
 import { useSettings } from "@/context/settings"
 
 const AgentManager = lazy(() => import("@/components/dialog-web-agent-manager"))
+const Workbench = lazy(() => import("@/components/workbench/page"))
 
 export function DirectoryDataProvider(
   props: ParentProps<{
@@ -42,8 +46,15 @@ export function DirectoryDataProvider(
   const serverSync = useServerSync()
   const settings = useSettings()
   const platform = usePlatform()
-  const [query, setQuery] = useSearchParams<{ activity?: string }>()
-  const managing = () => isWebInterface(platform) && query.activity === "agents"
+  const [query, setQuery] = useSearchParams<{ activity?: string; workbenchItem?: string; workbenchTable?: string; workbenchDirectory?: string; workbenchCreate?: string }>()
+  const workbench = (): "workflows" | "experience" | undefined => {
+    const page = query.activity
+    if (page === "workflows" || page === "experience") return page
+  }
+  const managing = () =>
+    isWebInterface(platform) && (query.activity === "agents" || !!workbench())
+  const [page, setPage] = createStore({ mount: undefined as HTMLElement | undefined })
+  onMount(() => setPage("mount", document.getElementById("stodex-web-application-surface") ?? undefined))
   const directory = () => (typeof props.directory === "function" ? props.directory() : props.directory)
   const slug = createMemo(() => base64Encode(directory()))
   const href = (sessionID: string) => {
@@ -97,10 +108,30 @@ export function DirectoryDataProvider(
             >
               {props.children}
             </div>
-            <Show when={managing()}>
-              <Suspense fallback={<WebSessionLoading />}>
-                <AgentManager onClose={() => setQuery({ activity: undefined }, { scroll: false, replace: true })} />
-              </Suspense>
+            <Show when={managing() && page.mount}>
+              {(mount) => (
+                <Portal mount={mount()}>
+                  <Suspense fallback={<WebApplicationLoading />}>
+                    <Show when={query.activity === "agents"}>
+                      <div class="web-standalone-page">
+                        <AgentManager
+                          onClose={() => setQuery({ activity: undefined }, { scroll: false, replace: true })}
+                        />
+                      </div>
+                    </Show>
+                    <Show when={workbench()} keyed>
+                      {(page) => (
+                        <div class="web-standalone-page">
+                          <Workbench
+                            page={page}
+                            onClose={() => setQuery({ activity: undefined, workbenchItem: undefined, workbenchTable: undefined, workbenchDirectory: undefined, workbenchCreate: undefined }, { scroll: false, replace: true })}
+                          />
+                        </div>
+                      )}
+                    </Show>
+                  </Suspense>
+                </Portal>
+              )}
             </Show>
           </LocalProvider>
         </DataProvider>

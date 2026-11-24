@@ -227,9 +227,9 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
               )
                 throw new Error(language.t("web.fileCard.unavailable"))
             }
-            return client.file.read({ ...location, path: target })
+            return client.file.read({ ...location, path: target }, { throwOnError: true })
           }
-          return client.file.read({ path: file })
+          return client.file.read({ path: file }, { throwOnError: true })
         })
         .then((x) => {
           if (scope() !== directory || inflight.get(key) !== promise) return

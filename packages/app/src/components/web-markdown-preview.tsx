@@ -1,22 +1,30 @@
 import { Markdown } from "@stodex-ai/session-ui/markdown"
+import type { JSX } from "solid-js"
 import { useFile } from "@/context/file"
 import { useSDK } from "@/context/sdk"
 import { useLanguage } from "@/context/language"
 import { previewFileLink, previewImageSource } from "@/utils/web-file-link"
 
-export default function WebMarkdownPreview(props: { path: string; text: string }) {
+export type MarkdownEditorAttributes = Pick<JSX.HTMLAttributes<HTMLDivElement>,
+  "role" | "aria-label" | "aria-multiline" | "class" | "contentEditable" | "onBeforeInput" | "onInput" | "onCompositionEnd" |
+  "onPaste" | "onDrop" | "onKeyDown"
+>
+
+export default function WebMarkdownPreview(props: { path: string; text: string; editor?: MarkdownEditorAttributes }) {
   const file = useFile()
   const sdk = useSDK()
   const language = useLanguage()
   return (
     <Markdown
-      text={props.text}
+      text={props.text.replace(/^\uFEFF/, "")}
       deferRendering
+      {...props.editor}
       transformHtml={async (html) => {
         const source = { path: props.path, directory: sdk().directory }
         const template = document.createElement("template")
         template.innerHTML = html
         template.content.querySelectorAll<HTMLAnchorElement>("a[href], a[data-file-href]").forEach((link) => {
+          if (props.editor) link.setAttribute("contenteditable", "false")
           const href = link.getAttribute("data-file-href") ?? link.getAttribute("href") ?? ""
           const path = previewFileLink(href, source.path, source.directory)
           if (!path) return

@@ -66,6 +66,7 @@ export const createSessionTabs = (input: TabsInput) => {
       active === "sources" ||
       active === "subagents" ||
       active === "workflows" ||
+      active === "canvas-workflows" ||
       active?.startsWith("browser:") ||
       active?.startsWith("terminal:")
     )
@@ -86,6 +87,7 @@ export const createSessionTabs = (input: TabsInput) => {
       active === "sources" ||
       active === "subagents" ||
       active === "workflows" ||
+      active === "canvas-workflows" ||
       active.startsWith("browser:") ||
       active.startsWith("terminal:") ||
       !openedTabs().includes(active)
@@ -100,6 +102,7 @@ export const createSessionTabs = (input: TabsInput) => {
       active === "sources" ||
       active === "subagents" ||
       active === "workflows" ||
+      active === "canvas-workflows" ||
       active?.startsWith("browser:") ||
       active?.startsWith("terminal:")
     )

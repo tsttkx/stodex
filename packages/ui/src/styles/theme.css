@@ -5,6 +5,7 @@
     ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
   --font-family-mono--font-feature-settings: normal;
 
+  --font-size-x-small: 12px;
   --font-size-small: 13px;
   --font-size-base: 14px;
   --font-size-large: 16px;
@@ -170,6 +171,7 @@
   --text-invert-weaker: #ededed;
   --text-invert-strong: #fcfcfc;
   --text-interactive-base: #034cff;
+  --text-critical-base: var(--v2-state-fg-danger, var(--icon-critical-base));
   --text-on-brand-base: rgba(0, 0, 0, 0.574);
   --text-on-interactive-base: #fcfcfc;
   --text-on-interactive-weak: rgba(0, 0, 0, 0.574);

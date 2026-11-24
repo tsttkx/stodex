@@ -19,6 +19,11 @@ const stubHooks: WorkflowHooks = {
   workflow: async () => null,
 }
 
+test("an ordinary workflow cannot submit visual HTTP requests", async () => {
+  const script = parseScript('return await __stodexVisualHttp("root/n_request", {})')
+  await expect(script.execute(stubHooks, undefined, undefined)).rejects.toThrow("configured visual HTTP node")
+})
+
 test("an already aborted signal prevents script execution", async () => {
   const controller = new AbortController()
   controller.abort()

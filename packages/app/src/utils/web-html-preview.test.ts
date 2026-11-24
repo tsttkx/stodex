@@ -20,6 +20,28 @@ test("standalone HTML preserves interactive scripts and Unicode without reading 
   expect(reads).toEqual([])
 })
 
+test("marked AI visualization does not read workspace files and reasserts its offline policy", async () => {
+  const reads: string[] = []
+  const result = await prepareHtmlPreview(
+    '<meta name="stodex-visualization" content="offline"><link rel="stylesheet" href="styles.css">' +
+      '<img src="images/photo.png"><img src="data:image/png;base64,aW1hZ2U=">' +
+      '<style>button{background:url(styles/local.svg)}</style><button onclick="this.textContent=1">原值</button>',
+    ".stodex/workspace/assets/asset/chart.html",
+    "D:/project",
+    async (path) => {
+      reads.push(path)
+      throw new Error(path)
+    },
+  )
+  expect(reads).toEqual([])
+  expect(result).toContain("default-src 'none'")
+  expect(result).toContain('onclick="this.textContent=1"')
+  expect(result).toContain('src="data:image/png;base64,aW1hZ2U="')
+  expect(await prepareHtmlPreview(result, "chart.html", "D:/project", async () => {
+    throw new Error("An offline visualization must not read project assets")
+  })).toBe(result)
+})
+
 test("relative CSS and CSS image URLs resolve through the workspace file reader", async () => {
   const reads: string[] = []
   const result = await prepareHtmlPreview(

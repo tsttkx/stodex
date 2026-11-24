@@ -1,4 +1,6 @@
 import type { ProgressEvent } from "@stodex-ai/workflow-engine"
+import { Schema } from "effect"
+import { Workbench } from "@stodex-ai/schema/workbench"
 import { inspect } from "node:util"
 import { resolveDynamicWorkflowAgent } from "./agent"
 
@@ -20,6 +22,7 @@ export type DynamicWorkflowRunProgress = {
   runId: string
   hostSessionID?: string
   workflowName: string
+  canvas?: Workbench.RunOrigin
   status: "running" | "completed" | "failed" | "killed"
   paused?: boolean
   phases: Array<{ title: string; status: "running" | "done" }>
@@ -32,6 +35,7 @@ export type DynamicWorkflowRunProgress = {
   startedAt: number
   description?: string
   updatedAt: number
+  nodeTrace?: Workbench.NodeTrace[]
 }
 
 export type DynamicWorkflowProgressBus = {
@@ -69,6 +73,8 @@ export function createDynamicWorkflowProgressBus(): DynamicWorkflowProgressBus {
 
 export function createDynamicWorkflowProgressStore(bus: DynamicWorkflowProgressBus): DynamicWorkflowProgressStore {
   const runs = new Map<string, DynamicWorkflowRunProgress>()
+  const traceIndex = new WeakMap<DynamicWorkflowRunProgress, Map<string, number>>()
+  const traceBytes = new WeakMap<DynamicWorkflowRunProgress, number>()
   const listeners = new Set<() => void>()
   const notify = () =>
     listeners.forEach((listener) => {
@@ -98,7 +104,45 @@ export function createDynamicWorkflowProgressStore(bus: DynamicWorkflowProgressB
   }
 
   const apply = (event: ProgressEvent) => {
-    if (event.type === "log") return
+    if (event.type === "log") {
+      const run = runs.get(event.runId)
+      if (!run?.workflowName.startsWith("studio-") || !event.message.startsWith("studio-node ")) return
+      if (event.message.length > 800_000) return
+      const value = Schema.decodeUnknownOption(Schema.UnknownFromJsonString)(event.message.slice(12))
+      if (value._tag !== "Some" || !value.value || typeof value.value !== "object") return
+      const trace = Schema.decodeUnknownOption(Workbench.NodeTrace)({ ...value.value, time: Date.now() })
+      if (trace._tag !== "Some") return
+      const eventTrace = trace.value
+      if (eventTrace.title.length > 100 || eventTrace.scope.length > 64 ||
+        (eventTrace.address?.length ?? 0) > 512 || (eventTrace.detail?.length ?? 0) > 2048) return
+      const nodes = run.nodeTrace ??= []
+      // Older publications emit only a scope/node pair. Keep separate visits when pairing is ambiguous.
+      const addresses = traceIndex.get(run) ?? new Map<string, number>()
+      traceIndex.set(run, addresses)
+      const index = eventTrace.address
+        ? addresses.get(eventTrace.address) ?? -1
+        : eventTrace.status === "running" || eventTrace.status === "skipped" ? -1 :
+          nodes.findIndex((step) => step.scope === eventTrace.scope && step.node === eventTrace.node && step.status === "running")
+      const previous = nodes[index]
+      const step = { ...previous, ...eventTrace, startedAt: previous?.startedAt ??
+        (eventTrace.status === "running" ? eventTrace.time : undefined) }
+      if (!previous && nodes.length >= 65_536) return
+      let used = traceBytes.get(run) ?? 0
+      for (const key of ["input", "output"] as const) {
+        if (eventTrace[key] === undefined) continue
+        used -= previous?.[key]?.length ?? 0
+        step[key] = eventTrace[key].slice(0, Math.min(131_072, 4_194_304 - used))
+        used += step[key].length
+      }
+      traceBytes.set(run, used)
+      if (previous) nodes[index] = step
+      if (!previous) {
+        if (eventTrace.address) addresses.set(eventTrace.address, nodes.length)
+        nodes.push(step)
+      }
+      run.updatedAt = eventTrace.time
+      return
+    }
     const run = ensure(event.runId, "workflowName" in event ? event.workflowName : "workflow")
     run.updatedAt = Date.now()
     if (event.type === "run_started") {
@@ -113,6 +157,9 @@ export function createDynamicWorkflowProgressStore(bus: DynamicWorkflowProgressB
       run.agentCount = 0
       delete run.returnValue
       delete run.error
+      traceIndex.delete(run)
+      traceBytes.delete(run)
+      delete run.nodeTrace
       run.declaredPhases = event.meta?.phases?.map((phase) => phase.title) ?? []
       run.description = event.meta?.description
     }
@@ -182,6 +229,11 @@ export function createDynamicWorkflowProgressStore(bus: DynamicWorkflowProgressB
       const resultKind =
         event.result.kind === "dead" && event.result.reason === "stopped" ? "stopped" : event.result.kind
       if (existing) Object.assign(existing, { status: "done", resultKind, ...result })
+      if (event.traceAddress) {
+        const step = run.nodeTrace?.find((node) => node.address === event.traceAddress)
+        const tokenCount = result.tokenCount ?? existing?.tokenCount
+        if (step && typeof tokenCount === "number") Object.assign(step, { tokenCount })
+      }
       if (!existing) {
         run.agents.push({
           id: event.agentId,

@@ -1,8 +1,13 @@
-import type { Part } from "@stodex-ai/sdk/v2"
+import type { AssistantMessage, Part } from "@stodex-ai/sdk/v2"
 import { partTextKey } from "@stodex-ai/session-ui/message-part-text"
 import { TimelineRow } from "./timeline-row"
 import { webAgentActivity } from "@/utils/web-activity"
 import { webToolFiles } from "./web-tool-files"
+
+export function webReplyFinished(reply: AssistantMessage | undefined) {
+  return !!reply && (!!reply.error || (reply.time.completed !== undefined &&
+    (reply.finish === "stop" || reply.finish === "error" || reply.finish === "content-filter" || reply.finish === "length")))
+}
 
 // Restored files and skills are provider context, not another answer.
 // Match their durable metadata; ordinary messages quoting this text stay visible.
@@ -66,6 +71,9 @@ export function webProcessRows(
   // two adjacent tool disclosures where there is no visible narration boundary.
   parts.forEach(({ part }) => {
     if (isWebMemoryNotification(part) && partTextKey(part) !== memory?.anchor) obsolete.add(partTextKey(part))
+    // Launch approval has its own dock; the canvas entry reports progress and
+    // completion. Only a failed invocation needs a separate transcript row.
+    if (part.type === "tool" && part.tool === "canvas_workflow_run" && part.state.status !== "error") obsolete.add(partTextKey(part))
   })
   // Narration stays in chronological order. Only reasoning and tool details
   // belong behind a disclosure, including while another provider turn streams.
@@ -76,6 +84,7 @@ export function webProcessRows(
   )
   const result: TimelineRow.TimelineRow[] = []
   const agents = new Set(parts.filter(({ part }) => webAgentActivity(part)).map(({ part }) => partTextKey(part)))
+  const launches = new Set(parts.filter(({ part }) => part.type === "tool" && part.tool === "canvas_workflow_run").map(({ part }) => partTextKey(part)))
   const images = new Set(Array.from(imageReads ?? [], (part) => partTextKey(part)))
   let pending:
     | { userMessageID: string; groups: TimelineRow.Process["groups"]; previousAssistantPart: boolean; images?: boolean }
@@ -104,12 +113,22 @@ export function webProcessRows(
         const firstKey = first?.type === "part" ? partTextKey({ messageID: first.ref.messageID, id: first.ref.partID }) : undefined
         const single =
           firstKey && previous.groups.length === 1 ? parts.find(({ part }) => partTextKey(part) === firstKey)?.part : undefined
+        if (single?.type === "tool" && single.tool === "canvas_workflow_run") {
+          result.push(row)
+          return
+        }
         // Image, agent and changed-file rows report the completed action. Only the
         // ordinary process header can take over the live thinking/reading label.
         if (!previous.images && !(firstKey && agents.has(firstKey)) && !(single?.type === "tool" && webToolFiles(single).length))
           return
       }
       result.push(row)
+      return
+    }
+    // Keep a rejected or failed launch individually expandable.
+    if (row.group.type === "part" && launches.has(partTextKey({ messageID: row.group.ref.messageID, id: row.group.ref.partID }))) {
+      flush()
+      result.push(new TimelineRow.Process({ userMessageID: row.userMessageID, groups: [row.group], previousAssistantPart: row.previousAssistantPart }))
       return
     }
     // Keep consecutive agent events together, distinct from ordinary tool batches.

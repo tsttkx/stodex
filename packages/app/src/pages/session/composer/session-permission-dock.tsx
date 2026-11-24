@@ -4,6 +4,8 @@ import { Button } from "@stodex-ai/ui/button"
 import { DockPrompt } from "@stodex-ai/session-ui/dock-prompt"
 import { Icon } from "@stodex-ai/ui/icon"
 import { useLanguage } from "@/context/language"
+import { WebSessionCardIcon } from "@/components/web-session-card-icon"
+import { useWorkbenchText } from "@/components/workbench/copy"
 
 export function SessionPermissionDock(props: {
   request: PermissionRequest
@@ -11,7 +13,15 @@ export function SessionPermissionDock(props: {
   onDecide: (response: "once" | "always" | "reject") => void
 }) {
   const language = useLanguage()
+  const workbenchText = useWorkbenchText()
   const workflow = () => props.request.permission === "workflow.start"
+  const canvas = () => workflow() && props.request.metadata.workflowKind === "canvas"
+  const httpMethod = () => {
+    const method = props.request.metadata.method
+    return props.request.permission === "webfetch" && props.request.metadata.dynamicWorkflow === true && typeof method === "string"
+      ? method
+      : undefined
+  }
   const workflowDescription = () => {
     const description = props.request.metadata.description
     return typeof description === "string" ? description.trim() : ""
@@ -34,10 +44,10 @@ export function SessionPermissionDock(props: {
       header={
         <div data-slot="permission-row" data-variant="header">
           <span data-slot="permission-icon">
-            <Icon name="warning" size="normal" />
+            <Show when={canvas()} fallback={<Icon name="warning" size="normal" />}><WebSessionCardIcon kind="workflow" /></Show>
           </span>
           <div data-slot="permission-header-title">
-            {language.t(workflow() ? "web.workflow.permission.start" : "notification.permission.title")}
+            {canvas() ? workbenchText("canvasToolRun") : language.t(workflow() ? "web.workflow.permission.start" : "notification.permission.title")}
           </div>
         </div>
       }
@@ -48,14 +58,16 @@ export function SessionPermissionDock(props: {
             <Button variant="ghost" size="normal" onClick={() => props.onDecide("reject")} disabled={props.responding}>
               {language.t("ui.permission.deny")}
             </Button>
-            <Button
-              variant="secondary"
-              size="normal"
-              onClick={() => props.onDecide("always")}
-              disabled={props.responding}
-            >
-              {language.t("ui.permission.allowAlways")}
-            </Button>
+            <Show when={!httpMethod()}>
+              <Button
+                variant="secondary"
+                size="normal"
+                onClick={() => props.onDecide("always")}
+                disabled={props.responding}
+              >
+                {language.t("ui.permission.allowAlways")}
+              </Button>
+            </Show>
             <Button variant="primary" size="normal" onClick={() => props.onDecide("once")} disabled={props.responding}>
               {language.t("ui.permission.allowOnce")}
             </Button>
@@ -82,7 +94,9 @@ export function SessionPermissionDock(props: {
           <span data-slot="permission-spacer" aria-hidden="true" />
           <div data-slot="permission-patterns">
             <For each={props.request.patterns}>
-              {(pattern) => <code class="text-12-regular text-text-base break-all">{pattern}</code>}
+              {(pattern) => <code class="text-12-regular text-text-base break-all">
+                {httpMethod() ? `${httpMethod()} ` : ""}{pattern}
+              </code>}
             </For>
           </div>
         </div>

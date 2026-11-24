@@ -32,7 +32,7 @@
   }
   [data-slot="editor-error"] {
     padding: 8px 12px;
-    color: var(--text-on-critical-base);
+    color: var(--text-critical-base);
     font-size: 12px;
     overflow-wrap: anywhere;
   }

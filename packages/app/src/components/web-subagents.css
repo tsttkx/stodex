@@ -202,6 +202,12 @@
   font-size: 11px;
   color: var(--text-weak);
 }
+.web-subagents-row > time[data-subagent-timing] {
+  min-inline-size: 8ch;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .web-subagents-avatar {
   flex: none;
   font-size: 23px;
@@ -641,11 +647,6 @@
   height: 32px;
   border-radius: 999px;
   box-shadow: 0 2px 8px rgb(0 0 0 / 12%);
-}
-.web-subagent-status {
-  color: var(--text-weak);
-  font-size: 12px;
-  padding: 8px 20px 0;
 }
 .web-subagent-history-loading {
   position: relative;

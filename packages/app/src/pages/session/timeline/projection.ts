@@ -3,6 +3,7 @@ import type { AssistantMessage, Message, Part, SessionStatus, UserMessage } from
 import { createMemo, mapArray, type Accessor } from "solid-js"
 import { reuseTimelineRows } from "./row-reconciliation"
 import { Timeline, TimelineRow } from "./rows"
+import { webReplyFinished } from "./web-process-rows"
 import { webAgentNotification, webTaskNotification } from "@/utils/web-task-notification"
 import { same } from "@/utils/same"
 
@@ -19,6 +20,7 @@ export function createTimelineProjection(input: {
   savedRecap?: (messageID: string) => string | undefined
   groupProcess?: Accessor<boolean>
   compacting?: Accessor<boolean>
+  canvasItems?: Accessor<readonly { id: string; at: number }[]>
 }) {
   const messageByID = createMemo(() => new Map(input.messages().map((message) => [message.id, message] as const)))
   const assistantMessagesByParent = createMemo(() => {
@@ -43,7 +45,14 @@ export function createTimelineProjection(input: {
     // A stopped/command assistant can lack a completion timestamp permanently.
     // Web activity belongs to the latest visible user turn, not an unfinished
     // assistant found by searching back through historical turns.
-    if (input.groupProcess?.()) return input.status().type === "idle" ? undefined : input.userMessages().at(-1)?.id
+    if (input.groupProcess?.()) {
+      const status = input.status().type
+      const id = input.userMessages().at(-1)?.id
+      if (!id || status === "idle") return
+      // The final assistant event and the following idle event arrive separately.
+      if (status === "busy" && webReplyFinished(assistantMessagesByParent().get(id)?.at(-1))) return
+      return id
+    }
     const parentID = input
       .messages()
       .findLast(
@@ -113,14 +122,40 @@ export function createTimelineProjection(input: {
           : [],
       ),
   )
-  const rows = createMemo((previous: TimelineRow.TimelineRow[] | undefined) =>
-    reuseTimelineRows(
-      previous,
-      messageRowMemos().flatMap((memo) =>
-        memo().filter((row) => row._tag !== "Footer" || !continuedWebTurns().has(row.userMessageID)),
-      ),
-    ),
-  )
+  const webTurnTail = createMemo(() => {
+    const tails = new Map<string, string>()
+    let owner: string | undefined
+    const users = input.userMessages()
+    for (const [index, user] of users.entries()) {
+      if (index === 0 || !continuedWebTurns().has(users[index - 1].id)) owner = user.id
+      if (owner) tails.set(owner, user.id)
+    }
+    return tails
+  })
+  const rows = createMemo((previous: TimelineRow.TimelineRow[] | undefined) => {
+    const items = input.canvasItems?.()
+    const groupRows = (memo: () => TimelineRow.TimelineRow[]) =>
+      memo().filter((row) => row._tag !== "Footer" || !continuedWebTurns().has(row.userMessageID))
+    if (!items?.length) return reuseTimelineRows(previous, messageRowMemos().flatMap(groupRows))
+    const users = input.userMessages()
+    const byTurn = new Map<string, TimelineRow.CanvasWorkflow[]>()
+    for (const item of items) {
+      const userMessageID = (users.findLast((user) => user.time.created <= item.at) ?? users[0])?.id ?? ""
+      const group = byTurn.get(userMessageID) ?? []
+      group.push(new TimelineRow.CanvasWorkflow({ userMessageID, itemID: item.id }))
+      byTurn.set(userMessageID, group)
+    }
+    const next = messageRowMemos().flatMap((memo, index) => {
+      const group = groupRows(memo)
+      const cards = byTurn.get(users[index].id)
+      if (!cards) return group
+      const footer = group.findIndex((row) => row._tag === "DiffSummary" || row._tag === "Error" || row._tag === "Footer")
+      group.splice(footer < 0 ? group.length : footer, 0, ...cards)
+      return group
+    })
+    next.push(...(byTurn.get("") ?? []))
+    return reuseTimelineRows(previous, next)
+  })
   const rowByKey = createMemo(() => new Map(rows().map((row) => [TimelineRow.key(row), row] as const)))
   const messageRowIndex = createMemo(() => {
     const result = new Map<string, number>()
@@ -157,6 +192,7 @@ export function createTimelineProjection(input: {
 
   return {
     continuedWebTurns,
+    webTurnTail,
     activeMessageID,
     assistantMessagesByParent,
     lastAssistantGroupKey,

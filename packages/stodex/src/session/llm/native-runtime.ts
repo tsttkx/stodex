@@ -39,6 +39,8 @@ type StreamInput = {
   readonly temperature?: number
   readonly topP?: number
   readonly topK?: number
+  readonly frequencyPenalty?: number
+  readonly presencePenalty?: number
   readonly maxOutputTokens?: number
   readonly providerOptions?: Record<string, any>
   readonly headers: Record<string, string>
@@ -100,6 +102,8 @@ export function stream(input: StreamInput): StreamResult {
     temperature: input.temperature,
     topP: input.topP,
     topK: input.topK,
+    frequencyPenalty: input.frequencyPenalty,
+    presencePenalty: input.presencePenalty,
     maxOutputTokens: input.maxOutputTokens,
     providerOptions: ProviderTransform.providerOptions(input.model, input.providerOptions ?? {}),
     headers: { ...providerHeaders(input.provider.options.headers), ...input.headers },

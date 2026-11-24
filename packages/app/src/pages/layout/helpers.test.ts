@@ -3,7 +3,9 @@ import {
   collectNewSessionDeepLinks,
   collectOpenProjectDeepLinks,
   drainPendingDeepLinks,
+  libraryTableDeepLink,
   parseDeepLink,
+  parseLibraryTableDeepLink,
   parseNewSessionDeepLink,
 } from "./deep-links"
 import { type Session } from "@stodex-ai/sdk/v2/client"
@@ -159,6 +161,40 @@ describe("layout deep links", () => {
 
     expect(drainPendingDeepLinks(target)).toEqual(["stodex://open-project?directory=/a"])
     expect(drainPendingDeepLinks(target)).toEqual([])
+  })
+
+  test("opens local library table links without a project and accepts legacy project links", () => {
+    const entry = {
+      item: "wsi_01a3bfc2dee0_5dfcb36a-ec50-4830-b846-5544acdad50f",
+      table: "dd8a84bd-44a9-457f-a681-ccbcf0827c23",
+    }
+    const url = libraryTableDeepLink(entry)
+    expect(url).toBe(`stodex://open-table?item=${entry.item}&table=${entry.table}`)
+    expect(parseLibraryTableDeepLink(url)).toEqual(entry)
+    const project = "ZDovcHJvamVjdA"
+    expect(parseLibraryTableDeepLink(`${url}&project=${project}`)).toEqual({ ...entry, project })
+    expect(libraryTableDeepLink({ ...entry, project })).toBe(url)
+    expect(parseLibraryTableDeepLink(`${url}&project=`)).toBeUndefined()
+    expect(parseLibraryTableDeepLink(`${url}&project=https%3A%2F%2Fexample.com`)).toBeUndefined()
+    expect(parseLibraryTableDeepLink(`${url}&project=${project}&project=${project}`)).toBeUndefined()
+    expect(parseLibraryTableDeepLink(`${url}&server=https://example.com`)).toBeUndefined()
+    expect(parseLibraryTableDeepLink(`${url}&table=${entry.table}`)).toBeUndefined()
+    expect(parseLibraryTableDeepLink(url.replace(entry.table, "invalid"))).toBeUndefined()
+    expect(parseLibraryTableDeepLink(url.replace(entry.item, "wsi_abc"))).toBeUndefined()
+    expect(parseLibraryTableDeepLink(url.replace("open-table?", "person@open-table?"))).toBeUndefined()
+    expect(parseLibraryTableDeepLink(url.replace("open-table?", "open-table/override?"))).toBeUndefined()
+  })
+
+  test("delivers table links without consuming pending legacy links", () => {
+    const target = {
+      __STODEX__: {
+        deepLinks: ["stodex://open-project?directory=/a", "stodex://open-table?item=example"],
+      },
+    } as unknown as Window
+    expect(drainPendingDeepLinks(target, (url) => url.startsWith("stodex://open-table?"))).toEqual([
+      "stodex://open-table?item=example",
+    ])
+    expect(drainPendingDeepLinks(target)).toEqual(["stodex://open-project?directory=/a"])
   })
 })
 

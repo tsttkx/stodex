@@ -78,7 +78,9 @@ function WebStart() {
   const tabs = useTabs()
   const settings = useSettings()
   const navigate = useNavigate()
+  const [query] = useSearchParams<{ activity?: string }>()
   createEffect(() => {
+    if (settings.general.newLayoutDesigns() && query.activity === "library") return
     if (!layout.ready() || !tabs.ready()) return
     const selection = layout.home.selection()
     const connection =

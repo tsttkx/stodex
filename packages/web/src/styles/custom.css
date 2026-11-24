@@ -4,6 +4,8 @@
   --sl-nav-gap: 40px;
   --sl-color-text: hsl(0, 1%, 39%);
   --sl-border-color: hsl(0, 1%, 85%);
+  --sl-color-text-secondary: var(--sl-color-gray-2);
+  --sl-color-text-dimmed: var(--sl-color-gray-3);
   --sl-color-hairline-shade: hsl(0, 1%, 85%);
 
   --color-background: hsl(0, 20%, 99%);
@@ -27,10 +29,11 @@
 
   /* For the share component */
   --sl-color-bg-surface: var(--sl-color-bg-nav);
-  --sl-color-divider: var(--sl-color-gray-5);
 }
 
 body {
+  --sl-color-border: var(--sl-border-color);
+  --sl-color-divider: var(--sl-color-gray-5);
   color: var(--color-text) !important;
   font-size: 14px !important;
 
@@ -200,7 +203,7 @@ body > .page > header button[data-open-modal] {
 }
 
 body > .page > header button[data-open-modal] {
-  background: var(--color-background-weaker);
+  background: var(--color-background-weak);
 }
 
 site-search > button span {

@@ -352,6 +352,8 @@ export function MessageTimeline(props: {
   scroll: { overflow: boolean; bottom: boolean; jump: boolean }
   onResumeScroll: () => void
   onOpenAgent?: (id: string) => void
+  canvasItems?: () => readonly { id: string; at: number }[]
+  renderCanvas?: (id: string, open: Accessor<boolean>, change: (open: boolean) => void) => JSX.Element
   setScrollRef: (el: HTMLDivElement | undefined) => void
   onScheduleScrollState: (el: HTMLDivElement) => void
   onAutoScrollHandleScroll: () => void
@@ -481,6 +483,7 @@ export function MessageTimeline(props: {
     showReasoningSummaries: settings.general.showReasoningSummaries,
     groupProcess: webLayout,
     compacting,
+    canvasItems: props.canvasItems,
     savedRecap: (id) => {
       if (!isWebInterface(platform) || sync().data.config.showRecaps === false) return
       const recaps = info()?.metadata?.turnRecaps
@@ -660,7 +663,7 @@ export function MessageTimeline(props: {
       const rows = timelineRows()
       for (let index = range.startIndex; index <= range.endIndex; index++) {
         const row = rows[index]
-        if (row && "userMessageID" in row && row.userMessageID !== ids.at(-1)) ids.push(row.userMessageID)
+        if (row?.userMessageID && row.userMessageID !== ids.at(-1)) ids.push(row.userMessageID)
       }
       setReadingTurns(ids)
     },
@@ -1657,6 +1660,17 @@ export function MessageTimeline(props: {
 
   const renderTimelineRow = (row: Accessor<TimelineRow.TimelineRow>, onSizeChange?: () => void) => {
     switch (row()._tag) {
+      case "CanvasWorkflow": {
+        const workflow = row as Accessor<TimelineRow.CanvasWorkflow>
+        const key = () => `canvas:${workflow().itemID}`
+        return (
+          <TimelineRowFrame row={workflow}>
+            <div data-slot="session-turn-message-container" class="w-full px-4 md:px-5">
+              {props.renderCanvas?.(workflow().itemID, () => !!toolOpen[key()], (open) => changeWebToolOpen(key(), open))}
+            </div>
+          </TimelineRowFrame>
+        )
+      }
       case "TurnGap":
         return <div data-timeline-row="TurnGap" aria-hidden="true" class="h-6" />
       case "CommentStrip": {

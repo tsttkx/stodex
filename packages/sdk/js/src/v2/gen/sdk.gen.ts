@@ -569,6 +569,40 @@ import type {
   WebSessionSavePlanResponses,
   WebSessionUsageFactsErrors,
   WebSessionUsageFactsResponses,
+  WorkbenchCheckErrors,
+  WorkbenchCheckResponses,
+  WorkbenchId,
+  WorkbenchInitializeLibraryErrors,
+  WorkbenchInitializeLibraryResponses,
+  WorkbenchKind,
+  WorkbenchLibraryHistoryErrors,
+  WorkbenchLibraryHistoryResponses,
+  WorkbenchLibraryMutation,
+  WorkbenchLibraryMutationErrors,
+  WorkbenchLibraryMutationResponses,
+  WorkbenchLibraryProposalErrors,
+  WorkbenchLibraryProposalResponses,
+  WorkbenchLibraryUpload,
+  WorkbenchLibraryUploadErrors,
+  WorkbenchLibraryUploadResponses,
+  WorkbenchListErrors,
+  WorkbenchListResponses,
+  WorkbenchNodeId,
+  WorkbenchPublicationErrors,
+  WorkbenchPublicationResponses,
+  WorkbenchPublishErrors,
+  WorkbenchPublishResponses,
+  WorkbenchReadErrors,
+  WorkbenchReadResponses,
+  WorkbenchRunErrors,
+  WorkbenchRunResponses,
+  WorkbenchRunsErrors,
+  WorkbenchRunsResponses,
+  WorkbenchSave,
+  WorkbenchSaveErrors,
+  WorkbenchSaveResponses,
+  WorkbenchStopErrors,
+  WorkbenchStopResponses,
   WorkflowSavePayload,
   WorktreeCreateErrors,
   WorktreeCreateInput,
@@ -1050,6 +1084,7 @@ export class DynamicWorkflow extends HeyApiClient {
     parameters?: {
       directory?: string
       workspace?: string
+      runId?: string
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -1060,6 +1095,7 @@ export class DynamicWorkflow extends HeyApiClient {
           args: [
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
+            { in: "query", key: "runId" },
           ],
         },
       ],
@@ -6992,6 +7028,532 @@ export class WebMemory extends HeyApiClient {
   }
 }
 
+export class Workbench extends HeyApiClient {
+  /**
+   * List project library items, visual workflows and work experience
+   */
+  public list<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      cursor?: WorkbenchId
+      kind?: WorkbenchKind
+      trash?: "true"
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "cursor" },
+            { in: "query", key: "kind" },
+            { in: "query", key: "trash" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<WorkbenchListResponses, WorkbenchListErrors, ThrowOnError>({
+      url: "/web/workbench",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Read one project workspace item
+   */
+  public read<ThrowOnError extends boolean = false>(
+    parameters: {
+      directory?: string
+      workspace?: string
+      id: WorkbenchId
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "id" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<WorkbenchReadResponses, WorkbenchReadErrors, ThrowOnError>({
+      url: "/web/workbench/item",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Save a workspace item with revision conflict protection
+   */
+  public save<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      workbenchSave?: WorkbenchSave
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { key: "workbenchSave", map: "body" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).put<WorkbenchSaveResponses, WorkbenchSaveErrors, ThrowOnError>({
+      url: "/web/workbench/item",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Initialize the personal library and optionally import project items
+   */
+  public initializeLibrary<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      importProject?: boolean
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "importProject" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      WorkbenchInitializeLibraryResponses,
+      WorkbenchInitializeLibraryErrors,
+      ThrowOnError
+    >({
+      url: "/web/workbench/library/initialize",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Read saved revisions of a project library item
+   */
+  public libraryHistory<ThrowOnError extends boolean = false>(
+    parameters: {
+      directory?: string
+      workspace?: string
+      id: WorkbenchId
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "id" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<
+      WorkbenchLibraryHistoryResponses,
+      WorkbenchLibraryHistoryErrors,
+      ThrowOnError
+    >({
+      url: "/web/workbench/library/history",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Manage the trash and versions of a project library item
+   */
+  public libraryMutation<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      workbenchLibraryMutation?: WorkbenchLibraryMutation
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { key: "workbenchLibraryMutation", map: "body" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      WorkbenchLibraryMutationResponses,
+      WorkbenchLibraryMutationErrors,
+      ThrowOnError
+    >({
+      url: "/web/workbench/library/item",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Upload a library file or save a new revision of an existing file
+   */
+  public libraryUpload<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      workbenchLibraryUpload?: WorkbenchLibraryUpload
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { key: "workbenchLibraryUpload", map: "body" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      WorkbenchLibraryUploadResponses,
+      WorkbenchLibraryUploadErrors,
+      ThrowOnError
+    >({
+      url: "/web/workbench/library/files",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Generate a draft or suggest replacement text without changing the saved page
+   */
+  public libraryProposal<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      action?: "generate" | "revise"
+      text?: string
+      title?: string
+      selection?: string
+      context?: string
+      guidance?: string
+      model?: {
+        providerID: string
+        modelID: string
+      }
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "action" },
+            { in: "body", key: "text" },
+            { in: "body", key: "title" },
+            { in: "body", key: "selection" },
+            { in: "body", key: "context" },
+            { in: "body", key: "guidance" },
+            { in: "body", key: "model" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      WorkbenchLibraryProposalResponses,
+      WorkbenchLibraryProposalErrors,
+      ThrowOnError
+    >({
+      url: "/web/workbench/library/proposal",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Read the current workflow publication
+   */
+  public publication<ThrowOnError extends boolean = false>(
+    parameters: {
+      directory?: string
+      workspace?: string
+      id: WorkbenchId
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "id" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<
+      WorkbenchPublicationResponses,
+      WorkbenchPublicationErrors,
+      ThrowOnError
+    >({
+      url: "/web/workbench/workflow",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Compile a visual graph for the existing Dynamic Workflow tool without starting a run
+   */
+  public publish<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      id?: WorkbenchId
+      expectedRevision?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "id" },
+            { in: "body", key: "expectedRevision" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<WorkbenchPublishResponses, WorkbenchPublishErrors, ThrowOnError>({
+      url: "/web/workbench/workflow",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Validate a draft workflow without running it
+   */
+  public check<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      workbenchSave?: WorkbenchSave
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { key: "workbenchSave", map: "body" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<WorkbenchCheckResponses, WorkbenchCheckErrors, ThrowOnError>({
+      url: "/web/workbench/workflow/check",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Run a visual workflow in an authorized host session
+   */
+  public run<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      id?: WorkbenchId
+      sessionID?: string
+      args?: unknown
+      mode?: "draft" | "published"
+      nodeID?: WorkbenchNodeId
+      expectedRevision?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "id" },
+            { in: "body", key: "sessionID" },
+            { in: "body", key: "args" },
+            { in: "body", key: "mode" },
+            { in: "body", key: "nodeID" },
+            { in: "body", key: "expectedRevision" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<WorkbenchRunResponses, WorkbenchRunErrors, ThrowOnError>({
+      url: "/web/workbench/workflow/run",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * List visual runs or read a visual run in the current project directory
+   */
+  public runs<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      id?: WorkbenchId
+      runId?: string
+      snapshot?: "true"
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "id" },
+            { in: "query", key: "runId" },
+            { in: "query", key: "snapshot" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<WorkbenchRunsResponses, WorkbenchRunsErrors, ThrowOnError>({
+      url: "/web/workbench/workflow/runs",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Stop a visual workflow in the current project directory
+   */
+  public stop<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      runId?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "runId" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<WorkbenchStopResponses, WorkbenchStopErrors, ThrowOnError>({
+      url: "/web/workbench/workflow/stop",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+}
+
 export class WebHooks extends HeyApiClient {
   /**
    * Read configured hook definitions and their actual configuration sources
@@ -10058,6 +10620,11 @@ export class StodexClient extends HeyApiClient {
   private _webMemory?: WebMemory
   get webMemory(): WebMemory {
     return (this._webMemory ??= new WebMemory({ client: this.client }))
+  }
+
+  private _workbench?: Workbench
+  get workbench(): Workbench {
+    return (this._workbench ??= new Workbench({ client: this.client }))
   }
 
   private _webHooks?: WebHooks

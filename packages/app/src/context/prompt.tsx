@@ -61,7 +61,14 @@ export type FileContextItem = {
   preview?: string
 }
 
-export type ContextItem = FileContextItem
+export type WorkspaceContextItem = {
+  type: "workspace"
+  id: string
+  title: string
+  needsReview?: boolean
+}
+
+export type ContextItem = FileContextItem | WorkspaceContextItem
 
 export const DEFAULT_PROMPT: Prompt = [{ type: "text", content: "", start: 0, end: 0 }]
 
@@ -120,7 +127,7 @@ function clonePrompt(prompt: Prompt): Prompt {
 }
 
 function contextItemKey(item: ContextItem) {
-  if (item.type !== "file") return item.type
+  if (item.type === "workspace") return `workspace:${item.id}`
   const start = item.selection?.startLine
   const end = item.selection?.endLine
   const key = `${item.type}:${item.path}:${start}:${end}`
@@ -205,10 +212,12 @@ function promptTarget(serverScope: ServerScope, scope: Scope) {
   return Persist.serverScoped(serverScope, scope.dir, scope.id, "prompt", [legacy])
 }
 
-export function createPromptSession(serverScope: ServerScope, scope: Scope) {
+export function createPromptSession(serverScope: ServerScope, scope: Scope, reference?: WorkspaceContextItem) {
+  const initial = promptStore()
+  if (reference) initial.context.items = [{ ...reference, key: contextItemKey(reference) }]
   const [store, setStore, _, ready] = persisted(
     promptTarget(serverScope, scope),
-    createStore<PromptStore>(promptStore()),
+    createStore(initial),
   )
 
   return { ready, ...createPromptStateValue(store, setStore) }
@@ -287,8 +296,11 @@ export function createPromptState() {
 export const createTabPromptState = (
   tabs: ReturnType<typeof useTabs>,
   tab: Tab,
-  ...args: Parameters<typeof createPromptSession>
-) => tabs.state(tab, "prompt", () => createPromptSession(...args))
+  serverScope: ServerScope,
+  scope: Scope,
+) => tabs.state(tab, "prompt", () =>
+  createPromptSession(serverScope, scope, tab.type === "draft" ? tab.initialWorkspaceContext : undefined),
+)
 
 export const { use: usePrompt, provider: PromptProvider } = createSimpleContext({
   name: "Prompt",
@@ -328,8 +340,10 @@ export const { use: usePrompt, provider: PromptProvider } = createSimpleContext(
     const scope = () =>
       search.draftId ? { draftID: search.draftId } : { dir: base64Encode(sdk().directory), id: params.id }
     const load = (scope: Scope) => {
-      const current = settings.general.newLayoutDesigns() ? selectPromptTab(tabs.store, scope, serverKey()) : undefined
-      if (current) {
+      const current = "draftID" in scope || settings.general.newLayoutDesigns()
+        ? selectPromptTab(tabs.store, scope, serverKey())
+        : undefined
+      if (current && settings.general.newLayoutDesigns()) {
         return createTabPromptState(tabs, current, server.scope(serverKey()), scope)
       }
 
@@ -343,7 +357,7 @@ export const { use: usePrompt, provider: PromptProvider } = createSimpleContext(
 
       const entry = createRoot(
         (dispose) => ({
-          value: createPromptSession(serverSDK().scope, scope),
+          value: createPromptSession(serverSDK().scope, scope, current?.type === "draft" ? current.initialWorkspaceContext : undefined),
           dispose,
         }),
         owner,

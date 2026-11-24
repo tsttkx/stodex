@@ -8,6 +8,7 @@ import { ProviderTransform } from "@/provider/transform"
 import { Context, Effect, Stream } from "effect"
 import type { ModelMessage, Tool } from "ai"
 import type { LLMEvent } from "@stodex-ai/llm"
+import type { Workbench } from "@stodex-ai/schema/workbench"
 import type { Agent } from "@/agent/agent"
 export { hasToolCalls } from "./llm/tool-calls"
 
@@ -27,6 +28,7 @@ export type StreamInput = {
   tools: Record<string, Tool>
   retries?: number
   maxOutputTokens?: number
+  sampling?: Workbench.Sampling
   toolChoice?: "auto" | "required" | "none"
   abort?: AbortSignal
 }

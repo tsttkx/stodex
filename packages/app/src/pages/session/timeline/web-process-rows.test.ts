@@ -51,6 +51,19 @@ const rows = parts.map(
 )
 
 describe("Web activity projection", () => {
+  test("canvas launch approval and successful receipts do not duplicate the canvas status, but errors stay inspectable", () => {
+    const entry = parts[1]
+    if (entry.type !== "tool") throw new Error("Missing tool fixture")
+    const pending: Part = { ...entry, tool: "canvas_workflow_run", state: { status: "pending", input: {}, raw: "" } }
+    const running: Part = { ...pending, state: { status: "running", input: {}, time: { start: 3 } } }
+    const completed: Part = { ...entry, tool: "canvas_workflow_run" }
+    for (const part of [pending, running, completed]) {
+      expect(webProcessRows([rows[1], rows[3]], [{ part }, { part: parts[3] }])).toEqual([rows[3]])
+    }
+    const failed: Part = { ...pending, state: { status: "error", input: {}, error: "Permission denied", time: { start: 3, end: 4 } } }
+    const projected = webProcessRows([rows[1], rows[3]], [{ part: failed }, { part: parts[3] }])
+    expect(projected.map(row => row._tag)).toEqual(["Process", "AssistantPart"])
+  })
   test("a relocated memory notice does not split adjacent tool activity", () => {
     const notice: Part = {
       sessionID: "session",

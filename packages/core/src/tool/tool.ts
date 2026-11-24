@@ -86,6 +86,8 @@ export type SpawnInput = {
   readonly authorization?: PermissionV2.TaskAuthorization
   readonly prompt: string
   readonly description: string
+  readonly system?: string
+  readonly files?: ReadonlyArray<{ uri: string; mime: string; name?: string }>
   readonly toolCallID?: string
   /** Optional Claude-style teammate name used to form a deterministic team agent ID. */
   readonly name?: string

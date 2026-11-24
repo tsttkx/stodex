@@ -4,6 +4,8 @@ import {
   localFileLink,
   previewFileLink,
   previewImageSource,
+  previewMediaMime,
+  previewMime,
   recordedFilePaths,
   sourceFile,
 } from "./web-file-link"
@@ -115,5 +117,22 @@ describe("preview document resources", () => {
     )
     expect(previewImageSource({ content: "<svg/>", mimeType: "image/svg+xml" })).toBeUndefined()
     expect(previewImageSource({ content: "hello", mimeType: "text/plain" })).toBeUndefined()
+  })
+  test("preserves canonical media MIME for allowed extensions and generic metadata", () => {
+    const formats = {
+      "clip.mp4": "video/mp4",
+      "clip.webm": "video/webm",
+      "track.MP3": "audio/mpeg",
+      "track.wav": "audio/wav",
+      "track.ogg": "audio/ogg",
+      "track.m4a": "audio/mp4",
+    }
+    for (const [path, expected] of Object.entries(formats)) {
+      expect(previewMediaMime(path)).toBe(expected)
+      expect(previewMime(path, "application/octet-stream")).toBe(expected)
+    }
+    expect(previewMediaMime("preview.txt")).toBeUndefined()
+    expect(previewMime("preview.txt", "video/mp4")).toBe("text/plain;charset=utf-8")
+    expect(previewMime("report.pdf")).toBe("application/pdf")
   })
 })

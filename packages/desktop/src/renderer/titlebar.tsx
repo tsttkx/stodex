@@ -12,17 +12,14 @@ export function DesktopTitlebar(props: { os?: string }) {
   const controls = (navigator as Navigator & { windowControlsOverlay?: EventTarget & { visible: boolean } })
     .windowControlsOverlay
   const [state, setState] = createStore({
-    title: document.title,
     visible: controls?.visible ?? true,
     fullscreen: false,
     color: "",
   })
-  const shown = () => state.visible && !state.fullscreen
-  const icon = new URL("./favicon-v3.svg", document.baseURI).href
+  // On Windows the caption is reserved even before Chromium reports its overlay geometry.
+  const shown = () => !state.fullscreen && (props.os === "windows" || state.visible)
   onMount(() => {
     document.documentElement.dataset.nativeTitlebar = props.os
-    const observer = new MutationObserver(() => setState("title", document.title))
-    observer.observe(document.head, { childList: true, subtree: true, characterData: true })
     const update = () => setState("visible", controls?.visible ?? true)
     controls?.addEventListener("geometrychange", update)
     const observed = { event: false }
@@ -36,7 +33,6 @@ export function DesktopTitlebar(props: { os?: string }) {
     onCleanup(() => {
       observed.event = true
       stop()
-      observer.disconnect()
       controls?.removeEventListener("geometrychange", update)
       delete document.documentElement.dataset.nativeTitlebar
       document.documentElement.style.removeProperty("--native-titlebar-height")
@@ -44,10 +40,7 @@ export function DesktopTitlebar(props: { os?: string }) {
     })
   })
   createEffect(() => {
-    document.documentElement.style.setProperty(
-      "--native-titlebar-height",
-      `${shown() ? (props.os === "macos" ? 40 : 24) / webviewZoom() : 0}px`,
-    )
+    document.documentElement.style.setProperty("--native-titlebar-height", `${shown() ? 44 / webviewZoom() : 0}px`)
     document.documentElement.style.setProperty("--native-titlebar-zoom", String(webviewZoom()))
   })
   createEffect(() => {
@@ -60,7 +53,9 @@ export function DesktopTitlebar(props: { os?: string }) {
       const canvas = document.createElement("canvas")
       canvas.width = canvas.height = 1
       const context = canvas.getContext("2d", { willReadFrequently: true })!
-      context.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--background-base").trim()
+      context.fillStyle = getComputedStyle(
+        document.querySelector(".desktop-titlebar") ?? document.documentElement,
+      ).backgroundColor
       context.fillRect(0, 0, 1, 1)
       document.querySelectorAll<HTMLElement>('[data-component="dialog-overlay"]').forEach((overlay) => {
         if (!overlay.getClientRects().length) return
@@ -82,11 +77,9 @@ export function DesktopTitlebar(props: { os?: string }) {
         data-visible={shown()}
         data-dimmed={!!dialog.active}
         data-caption-color={state.color}
-        aria-hidden="true"
       >
         <div class="desktop-titlebar-caption">
-          <img src={icon} alt="" />
-          <span>{state.title}</span>
+          <div id="stodex-desktop-toolbar" />
         </div>
       </div>
     </Portal>

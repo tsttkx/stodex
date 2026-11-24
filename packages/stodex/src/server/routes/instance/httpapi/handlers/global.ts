@@ -5,6 +5,7 @@ import { EventV2 } from "@stodex-ai/core/event"
 import { Installation } from "@/installation"
 import { disposeAllInstancesAndEmitGlobalDisposed } from "@/server/global-lifecycle"
 import { InstallationVersion } from "@stodex-ai/core/installation/version"
+import { noStoreCredentialResponse } from "@stodex-ai/server/credential-response"
 import { Effect, Queue, Schema } from "effect"
 import * as Stream from "effect/Stream"
 import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
@@ -91,12 +92,14 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
     })
 
     const configGet = Effect.fn("GlobalHttpApi.configGet")(function* (ctx: { request: HttpServerRequest.HttpServerRequest }) {
+      yield* noStoreCredentialResponse
       const info = yield* config.getGlobal(ctx.request.headers["cache-control"] === "no-cache")
       // Keep unset preferences empty without writing defaults to disk.
       return { ...info, fonts: info.fonts ?? {} }
     })
 
     const configUpdate = Effect.fn("GlobalHttpApi.configUpdate")(function* (ctx) {
+      yield* noStoreCredentialResponse
       const result = yield* config.updateGlobal(ctx.payload)
       if (result.changed && Object.keys(ctx.payload).some((key) => key !== "fonts"))
         bridge.fork(disposeAllInstancesAndEmitGlobalDisposed({ swallowErrors: true }))

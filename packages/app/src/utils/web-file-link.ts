@@ -104,8 +104,23 @@ export function previewImageSource(content: { content: string; encoding?: "base6
   return `data:${content.mimeType};base64,${content.content}`
 }
 
+const mediaTypes = new Map([
+  ["mp4", "video/mp4"],
+  ["webm", "video/webm"],
+  ["mp3", "audio/mpeg"],
+  ["wav", "audio/wav"],
+  ["ogg", "audio/ogg"],
+  ["m4a", "audio/mp4"],
+])
+
+export function previewMediaMime(path: string) {
+  return mediaTypes.get(fileExtension(path))
+}
+
 export function previewMime(path: string, mime?: string) {
   if (fileExtension(path) === "pdf") return "application/pdf"
+  const media = previewMediaMime(path)
+  if (media) return media
   if (mime?.startsWith("image/") && mime !== "image/svg+xml") return mime
   return "text/plain;charset=utf-8"
 }

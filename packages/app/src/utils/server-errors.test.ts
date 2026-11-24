@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { SessionNotFoundError } from "@stodex-ai/sdk/v2/client"
 import type { ConfigInvalidError, ProviderModelNotFoundError } from "./server-errors"
-import { formatServerError, isSessionNotFoundError, parseReadableConfigInvalidError } from "./server-errors"
+import { formatServerError, isConflictError, isSessionNotFoundError, parseReadableConfigInvalidError } from "./server-errors"
 
 function fill(text: string, vars?: Record<string, string | number>) {
   if (!vars) return text
@@ -31,6 +31,15 @@ function useLanguageMock() {
 }
 
 const language = useLanguageMock()
+
+test("revision conflicts survive the SDK transport wrapper without treating other failures as conflicts", () => {
+  const body = { _tag: "ConflictError", message: "This item changed" }
+  expect(isConflictError(body)).toBe(true)
+  expect(isConflictError(new Error("Request failed", { cause: { body } }))).toBe(true)
+  expect(isConflictError(new Error("Request failed", { cause: { body: { _tag: "NotFoundError" } } }))).toBe(false)
+  expect(isConflictError(new Error("Network disconnected"))).toBe(false)
+  expect(isConflictError(null)).toBe(false)
+})
 
 describe("parseReadableConfigInvalidError", () => {
   test("formats issues with file path", () => {
@@ -98,6 +107,15 @@ describe("formatServerError", () => {
   test("returns error messages", () => {
     expect(formatServerError(new Error("Request failed with status 503"), language.t)).toBe(
       "Request failed with status 503",
+    )
+  })
+
+  test("preserves plain API error details for prompt failure toasts", () => {
+    expect(formatServerError({ message: "Session runtime is unavailable" }, language.t)).toBe(
+      "Session runtime is unavailable",
+    )
+    expect(formatServerError({ data: { message: "Invalid model selection" } }, language.t)).toBe(
+      "Invalid model selection",
     )
   })
 

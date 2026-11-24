@@ -92,7 +92,7 @@
     justify-content: center;
 
     [data-component="icon"] {
-      color: var(--text-invert-stronger);
+      color: var(--text-invert-strong);
       /* color: var(--icon-invert-base); */
     }
   }

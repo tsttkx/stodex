@@ -243,6 +243,7 @@ async function setup(
   )
   await page.addInitScript(
     ({ server, directory }) => {
+      localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [server] }))
       localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } }))
       localStorage.setItem(
         "stodex.window.browser.dat:tabs",
@@ -284,24 +285,27 @@ async function open(page: Page, action: "Send" | "Enter" = "Enter") {
   await editor.fill("/workflow")
   if (action === "Send") await page.locator('[data-action="prompt-submit"]').click()
   if (action === "Enter") await editor.press("Enter")
-  await expect(page.locator('[data-component="web-subagents"]').or(page.getByRole("dialog"))).toBeVisible()
-  return page.getByRole("dialog").or(page.locator('[data-component="web-subagents"]'))
+  const panel = page
+    .locator('[data-component="web-subagents"]')
+    .or(page.getByRole("dialog", { name: "Workflow", exact: true }))
+  await expect(panel).toBeVisible()
+  return panel
 }
 
 test("pending Workflow history stays visible as loading instead of reporting an empty history", async ({ page }) => {
   const gate = Promise.withResolvers<void>()
   try {
     await setup(page, { pendingHistory: gate.promise })
-    await page.getByRole("button", { name: "Session details", exact: true }).click()
+    await page.locator('[data-action="subagents-menu"]').click()
     const toggle = page.locator('[data-action="workflows-toggle"]')
-    await expect(toggle.locator('.web-loading-ring')).toBeVisible()
+    await expect(toggle.locator(".web-loading-ring")).toBeVisible()
     await toggle.click()
     const panel = page.locator('[data-component="web-subagents"]')
-    await expect(panel.locator('.web-subagents-empty .web-loading-ring').first()).toBeVisible()
+    await expect(panel.locator(".web-subagents-empty .web-loading-ring").first()).toBeVisible()
     await expect(panel).not.toContainText("No completed background tasks")
     gate.resolve()
     await expect(panel.locator('[data-run-id="static-audit"]')).toBeVisible()
-    await expect(panel.locator('.web-subagents-empty .web-loading-ring')).toHaveCount(0)
+    await expect(panel.locator(".web-subagents-empty .web-loading-ring")).toHaveCount(0)
   } finally {
     gate.resolve()
   }
@@ -718,7 +722,7 @@ test("Static child permission is visible while running and cannot override termi
   await page.getByRole("dialog").locator("input").first().fill("Workflow")
   await page.getByRole("option").filter({ hasText: "Workflow" }).click()
   const dialog = page.locator('[data-component="web-subagents"]')
-  await expect(page.locator('[data-component="web-subagents"]').or(page.getByRole("dialog"))).toBeVisible()
+  await expect(dialog).toBeVisible()
   await dialog.locator('[data-run-id="static-audit"]').click()
   await dialog.locator('[data-phase-id="1"]').click()
   const child = dialog.locator(`[data-agent-id="${staticChild}"]`)
@@ -867,7 +871,7 @@ for (const width of [1920, 390]) {
     await expect(editor).toHaveText("Keep this unsent draft")
     expect(state.writes).toEqual([])
     if (width === 1920) {
-      await page.getByRole("button", { name: "Collapse workbench" }).click()
+      await expect(page.locator('[data-component="session-workbench"]')).toBeHidden()
       await page.locator('[data-action="subagents-menu"]').click()
       await expect(page.locator(".web-session-card-popup")).toBeVisible()
     }
@@ -1095,6 +1099,10 @@ test("phase and member collections preserve their expansion, scroll and focus on
 test("unified subagents use the real workbench tabs and retain their hierarchy across tabs", async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 1000 })
   await setup(page)
+  const details = page.locator('[data-action="subagents-menu"]')
+  await details.click()
+  await page.locator('[data-action="session-card-review"]').click()
+  if ((await details.getAttribute("aria-expanded")) === "true") await details.click()
   const panel = await open(page)
   const workbench = page.locator('[data-component="session-workbench"]')
   const header = page.locator(".web-workbench-header")
@@ -1120,7 +1128,6 @@ test("unified subagents use the real workbench tabs and retain their hierarchy a
   await expect.poll(async () => (await workbench.boundingBox())!.width).toBeCloseTo(width, 0)
   await header.getByRole("button", { name: "Collapse workbench" }).click()
   await expect(workbench).toBeHidden()
-  const details = page.getByRole("button", { name: "Session details", exact: true })
   if ((await details.getAttribute("aria-expanded")) !== "true") await details.click()
   await page.locator('[data-action="workflows-toggle"]').click()
   if ((await details.getAttribute("aria-expanded")) === "true") await details.click()

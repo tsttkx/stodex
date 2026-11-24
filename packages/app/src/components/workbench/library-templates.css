@@ -1,0 +1,216 @@
+.wb-template-strip {
+  min-width: 0;
+  margin-block: 0 22px;
+}
+
+.wb-template-heading {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.wb-template-heading h2 {
+  font-size: 16px;
+  font-weight: 550;
+  line-height: 1.45;
+  color: var(--text-strong);
+}
+
+.wb-template-heading > button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  color: var(--wb-muted);
+}
+
+.wb-template-strip > .wb-template-intro {
+  margin: 1px 0 11px;
+  font-size: 12px;
+  color: var(--wb-muted);
+}
+
+.wb-template-items {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: clamp(164px, 22%, 220px);
+  gap: 14px;
+  padding: 2px 2px 12px;
+  margin-inline: -2px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: thin;
+}
+
+.wb-template-items > .wb-template-choice {
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 0 5px;
+  min-width: 0;
+  border-radius: 10px;
+  text-align: center;
+  scroll-margin-inline: 2px;
+}
+
+.wb-template-items > .wb-template-choice:hover:not(:disabled) {
+  background: transparent;
+}
+
+.wb-template-items > .wb-template-choice:focus-visible {
+  outline-offset: -2px;
+}
+
+.wb-template-cover {
+  --template-accent: #2166a4;
+  --template-deck: #164c72;
+  --template-deck-wash: #91cee1;
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  margin-bottom: 6px;
+  overflow: hidden;
+  box-sizing: border-box;
+  border: 1px solid var(--wb-line);
+  border-radius: 10px;
+  background: var(--wb-tint);
+}
+
+.wb-template-cover[data-tone="green"] {
+  --template-accent: #257355;
+}
+.wb-template-cover[data-tone="amber"] {
+  --template-accent: #91622c;
+  --template-deck: #6a4033;
+  --template-deck-wash: #e9b487;
+}
+.wb-template-cover[data-tone="violet"] {
+  --template-accent: #6954a1;
+  --template-deck: #574579;
+  --template-deck-wash: #d7bbef;
+}
+.wb-template-cover[data-tone="teal"] {
+  --template-accent: #23717a;
+  --template-deck: #235e5f;
+  --template-deck-wash: #a7ddbe;
+}
+.wb-template-cover[data-tone="slate"] {
+  --template-deck: #414c57;
+  --template-deck-wash: #cbd5dc;
+}
+
+.wb-template-choice:hover:not(:disabled) .wb-template-cover {
+  border-color: color-mix(in srgb, var(--wb-muted) 45%, var(--wb-line));
+}
+
+.wb-template-paper {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  width: 78%;
+  min-height: 100%;
+  margin: 15px auto 0;
+  padding: 10px 12px;
+  box-sizing: border-box;
+  border: 1px solid #e0e3e6;
+  border-radius: 4px;
+  background: #fff;
+  color: #333941;
+  text-align: start;
+  line-height: 1.3;
+}
+
+.wb-template-paper > svg {
+  margin-bottom: 3px;
+  color: var(--template-accent);
+}
+
+.wb-template-paper > strong {
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.wb-template-paper > span {
+  color: #535962;
+  font-size: 9px;
+}
+
+.wb-template-deck {
+  display: flex;
+  position: relative;
+  isolation: isolate;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 17px;
+  box-sizing: border-box;
+  overflow: hidden;
+  background: var(--template-deck);
+  color: #fff;
+  text-align: start;
+}
+
+.wb-template-deck-graphic {
+  position: absolute;
+  z-index: -1;
+  inset: 14% -3% -28% 57%;
+  border: 1px solid color-mix(in srgb, var(--template-deck-wash) 75%, transparent);
+  border-radius: 28% 12% 12% 2%;
+  background: color-mix(in srgb, var(--template-deck-wash) 18%, transparent);
+  transform: rotate(-24deg);
+}
+
+.wb-template-deck-graphic::before,
+.wb-template-deck-graphic::after {
+  content: "";
+  position: absolute;
+  border: 1px solid color-mix(in srgb, var(--template-deck-wash) 68%, transparent);
+  border-radius: inherit;
+}
+
+.wb-template-deck-graphic::before {
+  inset: 11% -11% 16% 12%;
+}
+.wb-template-deck-graphic::after {
+  inset: 23% -21% 25% 24%;
+}
+
+.wb-template-deck > strong {
+  max-width: 88%;
+  font-size: clamp(17px, 1.7vw, 24px);
+  font-weight: 640;
+  letter-spacing: -0.025em;
+  line-height: 1.2;
+}
+
+.wb-template-deck > span:last-child {
+  max-width: 90%;
+  margin-top: 6px;
+  color: var(--template-deck-wash);
+  font-size: 10px;
+  line-height: 1.35;
+}
+
+.wb-template-name {
+  width: 100%;
+  padding-inline: 5px;
+  overflow: hidden;
+  box-sizing: border-box;
+  color: var(--text-strong);
+  font-size: 13px;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-template-kind {
+  color: var(--wb-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}

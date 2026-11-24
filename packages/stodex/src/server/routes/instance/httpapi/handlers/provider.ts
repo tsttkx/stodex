@@ -7,6 +7,7 @@ import { HttpApiBuilder } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../runtime-api"
 import { ProviderAuthApiError } from "../groups/provider"
 import { ProviderV2 } from "@stodex-ai/core/provider"
+import { noStoreCredentialResponse } from "@stodex-ai/server/credential-response"
 
 function mapProviderAuthError<A, R>(self: Effect.Effect<A, ProviderAuth.Error, R>) {
   return self.pipe(
@@ -34,6 +35,7 @@ export const providerHandlers = HttpApiBuilder.group(InstanceHttpApi, "provider"
     const svc = yield* ProviderAuth.Service
 
     const list = Effect.fn("ProviderHttpApi.list")(function* () {
+      yield* noStoreCredentialResponse
       const providers = yield* provider.list()
       return {
         all: Object.values(providers).map(Provider.toPublicInfo),

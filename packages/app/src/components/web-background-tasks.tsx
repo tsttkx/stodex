@@ -1,5 +1,6 @@
 import { createEffect, createMemo, For, onCleanup, Show } from "solid-js"
 import { createStore } from "solid-js/store"
+import { Icon } from "@stodex-ai/ui/icon"
 import { useQuery } from "@tanstack/solid-query"
 import { useNavigate } from "@solidjs/router"
 import type { ServerSDK } from "@/context/server-sdk"
@@ -26,6 +27,7 @@ type TaskRow = {
   group: "attention" | "running" | "done"
   started: number
   ended?: number
+  failed?: boolean
   open?: () => void
   stop?: () => Promise<unknown>
 }
@@ -59,7 +61,7 @@ export default function BackgroundTasks(props: {
     navigate(sessionHref(server, id))
   }
   const rows = createMemo<TaskRow[]>(() =>
-    (list.data ?? []).map((item) => {
+    (list.isSuccess ? list.data : []).map((item) => {
       const ended = ["completed", "failed", "stopped"].includes(item.status)
       return {
         id: item.sessionID,
@@ -70,6 +72,7 @@ export default function BackgroundTasks(props: {
         group: item.status === "needs_input" ? "attention" : ended ? "done" : "running",
         started: Number(item.createdAt),
         ended: ended ? Number(item.updatedAt) : undefined,
+        failed: item.status === "failed",
         open: () => open(item.sessionID),
         stop: ended
           ? undefined
@@ -95,13 +98,21 @@ export default function BackgroundTasks(props: {
             {lang.t("web.activity.thisSession")}
           </button>
         </div>
-        <input
-          type="search"
-          value={state.query}
-          onInput={(e) => set("query", e.currentTarget.value)}
-          placeholder={lang.t("web.activity.search")}
-          aria-label={lang.t("web.activity.search")}
-        />
+        <label class="activity-task-search">
+          <Icon name="magnifying-glass" size="small" />
+          <input
+            type="search"
+            value={state.query}
+            onInput={(e) => set("query", e.currentTarget.value)}
+            placeholder={lang.t("web.activity.search")}
+            aria-label={lang.t("web.activity.search")}
+          />
+          <Show when={state.query}>
+            <button type="button" aria-label={lang.t("common.clear")} onClick={() => set("query", "")}>
+              <Icon name="close" size="small" />
+            </button>
+          </Show>
+        </label>
       </div>
       <Show
         when={props.scoped && props.sdk && props.sessionID}
@@ -111,22 +122,28 @@ export default function BackgroundTasks(props: {
               <p>{lang.t("web.activity.selectProject")}</p>
             </Show>
             <Show when={!props.scoped && list.isLoading}>
-              <WebLoading />
+              <TaskLoading />
             </Show>
             <Show when={list.error}>
-              <p role="alert">
-                {formatServerError(list.error, lang.t)}{" "}
-                <button onClick={() => void list.refetch()}>{lang.t("web.settings.retry")}</button>
-              </p>
+              <TaskError error={list.error} retry={() => void list.refetch()} />
             </Show>
             <Show when={!props.scoped && list.isSuccess}>
-              <TaskRows rows={rows()} search={state.query} />
+              <TaskRows rows={rows()} search={state.query} onBack={props.onClose} />
             </Show>
           </>
         }
         keyed
       >
-        {(id) => <SessionTasks sdk={props.sdk!} sync={props.sync} id={id} search={state.query} open={open} />}
+        {(id) => (
+          <SessionTasks
+            sdk={props.sdk!}
+            sync={props.sync}
+            id={id}
+            search={state.query}
+            open={open}
+            onBack={props.onClose}
+          />
+        )}
       </Show>
     </>
   )
@@ -138,6 +155,7 @@ function SessionTasks(props: {
   id: string
   search: string
   open: (id: string) => void
+  onBack: () => void
 }) {
   const lang = useLanguage()
   const command = useCommand()
@@ -166,12 +184,14 @@ function SessionTasks(props: {
       (await sdk.client.v2.session.shellOutput({ ...target, taskID: state.shell }, { signal, throwOnError: true })).data
         .content,
     refetchInterval:
-      state.shell && shells.data?.some((s) => s.id === state.shell && s.status === "running") ? 3000 : false,
+      state.shell && shells.isSuccess && shells.data.some((s) => s.id === state.shell && s.status === "running")
+        ? 3000
+        : false,
     retry: false,
   }))
   const source = () => props.sync.session.data.info[props.id]?.title || sdk.directory
   const rows = createMemo<TaskRow[]>(() => [
-    ...(shells.data ?? []).map(
+    ...(shells.isSuccess ? shells.data : []).map(
       (s): TaskRow => ({
         id: s.id,
         kind: "terminal",
@@ -182,6 +202,7 @@ function SessionTasks(props: {
         group: s.status === "running" ? "running" : "done",
         started: s.startTime,
         ended: s.endTime,
+        failed: s.status === "failed",
         open: () => set("shell", s.id),
         stop:
           s.status === "running"
@@ -192,7 +213,7 @@ function SessionTasks(props: {
             : undefined,
       }),
     ),
-    ...(agents.data ?? []).map((a): TaskRow => {
+    ...(agents.isSuccess ? agents.data : []).map((a): TaskRow => {
       const status = subagentStatus(
         a,
         props.sync.session.data.session_status[a.childID],
@@ -208,59 +229,55 @@ function SessionTasks(props: {
         group: status.startsWith("waiting") ? "attention" : a.state === "settled" ? "done" : "running",
         started: a.timeCreated,
         ended: a.state === "settled" ? a.timeUpdated : undefined,
+        failed: status === "failed",
         open: a.childID && a.state !== "preparing" ? () => props.open(a.childID) : undefined,
       }
     }),
-    ...flows
-      .runs()
-      .map(
-        (f): TaskRow => ({
-          id: f.id,
-          kind: "workflow",
-          title: f.name,
-          context: [f.kind === "static" ? "Static Workflow" : "Dynamic Workflow", f.description]
-            .filter(Boolean)
-            .join(" · "),
-          status: lang.t(`web.workflow.status.${f.status}`),
-          group:
-            f.status === "permission"
-              ? "attention"
-              : f.status === "running" || f.status === "paused"
-                ? "running"
-                : "done",
-          started: f.startedAt,
-          ended: ["completed", "failed", "stopped"].includes(f.status) ? f.updatedAt : undefined,
-          open: () => void command.options.find((o) => o.id === "web.activity.workflow-detail")?.onSlash?.(f.id),
-        }),
-      ),
+    ...flows.runs().map(
+      (f): TaskRow => ({
+        id: f.id,
+        kind: "workflow",
+        title: f.name,
+        context: [f.kind === "static" ? "Static Workflow" : "Dynamic Workflow", f.description]
+          .filter(Boolean)
+          .join(" · "),
+        status: lang.t(`web.workflow.status.${f.status}`),
+        group:
+          f.status === "permission"
+            ? "attention"
+            : f.status === "running" || f.status === "paused"
+              ? "running"
+              : "done",
+        started: f.startedAt,
+        ended: ["completed", "failed", "stopped"].includes(f.status) ? f.updatedAt : undefined,
+        failed: f.status === "failed",
+        open: () => void command.options.find((o) => o.id === "web.activity.workflow-detail")?.onSlash?.(f.id),
+      }),
+    ),
   ])
   const error = () => shells.error || agents.error || flows.query.error
   return (
     <>
       <Show when={error()}>
-        <p role="alert">
-          {formatServerError(error(), lang.t)}{" "}
-          <button
-            onClick={() => {
-              void shells.refetch()
-              void agents.refetch()
-              void flows.query.refetch()
-            }}
-          >
-            {lang.t("web.settings.retry")}
-          </button>
-        </p>
+        <TaskError
+          error={error()}
+          retry={() => {
+            void shells.refetch()
+            void agents.refetch()
+            void flows.query.refetch()
+          }}
+        />
       </Show>
-      <Show when={shells.isLoading || agents.isLoading || flows.query.isLoading}>
-        <WebLoading />
+      <Show when={!rows().length && (shells.isLoading || agents.isLoading || flows.query.isLoading)}>
+        <TaskLoading />
       </Show>
       <Show when={rows().length || !(shells.isLoading || agents.isLoading || flows.query.isLoading || error())}>
-        <TaskRows rows={rows()} search={props.search} />
+        <TaskRows rows={rows()} search={props.search} onBack={props.onBack} />
       </Show>
       <Show when={state.shell}>
         <section class="activity-shell">
           <header>
-            <h2>{shells.data?.find((s) => s.id === state.shell)?.command}</h2>
+            <h2>{shells.isSuccess ? shells.data.find((s) => s.id === state.shell)?.command : ""}</h2>
             <button aria-label={lang.t("common.close")} onClick={() => set("shell", "")}>
               ×
             </button>
@@ -280,7 +297,43 @@ function SessionTasks(props: {
   )
 }
 
-function TaskRows(props: { rows: TaskRow[]; search: string }) {
+function TaskError(props: { error: unknown; retry: () => void }) {
+  const lang = useLanguage()
+  return (
+    <div class="activity-task-error" role="alert">
+      <div class="activity-task-error-copy">
+        <strong>{lang.t("web.activity.loadFailed")}</strong>
+        <details>
+          <summary>{lang.t("web.activity.errorDetails")}</summary>
+          <p>{formatServerError(props.error, lang.t)}</p>
+        </details>
+      </div>
+      <button type="button" onClick={props.retry}>
+        {lang.t("web.settings.retry")}
+      </button>
+    </div>
+  )
+}
+
+function TaskLoading() {
+  const lang = useLanguage()
+  return (
+    <div class="activity-task-loading" role="status" aria-label={lang.t("common.loading")}>
+      <WebLoading />
+      <For each={[0, 1, 2]}>
+        {() => (
+          <div class="activity-task-skeleton" aria-hidden="true">
+            <i />
+            <span />
+            <small />
+          </div>
+        )}
+      </For>
+    </div>
+  )
+}
+
+function TaskRows(props: { rows: TaskRow[]; search: string; onBack: () => void }) {
   const lang = useLanguage()
   const [state, set] = createStore({ pending: "", error: "", now: Date.now() })
   const millis = (value: number) => (value < 1e12 ? value * 1000 : value)
@@ -328,6 +381,12 @@ function TaskRows(props: { rows: TaskRow[]; search: string }) {
         <div class="activity-empty">
           <WebSessionCardIcon kind="terminal" />
           <h2>{lang.t(props.search ? "web.activity.noMatch" : "web.activity.empty")}</h2>
+          <p>{lang.t(props.search ? "web.activity.noMatchDescription" : "web.activity.emptyDescription")}</p>
+          <Show when={!props.search}>
+            <button type="button" onClick={props.onBack}>
+              {lang.t("web.activity.back")}
+            </button>
+          </Show>
         </div>
       </Show>
       <For each={["attention", "running", "done"] as const}>
@@ -335,14 +394,14 @@ function TaskRows(props: { rows: TaskRow[]; search: string }) {
           const items = () => filtered().filter((r) => r.group === group)
           return (
             <Show when={items().length}>
-              <section>
+              <section data-task-group={group}>
                 <h2>
                   {lang.t(`web.activity.group.${group}`)} <span>{items().length}</span>
                 </h2>
                 <For each={items()}>
                   {(row) => (
-                    <div class="activity-task-row">
-                      <button disabled={!row.open} onClick={row.open} class="activity-task-main">
+                    <div class="activity-task-row" data-task-id={row.id}>
+                      <button disabled={!row.open} onClick={row.open} class="activity-task-main" title={row.title}>
                         <i>
                           <WebSessionCardIcon kind={row.kind === "session" ? "activity" : row.kind} />
                         </i>
@@ -352,7 +411,9 @@ function TaskRows(props: { rows: TaskRow[]; search: string }) {
                         </span>
                       </button>
                       <div class="activity-task-meta">
-                        <span data-group={row.group}>{row.status}</span>
+                        <span data-group={row.group} data-failed={row.failed ? "true" : undefined}>
+                          {row.status}
+                        </span>
                         <time
                           title={
                             row.started > 0 ? new Date(millis(row.started)).toLocaleString(lang.intl()) : undefined
@@ -364,8 +425,15 @@ function TaskRows(props: { rows: TaskRow[]; search: string }) {
                         </time>
                       </div>
                       <Show when={row.stop}>
-                        <button class="activity-stop" disabled={!!state.pending} onClick={() => void stop(row)}>
-                          {lang.t("web.agents.stop")}
+                        <button
+                          class="activity-stop"
+                          aria-label={lang.t(state.pending === row.id ? "web.activity.stopping" : "web.agents.stop")}
+                          disabled={!!state.pending}
+                          onClick={() => void stop(row)}
+                        >
+                          <Show when={state.pending === row.id} fallback={lang.t("web.agents.stop")}>
+                            <span class="web-loading-ring" aria-hidden="true" />
+                          </Show>
                         </button>
                       </Show>
                     </div>

@@ -3,6 +3,31 @@ import type { Prompt } from "@/context/prompt"
 import { buildRequestParts } from "./build-request-parts"
 
 describe("buildRequestParts", () => {
+  test("keeps two selected workspace items with the same title separate from the message", () => {
+    const result = buildRequestParts({
+      prompt: [],
+      context: [
+        { key: "workspace:wsi_1", type: "workspace", id: "wsi_1", title: "交付备注" },
+        { key: "workspace:wsi_2", type: "workspace", id: "wsi_2", title: "交付备注" },
+      ],
+      images: [],
+      text: "请比较这两份交付备注。",
+      messageID: "msg_1",
+      sessionID: "ses_1",
+      sessionDirectory: "/repo",
+    })
+
+    expect(result.requestParts[0]).toMatchObject({ type: "text", text: "请比较这两份交付备注。" })
+    for (const [index, id] of ["wsi_1", "wsi_2"].entries()) {
+      expect(result.optimisticParts[index + 1]).toMatchObject({
+        type: "text",
+        synthetic: true,
+        metadata: { workspaceReference: true },
+        text: expect.stringContaining(`"id":"${id}"`),
+      })
+    }
+  })
+
   test("builds typed request and optimistic parts without cast path", () => {
     const prompt: Prompt = [
       { type: "text", content: "hello", start: 0, end: 5 },

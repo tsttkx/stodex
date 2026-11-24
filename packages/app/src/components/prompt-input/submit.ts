@@ -340,12 +340,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
   const pendingKey = (sessionID: string) => ScopedKey.from(sdk().scope, sessionID)
 
   const errorMessage = (err: unknown) => {
-    if (err && typeof err === "object" && "data" in err) {
-      const data = (err as { data?: { message?: string } }).data
-      if (data?.message) return data.message
-    }
-    if (err instanceof Error) return err.message
-    return language.t("common.requestFailed")
+    return formatServerError(err, language.t, language.t("common.requestFailed"))
   }
 
   let interruption = 0
@@ -380,23 +375,6 @@ export function createPromptSubmit(input: PromptSubmitInput) {
         sessionID,
       })
       .catch(() => {})
-  }
-
-  const restoreCommentItems = (
-    target: ReturnType<ReturnType<typeof usePrompt>["capture"]>,
-    items: (ContextItem & { key: string })[],
-  ) => {
-    for (const item of items) {
-      target.context.add({
-        type: "file",
-        path: item.path,
-        selection: item.selection,
-        comment: item.comment,
-        commentID: item.commentID,
-        commentOrigin: item.commentOrigin,
-        preview: item.preview,
-      })
-    }
   }
 
   const clearContext = (target: ReturnType<ReturnType<typeof usePrompt>["capture"]>) => {
@@ -854,7 +832,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       }
     }
 
-    const commentItems = context.filter((item) => item.type === "file" && !!item.comment?.trim())
+    const submittedContext = context.filter((item) => item.type === "workspace" || !!item.comment?.trim())
     const messageID = Identifier.ascending("message")
 
     const removeOptimisticMessage = () => {
@@ -865,7 +843,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       })
     }
 
-    for (const item of commentItems) submission.target().context.remove(item.key)
+    for (const item of submittedContext) submission.target().context.remove(item.key)
     clearInput()
 
     const waitForWorktree = async () => {
@@ -882,7 +860,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
           currentSync.set("session_status", session.id, { type: "idle" })
         }
         removeOptimisticMessage()
-        if (restoreInput()) restoreCommentItems(submission.target(), commentItems)
+        if (restoreInput()) submittedContext.forEach(submission.target().context.add)
       }
 
       const key = ScopedKey.from(currentSDK.scope, session.id)
@@ -981,7 +959,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
         description: errorMessage(err),
       })
       removeOptimisticMessage()
-      if (restoreInput()) restoreCommentItems(submission.target(), commentItems)
+      if (restoreInput()) submittedContext.forEach(submission.target().context.add)
     })
   }
 

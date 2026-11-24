@@ -87,8 +87,10 @@ export function ResizeHandle(props: ResizeHandleProps) {
       cleanup()
       local.onResizeEnd?.(released ? { requested: current, start: startSize } : undefined)
     }
-    const options = { signal: listeners.signal }
-    handle.addEventListener(
+    const options = { signal: listeners.signal, capture: true }
+    // The up event can be retargeted to the shield when native capture is
+    // interrupted. Finish the gesture anywhere in this window.
+    window.addEventListener(
       "pointermove",
       (event) => {
         if (event.pointerId !== pointer) return
@@ -97,7 +99,7 @@ export function ResizeHandle(props: ResizeHandleProps) {
       },
       options,
     )
-    handle.addEventListener(
+    window.addEventListener(
       "pointerup",
       (event) => {
         if (event.pointerId !== pointer) return
@@ -111,7 +113,7 @@ export function ResizeHandle(props: ResizeHandleProps) {
     const cancel = (event: PointerEvent) => {
       if (event.pointerId === pointer) finish()
     }
-    handle.addEventListener("pointercancel", cancel, options)
+    window.addEventListener("pointercancel", cancel, options)
     handle.addEventListener("lostpointercapture", cancel, options)
     window.addEventListener("blur", () => finish(), options)
     local.onResizeStart?.()

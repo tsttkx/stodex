@@ -297,6 +297,8 @@ const createPlatform = (windowState: DesktopWindowState): Platform => {
       return window.api.checkAppExists(appName)
     },
 
+    writeClipboardText: (text) => window.api.writeClipboardText(text),
+
     async readClipboardImage() {
       const image = await window.api.readClipboardImage().catch(() => null)
       if (!image) return null

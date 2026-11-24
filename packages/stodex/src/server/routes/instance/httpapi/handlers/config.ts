@@ -24,6 +24,7 @@ import { WorkspaceV2 } from "@stodex-ai/core/workspace"
 import { SessionV2 } from "@stodex-ai/core/session"
 import { which } from "@stodex-ai/core/util/which"
 import { CatalogProjection } from "@/provider/catalog-projection"
+import { noStoreCredentialResponse } from "@stodex-ai/server/credential-response"
 import * as InstanceState from "@/effect/instance-state"
 import { Effect, Option, RcMap } from "effect"
 import { HttpApiBuilder, HttpApiSchema } from "effect/unstable/httpapi"
@@ -76,10 +77,12 @@ export const configHandlers = HttpApiBuilder.group(InstanceHttpApi, "config", (h
     })
 
     const get = Effect.fn("ConfigHttpApi.get")(function* () {
+      yield* noStoreCredentialResponse
       return yield* configSvc.get()
     })
 
     const update = Effect.fn("ConfigHttpApi.update")(function* (ctx) {
+      yield* noStoreCredentialResponse
       const instance = yield* InstanceState.context
       yield* runConfigChangeHook(Config.localConfigFile(instance.directory))
       yield* configSvc.update(ctx.payload)

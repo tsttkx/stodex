@@ -538,6 +538,17 @@ test("Web carries the CLI permission-mode system instructions", () => {
   expect(permissionModeSystemPrompt("bypassPermissions")).toBeUndefined()
 })
 
+test("workspace references reach V2 outside the visible user message and retain the permission instructions", () => {
+  const reference = 'Read selected workspace item {"id":"wsi_a"} using workspace_read.'
+  const result = webPromptInput([
+    { type: "text", text: "请阅读选中的交付备注。" },
+    { type: "text", text: reference, synthetic: true, metadata: { workspaceReference: true } },
+  ], "permission instructions")
+
+  expect(result.text).toBe("请阅读选中的交付备注。")
+  expect(result.system).toBe(`permission instructions\n\n${reference}`)
+})
+
 test("selected UTF-8 lines are materialized through the existing file API without sending unselected content", async () => {
   using server = await fixture((request) =>
     request.path === "/file/content"

@@ -1,0 +1,4 @@
+.wb-selection-tools > button[aria-pressed="true"] {
+  color: light-dark(#225cbb, #9bc1ff);
+  background: light-dark(#e7f0ff, #253a57);
+}

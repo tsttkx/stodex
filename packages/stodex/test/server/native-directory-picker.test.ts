@@ -12,7 +12,19 @@ test("system picker accepts local preview, same-origin and IPv6 requests", () =>
     NativeDirectoryPicker.localPickerRequest({ remoteAddress: "::1", host: "[::1]:4096", origin: "http://[::1]:4096" }),
   ).toBe(true)
   expect(NativeDirectoryPicker.localPickerRequest({ ...local, remoteAddress: "::ffff:127.0.0.1" })).toBe(true)
+  expect(NativeDirectoryPicker.localPickerRequest({ ...local, origin: "oc://renderer" })).toBe(true)
 })
+
+for (const input of [
+  { remoteAddress: "192.168.1.20" },
+  { host: "localhost.evil.test:4096" },
+  { forwardedFor: "203.0.113.4" },
+  { origin: "oc://renderer.evil.test" },
+  { origin: "oc://renderer/path" },
+])
+  test(`desktop origin keeps local transport restrictions ${JSON.stringify(input)}`, () => {
+    expect(NativeDirectoryPicker.localPickerRequest({ ...local, origin: "oc://renderer", ...input })).toBe(false)
+  })
 
 for (const input of [
   { remoteAddress: "192.168.1.20" },

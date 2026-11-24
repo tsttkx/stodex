@@ -96,7 +96,7 @@
     }
     &:disabled {
       border-color: var(--border-disabled);
-      background-color: var(--surface-disabled);
+      background-color: var(--input-disabled);
       color: var(--text-weak);
       cursor: not-allowed;
     }

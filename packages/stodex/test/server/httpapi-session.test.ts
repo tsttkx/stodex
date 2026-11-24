@@ -1,5 +1,6 @@
 import { PermissionV1 } from "@stodex-ai/core/v1/permission"
 import { Goal } from "@stodex-ai/schema/goal"
+import { Workbench } from "@stodex-ai/schema/workbench"
 import { afterEach, describe, expect } from "bun:test"
 import { NodeHttpServer, NodeServices } from "@effect/platform-node"
 import { SessionV1 } from "@stodex-ai/core/v1/session"
@@ -51,6 +52,7 @@ import { disposeAllInstances, provideInstanceEffect, TestInstance, tmpdirScoped 
 import { TestLLMServer, reply } from "../lib/llm-server"
 import { testProviderConfig } from "../lib/test-provider"
 import { pollWithTimeout, testEffect } from "../lib/effect"
+import { listWorkbench } from "../../src/workbench/store"
 
 const originalWorkspaces = Flag.STODEX_EXPERIMENTAL_WORKSPACES
 const noopBootstrapLayer = Layer.succeed(
@@ -355,6 +357,143 @@ function waitForCompletedAssistant(sessionID: SessionIDType, headers: Record<str
     "10 seconds",
   )
 }
+
+it.live("completes real V2 conversation library create, read, edit and trash", () => Effect.gen(function* () {
+  const llm = yield* TestLLMServer
+  const directory = yield* tmpdirScoped({ git: true })
+  yield* writeV2TestProviderConfig(directory, llm.url, { autoMemoryEnabled: false })
+  const headers = { "x-stodex-directory": directory, "content-type": "application/json" }
+  const library = yield* requestJson<{ directory: string }>("/web/workbench/library/initialize", {
+    method: "POST", headers, body: JSON.stringify({}),
+  })
+  const session = yield* createSession({
+    title: "Library conversation test", agent: "build",
+    model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model") },
+    permission: [{ permission: "*", pattern: "*", action: "allow" }],
+  }).pipe(provideInstanceEffect(directory))
+  const result = (body: Record<string, unknown>, call: string) => {
+    const messages = body.messages as Array<{ role: string; tool_call_id?: string; content?: string }>
+    const message = messages.findLast((entry) => entry.role === "tool" && entry.tool_call_id === call)
+    return Schema.decodeUnknownSync(Workbench.Item)(JSON.parse(message?.content ?? "null"))
+  }
+  yield* llm.push(
+    reply().tool("workspace_write", { title: "测试资料", description: "", data: { kind: "page", content: "原始正文" } }, "call_library_create"),
+    ({ body }) => reply().tool("workspace_read", { id: result(body, "call_library_create").id }, "call_library_read"),
+    ({ body }) => {
+      const item = result(body, "call_library_read")
+      return reply().tool("workspace_write", { id: item.id, expectedRevision: item.revision, title: item.title,
+        description: item.description, data: { kind: "page", content: "修订正文" } }, "call_library_edit")
+    },
+    ({ body }) => {
+      const item = result(body, "call_library_edit")
+      expect(item.data).toEqual({ kind: "page", content: "修订正文" })
+      return reply().tool("workspace_write", { action: "trash", id: item.id, expectedRevision: item.revision }, "call_library_trash")
+    },
+    ({ body }) => {
+      expect(result(body, "call_library_trash").deletedAt).toBeGreaterThan(0)
+      return reply().text("已将测试资料移入回收站。").stop()
+    },
+  )
+  const messagePath = `/api/session/${session.id}/message`
+  const text = "写一份测试资料，读取后修改正文，再移入回收站。"
+  const admitted = yield* request(`/api/session/${session.id}/prompt`, {
+    method: "POST", headers, body: JSON.stringify({ prompt: { text } }),
+  })
+  expect(admitted.status).toBe(200)
+  yield* llm.wait(4).pipe(Effect.timeout("45 seconds"))
+  const messages = yield* pollWithTimeout(
+    requestJson<{ data: SessionMessage.Message[] }>(messagePath, { headers }).pipe(
+      Effect.map(({ data }) => data.some((item) => item.type === "assistant" && item.time.completed &&
+        item.content.some((part) => part.type === "text" && part.text === "已将测试资料移入回收站。")) ? data : undefined),
+    ),
+    "The V2 conversation did not finish moving the page to trash",
+    "20 seconds",
+  )
+  expect(messages.filter((item) => item.type === "user").map((item) => item.text)).toEqual([text])
+  const tools = messages.flatMap((item) => item.type === "assistant" ? item.content.flatMap((part) =>
+    part.type === "tool" ? [[part.id, part.name, part.state.status]] : []) : [])
+  expect(tools).toHaveLength(4)
+  expect(tools).toEqual(expect.arrayContaining([
+    ["call_library_create", "workspace_write", "completed"],
+    ["call_library_read", "workspace_read", "completed"],
+    ["call_library_edit", "workspace_write", "completed"],
+    ["call_library_trash", "workspace_write", "completed"],
+  ]))
+  const trashed = yield* Effect.promise(() => listWorkbench(library.directory, undefined, "page", true,
+    (item) => item.sourceSessionID === session.id,
+  ))
+  expect(trashed.items).toMatchObject([{ title: "测试资料" }])
+}).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))), { timeout: 100_000 })
+
+it.live("waits for V2 conversation library trash approval and preserves the page on rejection", () => Effect.gen(function* () {
+  const llm = yield* TestLLMServer
+  const directory = yield* tmpdirScoped({ git: true })
+  yield* writeV2TestProviderConfig(directory, llm.url, { autoMemoryEnabled: false })
+  const headers = { "x-stodex-directory": directory, "content-type": "application/json" }
+  const library = yield* requestJson<{ directory: string }>("/web/workbench/library/initialize", {
+    method: "POST", headers, body: "{}",
+  })
+  const item = yield* requestJson<Workbench.Item>("/web/workbench/item", {
+    method: "PUT", headers: { ...headers, "x-stodex-directory": library.directory },
+    body: JSON.stringify({ title: "等待批准的资料", description: "", data: { kind: "page", content: "应在拒绝后保留" } }),
+  })
+  const find = (trash: boolean) => Effect.promise(() => listWorkbench(library.directory, undefined, "page", trash,
+    (entry) => entry.id === item.id,
+  ).then(({ items }) => items[0]))
+  for (const replyValue of ["reject", "once"] as const) {
+    yield* llm.reset
+    const callID = `call_library_trash_${replyValue}`
+    yield* llm.push(
+      reply().tool("workspace_write", { action: "trash", id: item.id, expectedRevision: item.revision }, callID),
+      reply().text(replyValue === "once" ? "已批准移入回收站。" : "已按拒绝保留资料。").stop(),
+    )
+    const session = yield* createSession({
+      title: "Library permission test", agent: "build",
+      model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model") },
+      permission: [{ permission: "*", pattern: "*", action: "allow" }, { permission: "edit", pattern: "*", action: "ask" }],
+    }).pipe(provideInstanceEffect(directory))
+    const permissionPath = `/api/session/${session.id}/permission`
+    const prompt = yield* request(`/api/session/${session.id}/prompt`, {
+      method: "POST", headers, body: JSON.stringify({ prompt: { text: "把等待批准的资料移入回收站。" } }),
+    })
+    expect(prompt.status).toBe(200)
+    yield* llm.wait(1).pipe(Effect.timeout("45 seconds"))
+    const pending = yield* pollWithTimeout(
+      requestJson<{ data: Array<{ id: string; action: string; metadata?: Record<string, unknown> }> }>(permissionPath, { headers }).pipe(
+        Effect.map(({ data }) => data.find((entry) => entry.action === "edit")),
+      ), "Moving the page to trash did not request approval", "20 seconds",
+    )
+    expect(pending.metadata).toMatchObject({ action: "trash", toolName: "workspace_write" })
+    expect(yield* find(false)).toMatchObject({ id: item.id, revision: item.revision })
+    expect(yield* find(true)).toBeUndefined()
+    const answered = yield* request(`${permissionPath}/${pending.id}/reply`, {
+      method: "POST", headers, body: JSON.stringify({ reply: replyValue }),
+    })
+    expect(answered.status).toBe(204)
+    const settled = yield* pollWithTimeout(
+      requestJson<{ data: SessionMessage.Message[] }>(`/api/session/${session.id}/message`, { headers }).pipe(
+        Effect.map(({ data }) => data.flatMap((message) => message.type === "assistant" ? message.content : []).find(
+          (part): part is SessionMessage.AssistantTool => part.type === "tool" && part.id === callID &&
+            (part.state.status === "completed" || part.state.status === "error"),
+        )),
+      ), "The library tool did not settle after the permission reply", "20 seconds",
+    )
+    expect(settled.state.status).toBe(replyValue === "once" ? "completed" : "error")
+    if (replyValue === "once") {
+      expect(yield* find(true)).toMatchObject({ id: item.id })
+      expect(yield* find(false)).toBeUndefined()
+    }
+    if (replyValue === "reject") {
+      expect(yield* find(false)).toMatchObject({ id: item.id, revision: item.revision })
+      expect(yield* find(true)).toBeUndefined()
+    }
+    yield* pollWithTimeout(
+      requestJson<Record<string, { type: string }>>("/session/status", { headers }).pipe(
+        Effect.map((status) => status[session.id]?.type === "busy" ? undefined : true),
+      ), "The library conversation did not return to idle", "20 seconds",
+    )
+  }
+}).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))), { timeout: 120_000 })
 
 function writeV2TestProviderConfig(directory: string, url: string, options?: { autoMemoryEnabled?: boolean }) {
   return Effect.promise(() =>

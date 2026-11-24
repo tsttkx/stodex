@@ -1,4 +1,4 @@
-import { BrowserWindow } from "electron"
+import { app, BrowserWindow } from "electron"
 import type { DesktopMenuAction } from "@stodex-ai/app/desktop-menu"
 import { createMainWindow } from "./windows"
 
@@ -13,6 +13,12 @@ export function runDesktopMenuAction(
   handlers: DesktopMenuActionHandlers = {},
 ) {
   switch (action) {
+    case "app.about":
+      app.showAboutPanel()
+      return
+    case "app.quit":
+      app.quit()
+      return
     case "app.checkForUpdates":
       handlers.checkForUpdates?.()
       return

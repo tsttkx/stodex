@@ -16,9 +16,10 @@ import { SessionStore } from "@stodex-ai/core/session/store"
 import { SubagentPolicy } from "@stodex-ai/core/session/subagent-policy"
 import { ToolRegistry } from "@stodex-ai/core/tool/registry"
 import type { WorkflowInput } from "@stodex-ai/workflow-engine"
+import { VisualWorkflowLaunch } from "@/workbench/launch"
 
 /** Panel launches use the registered workflow tool, including its real launch approval. */
-export const relaunchDynamicWorkflow = (sessionID: SessionSchema.ID, input: WorkflowInput) =>
+export const relaunchDynamicWorkflow = (sessionID: SessionSchema.ID, input: WorkflowInput, visual = false) =>
   Effect.gen(function* () {
     const sessions = yield* SessionStore.Service
     const runner = yield* SessionRunner.Service
@@ -43,7 +44,12 @@ export const relaunchDynamicWorkflow = (sessionID: SessionSchema.ID, input: Work
       },
       subagentPolicy: SubagentPolicy.resolve(true),
       assistantMessageID: SessionMessage.ID.create(),
-      call: ToolCall.make({ id: `workflow_${SessionMessage.ID.create()}`, name: "workflow", input }),
+      call: ToolCall.make({
+        id: `workflow_${SessionMessage.ID.create()}`,
+        name: "workflow",
+        // The permission API serializes these tool arguments as JSON.
+        input: Object.fromEntries(Object.entries(input).filter((entry) => entry[1] !== undefined)),
+      }),
       spawnAgent: (spawn) =>
         Effect.gen(function* () {
           const started = Date.now()
@@ -55,7 +61,7 @@ export const relaunchDynamicWorkflow = (sessionID: SessionSchema.ID, input: Work
               id: childID,
               isolation: spawn.isolation,
               parent,
-              prompt: Prompt.make({ text: spawn.prompt }),
+              prompt: Prompt.make({ text: spawn.prompt, system: spawn.system, files: spawn.files }),
               cacheSafeParams: { ...cache, toolUseContext: { ...cache.toolUseContext, agent } },
               querySource: `agent:builtin:${agent}`,
               forkLabel: spawn.description,
@@ -122,7 +128,7 @@ export const relaunchDynamicWorkflow = (sessionID: SessionSchema.ID, input: Work
             },
           }
         }).pipe(Effect.provide(context)),
-    })
+    }).pipe(Effect.provideService(VisualWorkflowLaunch, visual))
     if (result.result.type === "error") return yield* Effect.fail(new Error(String(result.result.value)))
     const structured = result.output?.structured
     const metadata =

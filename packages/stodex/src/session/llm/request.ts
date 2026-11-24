@@ -1,6 +1,7 @@
 import { hasToolCalls } from "./tool-calls"
 export { hasToolCalls } from "./tool-calls"
 import { PermissionV1 } from "@stodex-ai/core/v1/permission"
+import { publicProviderSettings } from "@stodex-ai/server/credential-response"
 import type { Auth } from "@/auth"
 import { SessionV1 } from "@stodex-ai/core/v1/session"
 import type { RuntimeFlags } from "@/effect/runtime-flags"
@@ -105,7 +106,10 @@ export const prepare = Effect.fn("LLMRequestPrep.prepare")(function* (input: Pre
     },
   })
   const base = input.small ? ProviderTransform.smallOptions(input.model) : transformed
-  const options = mergeOptions(mergeOptions(mergeOptions(base, input.model.options), input.agent.options), variant)
+  // The SDK consumes transport settings separately. Compatible relays serialize extra model options into the JSON body.
+  const modelOptions = publicProviderSettings(input.model.options)
+  delete modelOptions.baseURL
+  const options = mergeOptions(mergeOptions(mergeOptions(base, modelOptions), input.agent.options), variant)
   if (input.small && transformed.promptCacheKey !== undefined) options.promptCacheKey = transformed.promptCacheKey
   delete options.setCacheKey
   if (

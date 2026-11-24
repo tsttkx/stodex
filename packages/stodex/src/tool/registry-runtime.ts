@@ -5,6 +5,7 @@ import { BackgroundJob } from "@/background/job"
 import { Skill } from "../skill"
 import { EventV2Bridge } from "@/event-v2-bridge"
 import { FSUtil } from "@stodex-ai/core/fs-util"
+import { Global } from "@stodex-ai/core/global"
 import { Instruction } from "../session/instruction"
 import { LSP } from "@/lsp/lsp"
 import { Todo } from "../session/todo"
@@ -31,6 +32,7 @@ import { WriteTool } from "./write"
 import { InvalidTool } from "./invalid"
 import { SkillTool } from "./skill"
 import { LocalMemoryRecallTool } from "./local-memory-recall"
+import { WorkspaceReadTool, WorkspaceWriteTool } from "./workbench"
 import { Tool } from "./tool"
 import { Config } from "@/config/config"
 import { type ToolContext as PluginToolContext, type ToolDefinition } from "@stodex-ai/plugin"
@@ -118,6 +120,8 @@ export const make = Effect.gen(function* () {
   const coordinatorPlanning = yield* CoordinatorPlanningTool
   const skilltool = yield* SkillTool
   const localMemoryRecall = yield* LocalMemoryRecallTool
+  const workspaceRead = yield* WorkspaceReadTool
+  const workspaceWrite = yield* WorkspaceWriteTool
   const agent = yield* Agent.Service
   const codeMode = flags.experimentalCodeMode ? yield* Effect.promise(() => import("./code-mode")) : undefined
   const codeModeTool = codeMode ? yield* codeMode.CodeModeTool : undefined
@@ -225,6 +229,8 @@ export const make = Effect.gen(function* () {
         search: Tool.init(websearch),
         skill: Tool.init(skilltool),
         localMemoryRecall: Tool.init(localMemoryRecall),
+        workspaceRead: Tool.init(workspaceRead),
+        workspaceWrite: Tool.init(workspaceWrite),
         patch: Tool.init(patchtool),
         coordinatorListen: Tool.init(coordinatorListen),
         coordinatorStatus: Tool.init(coordinatorStatus),
@@ -261,6 +267,8 @@ export const make = Effect.gen(function* () {
           tool.search,
           tool.skill,
           tool.localMemoryRecall,
+          tool.workspaceRead,
+          tool.workspaceWrite,
           tool.patch,
           tool.coordinatorListen,
           tool.coordinatorStatus,
@@ -468,6 +476,7 @@ export const node = LayerNode.make({
     LSP.node,
     Instruction.node,
     FSUtil.node,
+    Global.node,
     EventV2Bridge.node,
     httpClient,
     CrossSpawnSpawner.node,

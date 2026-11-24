@@ -243,7 +243,7 @@ export function ModelSelectorPopoverV2(props: {
   open?: boolean
   onOpenChange?: (open: boolean) => void
   provider?: string
-  model?: ModelState
+  model?: Pick<ModelState, "current" | "list" | "set" | "visible">
   children?: JSX.Element
   triggerAs?: ValidComponent
   triggerProps?: ModelSelectorTriggerProps

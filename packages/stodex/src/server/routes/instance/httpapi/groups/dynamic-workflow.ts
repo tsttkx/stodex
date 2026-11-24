@@ -1,4 +1,5 @@
 import { Schema } from "effect"
+import { Workbench } from "@stodex-ai/schema/workbench"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/unstable/httpapi"
 import { Authorization } from "../middleware/authorization"
 import { InstanceContextMiddleware } from "../middleware/instance-context"
@@ -22,6 +23,7 @@ export const DynamicWorkflowRunProgress = Schema.Struct({
   runId: Schema.String,
   hostSessionID: Schema.optional(Schema.String),
   workflowName: Schema.String,
+  canvas: Schema.optional(Workbench.RunOrigin),
   status: Schema.Literals(["running", "completed", "failed", "killed"]),
   paused: Schema.optional(Schema.Boolean),
   phases: Schema.Array(Schema.Struct({
@@ -37,6 +39,7 @@ export const DynamicWorkflowRunProgress = Schema.Struct({
   startedAt: Schema.Number,
   description: Schema.optional(Schema.String),
   updatedAt: Schema.Number,
+  nodeTrace: Schema.optional(Schema.Array(Workbench.NodeTrace)),
 }).annotate({ identifier: "DynamicWorkflowRunProgress" })
 
 export const DynamicWorkflowState = Schema.Struct({
@@ -95,7 +98,7 @@ export const DynamicWorkflowApi = HttpApi.make("dynamic-workflow").add(
     }).annotateMerge(OpenApi.annotations({ identifier: "experimental.dynamicWorkflow.save", summary: "Save the executed Dynamic Workflow script for reuse" })))
     .add(
       HttpApiEndpoint.get("state", "/experimental/dynamic-workflow/state", {
-        query: Schema.Struct({ ...WorkspaceRoutingQueryFields }),
+        query: Schema.Struct({ ...WorkspaceRoutingQueryFields, runId: Schema.optional(Schema.String) }),
         success: DynamicWorkflowState,
       }).annotateMerge(OpenApi.annotations({
         identifier: "experimental.dynamicWorkflow.state",

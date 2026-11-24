@@ -411,6 +411,8 @@ function renderMathInText(text: string): string {
 }
 
 const inlineMathRegex = /^\\\(((?:\\.|[^\\\n])*?)\\\)/
+// Closing dollars followed by a digit belong to prices such as $5 and $10.
+const dollarMathRegex = /^(\${1,2})(?!\$)(?!\s)((?:\\.|[^\\$`\n])*?(?:\\.|[^\s\\$`]))\1(?!\d)/
 const blockMathRegex = /^\$\$\n([\s\S]+?)\n\$\$(?:\n|$)/
 const bracketMathRegex = /^\\\[([\s\S]+?)\\\][ \t]*(?:\n|$)/
 
@@ -420,18 +422,16 @@ const katexExtension: MarkedExtension = {
       name: "inlineKatex",
       level: "inline",
       start(src) {
-        const index = src.indexOf("\\(")
-        if (index === -1) return
-        return index
+        return /\\\(|\$/.exec(src)?.index
       },
       tokenizer(src) {
-        const match = src.match(inlineMathRegex)
+        const match = src.match(inlineMathRegex) ?? src.match(dollarMathRegex)
         if (!match) return
         return {
           type: "inlineKatex",
           raw: match[0],
-          text: match[1].trim(),
-          displayMode: false,
+          text: (match[2] ?? match[1]).trim(),
+          displayMode: match[0].startsWith("$$"),
         }
       },
       renderer: renderKatexToken,
@@ -459,6 +459,50 @@ function renderKatexToken(token: Tokens.Generic) {
     displayMode: token.displayMode === true,
     throwOnError: false,
   })
+}
+
+const documentParser = new Marked({
+  gfm: true,
+  extensions: katexExtension.extensions?.map((extension) => ({
+    ...extension,
+    renderer(token) {
+      const math = token.raw.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+      const rendered = `<span data-page-math="${math}" contenteditable="false">${renderKatexToken(token)}</span>`
+      return token.type === "blockKatex" ? `<div>${rendered}</div>\n` : rendered
+    },
+  })),
+})
+
+export function renderEditableMarkdown(text: string) {
+  return documentParser.parse(text, { async: false })
+}
+
+const cjkStrong: MarkedExtension = {
+  extensions: [
+    {
+      name: "cjkStrong",
+      level: "inline",
+      start: (source) => source.indexOf("**"),
+      tokenizer(source) {
+        if (!source.startsWith("**") || source.startsWith("***")) return
+        const end = source.indexOf("**", 2)
+        if (end < 0 || source[end + 2] === "*") return
+        const text = source.slice(2, end).trim()
+        // CommonMark's punctuation flanking rules miss adjacent CJK prose.
+        // Code spans and escaped delimiters retain the standard tokenizer.
+        if (
+          !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(text) ||
+          text.includes("`") ||
+          text.endsWith("\\")
+        )
+          return
+        return { type: "cjkStrong", raw: source.slice(0, end + 2), text, tokens: this.lexer.inlineTokens(text) }
+      },
+      renderer(token) {
+        return `<strong>${this.parser.parseInline(token.tokens ?? [])}</strong>`
+      },
+    },
+  ],
 }
 
 function renderMathExpressions(html: string): string {
@@ -540,6 +584,7 @@ export const { use: useMarked, provider: MarkedProvider } = createSimpleContext(
         },
       },
       katexExtension,
+      cjkStrong,
       markedShiki({
         async highlight(code, lang) {
           const highlighter = await getSharedHighlighter({

@@ -24,11 +24,14 @@ export function localPickerRequest(
   if (!input.host || !URL.canParse(`http://${input.host}`)) return false
   if (!loopback(new URL(`http://${input.host}`).hostname)) return false
   if (!input.origin || !URL.canParse(input.origin)) return false
+  // Forwarding headers can only restrict access, never establish local identity.
+  if (input.forwardedFor?.split(",").some((address) => !loopback(address.trim()))) return false
+  // The bundled renderer has a trusted custom origin, while its transport is
+  // still authenticated and restricted to the loopback server.
+  if (input.origin === "oc://renderer") return isAllowedRequestOrigin(input.origin, input.host, cors)
   const origin = new URL(input.origin)
   if (!["http:", "https:"].includes(origin.protocol) || !loopback(origin.hostname)) return false
   if (origin.origin !== input.origin) return false
-  // Forwarding headers can only restrict access, never establish local identity.
-  if (input.forwardedFor?.split(",").some((address) => !loopback(address.trim()))) return false
   return isAllowedRequestOrigin(input.origin, input.host, cors)
 }
 

@@ -86,12 +86,14 @@ async function execute(message: ExecuteMessage) {
     const context = createContext(sandbox, {
       codeGeneration: { strings: false, wasm: false },
     })
-    const call = harden((hook: "agent" | "workflow", args: unknown[]) => callHost(hook, args))
+    const call = harden(callHost)
     const notify = harden((hook: "phase" | "log", args: unknown[]) => {
       scope.postMessage({ type: "notify", hook, args })
     })
     Reflect.set(context, "__workflowUser", new Script(userFunctionSource(message.body)).runInContext(context))
-    Reflect.set(context, "__workflowHost", Object.freeze(Object.assign(Object.create(null), { call, notify })))
+    Reflect.set(context, "__workflowHost", Object.freeze(Object.assign(Object.create(null), {
+      call, notify, code: harden(runCode),
+    })))
     Reflect.set(context, "__workflowArgs", message.args)
     Reflect.set(context, "__workflowBudget", message.budget)
     Reflect.set(context, "__workflowMaxItems", MAX_ITEMS_PER_CALL)
@@ -111,7 +113,39 @@ async function execute(message: ExecuteMessage) {
   }
 }
 
-function callHost(hook: "agent" | "workflow", args: unknown[]) {
+// Code nodes receive a JSON copy in their own context with no workflow hooks.
+// The worker can also be terminated with its owning run.
+function runCode(source: string, input: string): string {
+  try {
+    if (source.length > 20_000 || input.length > 256_000) throw new Error("Code node exceeds its input limit")
+    const context = createContext(Object.assign(Object.create(null), { input }), {
+      codeGeneration: { strings: false, wasm: false },
+      microtaskMode: "afterEvaluate",
+    })
+    const output = new Script(
+      `(() => {
+        const serialize = JSON.stringify.bind(JSON)
+        const args = JSON.parse(input)
+        Object.defineProperty(Math, "random", { value: undefined })
+        Object.defineProperty(globalThis, "Date", { value: undefined })
+        const result = (function(inputs) { "use strict";\n${source}\n})(args)
+        if (result === undefined || (typeof result === "object" && result !== null && typeof result.then === "function"))
+          throw new Error("Return a synchronous JSON value from the code node")
+        return serialize(result, (key, value) => {
+          if (typeof value === "function" || typeof value === "symbol" || typeof value === "bigint" || value === undefined)
+            throw new Error("Code node output must be JSON")
+          return value
+        })
+      })()`,
+    ).runInContext(context, { timeout: 250 })
+    if (typeof output !== "string" || output.length > 256_000) throw new Error("Code node output exceeds its limit")
+    return `{"value":${output}}`
+  } catch (error) {
+    return JSON.stringify({ error: errorMessage(error) })
+  }
+}
+
+function callHost(hook: "agent" | "workflow" | "http" | "python" | "delay", args: unknown[]) {
   const id = requestID++
   return new Promise<{ value: unknown; budget: BudgetSnapshot }>((resolve, reject) => {
     pending.set(id, { resolve, reject })
@@ -177,6 +211,8 @@ globalThis.__workflowRun = ((user, host, rawArgs, initialBudget, maxItems) => {
     return invoke("agent", options === undefined ? [prompt] : [prompt, options])
   })
   const workflow = Object.freeze(async (reference, args) => invoke("workflow", [reference, args]))
+  const http = Object.freeze(async (key, request) => invoke("http", [key, request]))
+  const delay = Object.freeze(async ms => invoke("delay", [ms]))
   const phase = Object.freeze((title) => { host.notify("phase", [String(title)]) })
   const log = Object.freeze((message) => { host.notify("log", [String(message)]) })
   const parallel = Object.freeze(async (thunks) => {
@@ -226,7 +262,14 @@ globalThis.__workflowRun = ((user, host, rawArgs, initialBudget, maxItems) => {
     Math: { value: SafeMath, writable: false, configurable: false },
   })
   const args = rawArgs === undefined ? undefined : parse(rawArgs)
-  return () => user(agent, parallel, pipeline, phase, log, workflow, args, budget, SafeDate, SafeMath)
+  const code = Object.freeze((source, inputs, language) => {
+    if (typeof source !== "string") throw new ContextError("Code node source must be text")
+    if (language === "python3" || language === "jinja2") return invoke("python", [source, stringify(inputs), language])
+    const response = parse(host.code(source, stringify(inputs)))
+    if (response.error !== undefined) throw new ContextError(response.error)
+    return response.value
+  })
+  return () => user(agent, parallel, pipeline, phase, log, workflow, args, budget, SafeDate, SafeMath, code, http, delay)
 })(globalThis.__workflowUser, globalThis.__workflowHost, globalThis.__workflowArgs, globalThis.__workflowBudget, globalThis.__workflowMaxItems)
 delete globalThis.__workflowUser
 delete globalThis.__workflowHost

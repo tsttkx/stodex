@@ -13,7 +13,9 @@
   border-radius: 8px;
   color: var(--text-weak);
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
 }
 .web-header-button:hover,
 .web-header-button[data-expanded] {
@@ -73,7 +75,9 @@
 }
 /* Kobalte initially mounts the positioner at (0, 0). Keep it measurable and
    keyboard-focusable, and reveal it only after Floating UI sets its position. */
-[data-popper-positioner]:has(> :is(.web-session-card-popup, .web-session-menu, .web-open-tabs-menu)):not([style*="--kb-popper-content-transform-origin"]) {
+[data-popper-positioner]:has(> :is(.web-session-card-popup, .web-session-menu, .web-open-tabs-menu)):not(
+    [style*="--kb-popper-content-transform-origin"]
+  ) {
   opacity: 0;
   pointer-events: none;
 }
@@ -84,6 +88,7 @@
   overflow: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--border-weak-base) transparent;
+  transform-origin: var(--kb-popper-content-transform-origin, top right);
   @supports selector(::-webkit-scrollbar) {
     scrollbar-width: auto;
     scrollbar-color: auto;
@@ -160,7 +165,8 @@
   height: 16px;
   flex: none;
 }
-.web-open-tab:hover, .web-open-tab:focus-visible {
+.web-open-tab:hover,
+.web-open-tab:focus-visible {
   background: var(--surface-base-hover);
 }
 .web-open-tab:focus-visible {
@@ -187,20 +193,37 @@
     animation: web-session-pop-out 100ms ease-in;
     pointer-events: none;
   }
-  .web-session-card-project [data-activity-icon="disclosure"], .web-session-card-disclosure [data-component="icon"] {
+  .web-session-card-project [data-activity-icon="disclosure"],
+  .web-session-card-disclosure [data-component="icon"] {
     transition: transform 130ms ease;
   }
 }
 @keyframes web-session-pop-in {
-  from { opacity: 0; transform: translateY(-5px) scale(.985); }
-  to { opacity: 1; transform: none; }
+  from {
+    opacity: 0;
+    transform: translateY(-5px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 @keyframes web-session-pop-out {
-  from { opacity: 1; transform: none; }
-  to { opacity: 0; transform: translateY(-3px) scale(.99); }
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
 }
 @media (prefers-reduced-motion: reduce) {
-  .web-header-button { transition: none; }
+  .web-header-button {
+    transition: none;
+  }
   :is(.web-session-card-popup, .web-session-menu, .web-open-tabs-menu)[data-expanded],
-  :is(.web-session-card-popup, .web-session-menu, .web-open-tabs-menu)[data-closed] { animation: none; }
+  :is(.web-session-card-popup, .web-session-menu, .web-open-tabs-menu)[data-closed] {
+    animation: none;
+  }
 }

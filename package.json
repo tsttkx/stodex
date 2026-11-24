@@ -137,6 +137,7 @@
     "@types/node": "catalog:"
   },
   "patchedDependencies": {
+    "@runno/sandbox@0.10.3": "patches/@runno%2Fsandbox@0.10.3.patch",
     "@effect/platform-node@4.0.0-beta.83": "patches/@effect%2Fplatform-node@4.0.0-beta.83.patch",
     "@ai-sdk/provider-utils@4.0.38": "patches/@ai-sdk%2Fprovider-utils@4.0.38.patch",
     "@solidjs/start@https://pkg.pr.new/@solidjs/start@dfb2020": "patches/@solidjs%2Fstart@dfb2020.patch",

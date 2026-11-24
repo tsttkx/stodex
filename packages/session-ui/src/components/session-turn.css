@@ -146,7 +146,7 @@
     transition: color 0.15s ease;
 
     &:hover {
-      color: var(--text-link-base);
+      color: var(--text-interactive-base);
     }
   }
 
@@ -202,7 +202,7 @@
 
   [data-slot="session-turn-diff-chevron"] {
     display: inline-flex;
-    color: var(--icon-weaker);
+    color: var(--icon-weak-base);
     transform: rotate(-90deg);
     transition: transform 0.15s ease;
   }

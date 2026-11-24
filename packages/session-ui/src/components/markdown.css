@@ -16,6 +16,15 @@
   font-size: var(--font-size-base); /* 14px */
   line-height: 160%;
 
+  .katex-display {
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding-block: 4px;
+    overflow-wrap: normal;
+    word-break: normal;
+  }
+
   /* Spacing for flow */
   > *:first-child {
     margin-top: 0;

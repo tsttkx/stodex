@@ -5,7 +5,7 @@ import { createServer } from "node:net"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { getCACertificates, setDefaultCACertificates } from "node:tls"
-import type { Event } from "electron"
+import type { Event, WebContents } from "electron"
 import { app } from "electron"
 
 import { Deferred, Effect, Fiber } from "effect"
@@ -13,7 +13,7 @@ import contextMenu from "electron-context-menu"
 
 import type { ServerReadyData } from "../preload/types"
 import { checkAppExists, resolveAppPath } from "./apps"
-import { CHANNEL } from "./constants"
+import { BACKGROUND_TEST_WINDOW, CHANNEL } from "./constants"
 import { registerIpcHandlers, sendDeepLinks, sendMenuCommand } from "./ipc"
 import { forwardInitializationFailure } from "./initialization"
 import { exportDebugLogs, initCrashReporter, initLogging, startNetLog, write as writeLog } from "./logging"
@@ -29,6 +29,7 @@ import {
 } from "./server"
 import { setupAutoUpdater, showUpdaterDialog } from "./updater"
 import {
+  flushLibraryWindows,
   getLastFocusedWindow,
   registerRendererProtocol,
   setRelaunchHandler,
@@ -60,6 +61,12 @@ let logger: ReturnType<typeof initLogging>
 let server: SidecarListener | null = null
 
 const pendingDeepLinks: string[] = []
+const readyDeepLinkTargets = new WeakSet<WebContents>()
+app.on("web-contents-created", (_event, contents) => {
+  contents.on("did-start-navigation", (event) => {
+    if (event.isMainFrame && !event.isSameDocument) readyDeepLinkTargets.delete(contents)
+  })
+})
 
 function useEnvProxy() {
   try {
@@ -72,9 +79,12 @@ function useEnvProxy() {
 
 function emitDeepLinks(urls: string[]) {
   if (urls.length === 0) return
-  pendingDeepLinks.push(...urls)
   const win = getLastFocusedWindow()
-  if (win) sendDeepLinks(win, urls)
+  if (win && readyDeepLinkTargets.has(win.webContents)) {
+    sendDeepLinks(win, urls)
+    return
+  }
+  pendingDeepLinks.push(...urls)
 }
 
 async function killSidecar() {
@@ -189,6 +199,8 @@ const main = Effect.gen(function* () {
     return
   }
 
+  pendingDeepLinks.push(...process.argv.filter((arg) => arg.startsWith("stodex://")))
+
   app.on("second-instance", (_event: Event, argv: string[]) => {
     const urls = argv.filter((arg: string) => arg.startsWith("stodex://"))
     if (urls.length) {
@@ -196,7 +208,7 @@ const main = Effect.gen(function* () {
       emitDeepLinks(urls)
     }
     const win = getLastFocusedWindow()
-    if (win) {
+    if (win && !BACKGROUND_TEST_WINDOW) {
       win.show()
       win.focus()
     }
@@ -214,9 +226,16 @@ const main = Effect.gen(function* () {
     setAppQuitting()
     if (shutdownComplete) return
     event.preventDefault()
-    shutdown ??= stopSidecars().finally(() => {
-      shutdownComplete = true
-      app.quit()
+    shutdown ??= flushLibraryWindows().then(async (saved) => {
+      if (!saved) {
+        shutdown = undefined
+        setAppQuitting(false)
+        return
+      }
+      await stopSidecars().finally(() => {
+        shutdownComplete = true
+        app.quit()
+      })
     })
   })
 
@@ -262,7 +281,7 @@ const main = Effect.gen(function* () {
       }),
     ),
   )
-  app.setAsDefaultProtocolClient("stodex")
+  if (!TEST_ONBOARDING) app.setAsDefaultProtocolClient("stodex")
   registerRendererProtocol()
   setDockIcon()
   const updater = setupAutoUpdater(stopSidecars)
@@ -278,7 +297,10 @@ const main = Effect.gen(function* () {
       },
       (e) => Effect.runPromise(e),
     ),
-    consumeInitialDeepLinks: () => pendingDeepLinks.splice(0),
+    consumeInitialDeepLinks: (sender) => {
+      readyDeepLinkTargets.add(sender)
+      return pendingDeepLinks.splice(0)
+    },
     getDefaultServerUrl: () => getDefaultServerUrl(),
     setDefaultServerUrl: (url) => setDefaultServerUrl(url),
     isFirstLaunchOnboardingPending,

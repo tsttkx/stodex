@@ -780,7 +780,7 @@ function DirectoryHistorySource(props: {
   return null
 }
 
-function historyDirectoryKey(directory: string) {
+export function historyDirectoryKey(directory: string) {
   const key = pathKey(directory)
   return /^[a-z]:/i.test(key) || key.startsWith("//") ? key.toLowerCase() : key
 }

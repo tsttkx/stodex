@@ -9,6 +9,8 @@ import { installSseTransport } from "../utils/sse-transport"
 import { previewPdf } from "../utils/preview-pdf"
 import { dragColumn } from "../utils/resize"
 
+test.use({ launchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"] } })
+
 const childA = "ses_subagents_parallel_a"
 const childB = "ses_subagents_parallel_b"
 const nestedChild = "ses_subagents_nested"
@@ -24,6 +26,52 @@ const parentCopyText = [
     (_, index) => `Parent paragraph ${index + 1}: retain this reading position while inspecting the child.`,
   ),
 ].join("\n\n")
+
+test.describe("right sidebar native scrollbars", () => {
+  test("list and child transcript stay light when content is hovered and darken only on the thumb", async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    const data = await setup(page, { long: true })
+    data.state.members = Array.from({ length: 60 }, (_, index) => member(index === 0 ? childA : `ses_scroll_${index}`))
+    await page.reload()
+    const panel = await open(page)
+    await expect(panel.locator(".web-subagents-row")).toHaveCount(60)
+    for (const selector of [".web-subagents-list", ".web-workflow-transcript"]) {
+      if (selector.includes("transcript")) {
+        await panel.locator(`[data-subagent-session-id="${childA}"]`).click()
+        await expect(panel.locator(selector)).toContainText("Durable child answer")
+        await panel.locator(selector).evaluate((element) => {
+          element.scrollTop = 0
+        })
+      }
+      const viewport = panel.locator(selector)
+      await expect
+        .poll(() => viewport.evaluate((element) => element.scrollHeight - element.clientHeight))
+        .toBeGreaterThan(300)
+      await page.mouse.move(0, 0)
+      expect(await viewport.evaluate((element) => getComputedStyle(element, "::-webkit-scrollbar").width)).toBe("12px")
+      const box = (await viewport.boundingBox())!
+      const clip = { x: box.x + box.width - 12, y: box.y + 5, width: 12, height: 16 }
+      const normal = await page.screenshot({ clip })
+      await page.mouse.move(box.x + box.width - 35, box.y + 12)
+      expect((await page.screenshot({ clip })).equals(normal)).toBe(true)
+      await page.mouse.move(box.x + box.width - 6, box.y + 12)
+      expect((await page.screenshot({ clip })).equals(normal)).toBe(false)
+      await info.attach(`${selector.slice(1)}-thumb-hover`, {
+        body: await viewport.screenshot(),
+        contentType: "image/png",
+      })
+      await page.mouse.move(box.x + box.width - 35, box.y + 12)
+      expect((await page.screenshot({ clip })).equals(normal)).toBe(true)
+      await page.mouse.wheel(0, 300)
+      await expect.poll(() => viewport.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
+      await viewport.evaluate((element) => {
+        element.scrollTop = 0
+      })
+    }
+  })
+})
 
 test("subagent column boundary resizes beyond the old fixed ratio and retains its width", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 })
@@ -245,7 +293,11 @@ async function setup(
       : {}),
     provider: fixture.provider,
     pageMessages: () => ({ items: [] }),
-    sessionStatus: { [sessionID]: { type: "idle" }, [childA]: { type: "busy" }, [childB]: { type: "busy" } },
+    sessionStatus: {
+      [sessionID]: { type: "idle" },
+      [childA]: { type: options.copy ? "idle" : "busy" },
+      [childB]: { type: "busy" },
+    },
   })
   await page.route("**/*", async (route) => {
     const request = route.request()
@@ -694,8 +746,10 @@ for (const permission of ["granted", "denied"] as const) {
       await expect.poll(() => viewport.evaluate((element) => element.scrollTop)).toBeCloseTo(position, 0)
       expect(writes(data.state.requests)).toEqual([])
     } finally {
-      await cdp.send("Browser.resetPermissions", { browserContextId: target.targetInfo.browserContextId })
-      await cdp.detach()
+      if (!page.isClosed()) {
+        await cdp.send("Browser.resetPermissions", { browserContextId: target.targetInfo.browserContextId })
+        await cdp.detach()
+      }
     }
   })
 }
@@ -714,6 +768,49 @@ test("parallel ordinary Task launches remain active, never inherit launch comple
   await expect(panel.locator('[data-subagents-group="done"] [data-subagent-session-id]')).toHaveCount(0)
   expect(data.state.requests.some((item) => item.path.startsWith("/api/agent-view"))).toBe(false)
   expect(data.state.requests.some((item) => item.path === `/api/session/${childA}/message`)).toBe(false)
+  expect(writes(data.state.requests)).toEqual([])
+})
+
+test("subagent time ticks while waiting and changes to relative completion after settlement", async ({ page }) => {
+  const data = await setup(page)
+  const now = Date.now()
+  const startedAt = now - 20 * 60 * 60_000
+  const finishedAt = now - 15 * 60 * 60_000
+  data.state.members = [member(childA, { timeCreated: startedAt, timeUpdated: now })]
+  await page.reload()
+  const panel = await open(page)
+  const row = panel.locator(`[data-subagent-session-id="${childA}"]`)
+  const elapsed = row.locator('time[data-subagent-timing="elapsed"]')
+  await expect(elapsed).toHaveAttribute("datetime", /^PT\d+S$/)
+  data.state.permissions = [
+    {
+      id: "per_subagent_time",
+      sessionID: childA,
+      action: "read",
+      resources: ["src/auth.ts"],
+      source: { type: "tool", messageID: `msg_${childA}_0000_b`, callID: "call_subagent_time" },
+    },
+  ]
+  await data.transport.send({
+    directory: session().directory,
+    payload: { id: "evt_subagent_time_waiting", type: "permission.v2.asked", properties: data.state.permissions[0] },
+  })
+  await expect(row).toHaveAttribute("data-subagent-status", "waiting_permission")
+  const elapsedSeconds = async () => Number((await elapsed.getAttribute("datetime"))?.match(/^PT(\d+)S$/)?.[1])
+  const initial = await elapsedSeconds()
+  expect(initial).toBeGreaterThanOrEqual(20 * 60 * 60)
+  await expect.poll(elapsedSeconds, { timeout: 4_000 }).toBeGreaterThan(initial)
+  await expect(row).toHaveAttribute("data-subagent-status", "waiting_permission")
+
+  data.state.members = [
+    member(childA, { state: "settled", timeCreated: startedAt, timeUpdated: finishedAt,
+      outcome: { status: "completed", reason: "result" } }),
+  ]
+  await expect(row).toHaveAttribute("data-subagent-state", "settled")
+  await expect(elapsed).toHaveCount(0)
+  const completion = row.locator('time[data-subagent-timing="finished"]')
+  await expect(completion).toHaveAttribute("datetime", new Date(finishedAt).toISOString())
+  await expect(completion).toHaveText("15h ago")
   expect(writes(data.state.requests)).toEqual([])
 })
 
@@ -1496,7 +1593,10 @@ test("closing a task that settled while open returns focus to its list entry poi
   await expect(detail.locator(".web-workflow-transcript")).toBeVisible()
   await expect(detail.locator(".web-subagent-status")).toHaveCount(0)
   const bounds = (await detail.boundingBox())!
-  await page.screenshot({ path: test.info().outputPath("running-label-removed.png"), clip: { ...bounds, height: Math.min(bounds.height, 180) } })
+  await page.screenshot({
+    path: test.info().outputPath("running-label-removed.png"),
+    clip: { ...bounds, height: Math.min(bounds.height, 180) },
+  })
   data.state.members[0] = member(childA, {
     state: "settled",
     outcome: { status: "completed", reason: "Review finished while open", durationMs: 1500 },
@@ -1690,8 +1790,13 @@ test("named Team agents and background processes appear in the session card and 
 test("session popup only shows running shells while the task page retains terminal history", async ({ page }) => {
   const data = await setup(page, { empty: true })
   data.state.shells = (["running", "completed", "failed", "killed"] as const).map((status) => ({
-    id: `shell_${status}`, sessionID, command: `fixture-${status}`, description: `Fixture ${status}`,
-    kind: "bash", status, startTime: 1700000000000,
+    id: `shell_${status}`,
+    sessionID,
+    command: `fixture-${status}`,
+    description: `Fixture ${status}`,
+    kind: "bash",
+    status,
+    startTime: 1700000000000,
   }))
   await page.locator('[data-action="subagents-menu"]').click()
   const card = page.locator('[data-component="web-session-card"]')
@@ -2314,7 +2419,8 @@ test("workbench count previews on hover, opens directly and never stacks header 
   await details.click()
   await card.locator('[data-action="session-card-review"]').click()
   await expect(workbench).toBeVisible()
-  if (!(await card.isVisible())) await details.click()
+  if ((await details.getAttribute("aria-expanded")) !== "true") await details.click()
+  await expect(card).toBeVisible()
   await card.locator('[data-action="session-card-sources"]').click()
   await expect(workbench.getByRole("tab", { name: /Sources/ })).toHaveAttribute("aria-selected", "true")
   await collapse.click()

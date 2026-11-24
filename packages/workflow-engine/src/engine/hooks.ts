@@ -27,6 +27,7 @@ type HookProgressInit =
   | { type: 'agent_started'; agentId: number; label?: string; phase?: string; agentType?: string }
   | {
       type: 'agent_done'
+      traceAddress?: string
       agentId: number
       label?: string
       phase?: string
@@ -71,8 +72,10 @@ export function makeHooks(
     // Assign a unique id to each agent() call (including journal hits); stamp started/done so the reducer can associate them precisely
     const agentId = r.agentIdSeq.value++
 
-    const params: AgentRunParams = { prompt, ...opts }
+    const { traceAddress, ...options } = opts
+    const params: AgentRunParams = { prompt, ...options }
     const key = agentCallKey(prompt, params)
+    const trace = typeof traceAddress === "string" ? { traceAddress } : {}
     const label = opts.label as string | undefined
     const phase =
       (opts.phase as string | undefined) ?? ctx.currentPhase ?? undefined
@@ -87,7 +90,7 @@ export function makeHooks(
         // Replayed agents still belong to this run; resume must not grant another full cap.
         r.agentCountBox.value++
         emit({
-          type: 'agent_done',
+          type: 'agent_done', ...trace,
           agentId,
           label,
           phase,
@@ -141,7 +144,7 @@ export function makeHooks(
       const pending = ctx.ports.taskRegistrar.pendingAction(ctx.runId)
       if (pending?.kind === 'skip') {
         const result: AgentRunResult = { kind: 'skipped' }
-        emit({ type: 'agent_done', agentId, label, phase, agentType, result })
+        emit({ type: 'agent_done', ...trace, agentId, label, phase, agentType, result })
         return null
       }
 
@@ -249,7 +252,7 @@ export function makeHooks(
       result = withCumulativeUsage(result, consumedOutputTokens + (cached ? resultOutputTokens(cached.result) : 0))
       try {
         if (consumedOutputTokens > 0 || result.kind === 'ok') reservation.settle(consumedOutputTokens)
-        emit({ type: 'agent_done', agentId, label, phase, agentType, result })
+        emit({ type: 'agent_done', ...trace, agentId, label, phase, agentType, result })
       } finally {
         // Settlement must charge memory synchronously, while overruns must still reach the durable journal.
         await recordResult(result)

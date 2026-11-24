@@ -373,8 +373,19 @@ export function webPromptInput(
   parts: (TextPartInput | FilePartInput | AgentPartInput)[],
   system?: string,
 ): PromptInput {
+  const text: string[] = []
+  const context: string[] = system ? [system] : []
+  for (const part of parts) {
+    if (part.type !== "text") continue
+    // V2 stores visible text and per-turn context separately.
+    if (part.synthetic && part.metadata?.workspaceReference === true) {
+      context.push(part.text)
+      continue
+    }
+    text.push(part.text)
+  }
   return {
-    text: parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"),
+    text: text.join("\n"),
     files: parts.flatMap((part) =>
       part.type === "file"
         ? [
@@ -405,7 +416,7 @@ export function webPromptInput(
         : [],
     ),
     execution: { interactive: true },
-    ...(system ? { system } : {}),
+    ...(context.length ? { system: context.join("\n\n") } : {}),
   }
 }
 
