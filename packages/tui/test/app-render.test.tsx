@@ -11980,7 +11980,10 @@ test("the agents command opens the CCB manager without legacy primary categories
     expect(list).not.toContain("Searchagents")
     expect(list).not.toContain("Stodex主代理")
     expect(list).not.toContain("直接执行角色")
-    const builtInNames = ["general-purpose", "compact", "terminalTitleGenerator", "summaryGenerator", "Explore", "Plan"]
+    for (const name of ["compact", "title", "summary", "terminalTitleGenerator", "summaryGenerator"]) {
+      expect(list).not.toContain(name)
+    }
+    const builtInNames = ["general-purpose", "Explore", "Plan"]
     const builtInPositions = builtInNames.map((name) => list.indexOf(name))
     expect(builtInPositions.every((position) => position >= 0)).toBe(true)
     expect(builtInPositions).toEqual(builtInPositions.toSorted((left, right) => left - right))
@@ -11994,7 +11997,7 @@ test("the agents command opens the CCB manager without legacy primary categories
 
     harness.stdin.write("\u001b")
     await waitForFrame(harness, (frame) => frame.includes("Createnewagent"))
-    for (let index = 0; index < 7; index++) {
+    for (let index = 0; index < builtInNames.length + 1; index++) {
       harness.stdin.write("\u001b[B")
       await Bun.sleep(20)
     }

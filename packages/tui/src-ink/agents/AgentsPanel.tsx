@@ -9,18 +9,16 @@ import { selectModel, useAppActions, useAppState } from "../state"
 import type { ModelChoice } from "../state"
 
 const LEGACY_PRIMARY_AGENTS = new Set(["main", "build"])
+const INTERNAL_AGENTS = new Set(["compaction", "title", "summary"])
 const STATIC_WORKFLOW_AGENTS = new Set(["intake", "architect", "scheduler", "worker", "reviewer"])
 
 const DISPLAY_NAMES: Record<string, string> = {
   general: "general-purpose",
-  compaction: "compact",
-  title: "terminalTitleGenerator",
-  summary: "summaryGenerator",
   explore: "Explore",
   plan: "Plan",
 }
 
-const BUILT_IN_ORDER = ["general", "compaction", "title", "summary", "explore", "plan"]
+const BUILT_IN_ORDER = ["general", "explore", "plan"]
 const STATIC_WORKFLOW_ORDER = ["intake", "architect", "scheduler", "worker", "reviewer"]
 type AgentMemoryScope = "user" | "project" | "local"
 
@@ -190,7 +188,9 @@ function AgentList({
   const builtIn = useMemo(
     () =>
       agents
-        .filter((agent) => agent.native === true && !STATIC_WORKFLOW_AGENTS.has(agent.name))
+        .filter((agent) =>
+          agent.native === true && !INTERNAL_AGENTS.has(agent.name) && !STATIC_WORKFLOW_AGENTS.has(agent.name),
+        )
         .toSorted((left, right) => {
           const leftIndex = BUILT_IN_ORDER.indexOf(left.name)
           const rightIndex = BUILT_IN_ORDER.indexOf(right.name)

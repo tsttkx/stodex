@@ -2399,6 +2399,20 @@ body[data-web-layout] {
 [data-component="web-layout"] header[data-web-new-session] .web-conversation-heading { visibility:hidden; }
 [data-component="web-layout"] [data-component="new-session-workspace"] > :not(.web-new-session-computer) { font-size:12px; }
 .web-activity-surface { position:absolute; inset:0; z-index:4; background:var(--v2-background-bg-base); min-width:0; }
+.web-workbench-pending {
+  position: absolute;
+  z-index: 6;
+  inset-block-start: 12px;
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+  padding: 5px 12px;
+  border: 1px solid var(--border-weaker-base);
+  border-radius: 999px;
+  background: var(--v2-background-bg-base);
+  color: var(--text-base);
+  font-size: 12px;
+  pointer-events: none;
+}
 .web-application-loading {
   position: absolute;
   inset: 0;

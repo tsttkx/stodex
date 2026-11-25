@@ -26,6 +26,9 @@ async function setup(page: Page, fail = false) {
     "general",
     "explore",
     "plan",
+    "compaction",
+    "title",
+    "summary",
     "intake",
     "architect",
     "scheduler",
@@ -101,6 +104,7 @@ test("Web /agents shows definitions, separates Static Workflow and uses one Esca
   await expect(manager.getByRole("button").first()).toHaveText("Create new agent")
   await expect(manager).toContainText("No custom agents found")
   await expect(manager.locator('[data-agent-name="main"], [data-agent-name="build"]')).toHaveCount(0)
+  await expect(manager.locator('[data-agent-name="compaction"], [data-agent-name="title"], [data-agent-name="summary"]')).toHaveCount(0)
   await expect(manager.getByRole("heading", { name: /Static Workflow agents/ })).toBeVisible()
   await expect(manager.locator('[data-agent-name="general"]')).toContainText("inherit current model")
   await page.screenshot({ path: info.outputPath("agent-list.png"), animations: "disabled" })

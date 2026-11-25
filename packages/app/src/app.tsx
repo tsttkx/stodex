@@ -40,7 +40,7 @@ import { ServerSyncProvider, useServerSync } from "@/context/server-sync"
 import { GlobalProvider, useGlobal } from "@/context/global"
 import { HighlightsProvider } from "@/context/highlights"
 import { LanguageProvider, type Locale, useLanguage } from "@/context/language"
-import { LayoutProvider, useLayout } from "@/context/layout"
+import { LayoutProvider } from "@/context/layout"
 import { ModelsProvider } from "@/context/models"
 import { NotificationProvider } from "@/context/notification"
 import { PermissionProvider } from "@/context/permission"
@@ -52,6 +52,7 @@ import { TabsProvider, useTabs, type DraftTab } from "@/context/tabs"
 import { SDKProvider, useSDK } from "@/context/sdk"
 import { WslServersProvider } from "@/wsl/context"
 import DirectoryLayout, { DirectoryDataProvider } from "@/pages/directory-layout"
+import { useWebHomeWorkspace } from "@/pages/web-home-workspace"
 import LegacyLayout from "@/pages/layout"
 import NewLayout from "@/pages/layout-new"
 import { ErrorPage } from "./pages/error"
@@ -72,29 +73,20 @@ const NewSession = lazy(() => import("@/pages/new-session"))
 const MissingServerRoute = lazy(() => import("@/components/missing-server-route"))
 
 function WebStart() {
-  const global = useGlobal()
-  const server = useServer()
-  const layout = useLayout()
+  const workspace = useWebHomeWorkspace()
   const tabs = useTabs()
   const settings = useSettings()
   const navigate = useNavigate()
   const [query] = useSearchParams<{ activity?: string }>()
+  const scopedPage = () => ["agents", "workflows", "experience"].includes(query.activity ?? "")
+  const standalone = () => settings.general.newLayoutDesigns() &&
+    (scopedPage() || ["library", "tasks", "session-tasks", "usage", "stats", "status"].includes(query.activity ?? ""))
+  const visited = createMemo<boolean>((previous) => previous || (standalone() && scopedPage()), false)
   createEffect(() => {
-    if (settings.general.newLayoutDesigns() && query.activity === "library") return
-    if (!layout.ready() || !tabs.ready()) return
-    const selection = layout.home.selection()
-    const connection =
-      (settings.general.newLayoutDesigns() &&
-        global.servers.list().find((item) => ServerConnection.key(item) === selection.server)) ||
-      server.current
-    if (!connection) return
-    const context = global.ensureServerCtx(connection)
-    if (!context.sync.ready) return
-    const directory =
-      (selection.server === ServerConnection.key(connection) && selection.directory) ||
-      context.projects.last() ||
-      context.sync.data.path.directory
-    if (!directory) return
+    if (standalone() || !tabs.ready()) return
+    const connection = workspace.connection()
+    const directory = workspace.directory()
+    if (!connection || !directory) return
     untrack(() => {
       if (!settings.general.newLayoutDesigns()) {
         navigate(`/${base64Encode(directory)}/session`, { replace: true })
@@ -103,7 +95,25 @@ function WebStart() {
       tabs.newDraft({ server: ServerConnection.key(connection), directory })
     })
   })
-  return null
+  return (
+    <Show when={visited() && workspace.connection()} keyed>
+      {(connection) => (
+        <ServerSDKProvider server={() => connection}>
+          <ServerSyncProvider server={() => connection}>
+            <Show when={workspace.directory()} keyed>
+              {(directory) => (
+                <DraftServerScopedProviders directory={() => directory}>
+                  <SDKProvider directory={directory}>
+                    <DirectoryDataProvider directory={directory} server={() => ServerConnection.key(connection)} />
+                  </SDKProvider>
+                </DraftServerScopedProviders>
+              )}
+            </Show>
+          </ServerSyncProvider>
+        </ServerSDKProvider>
+      )}
+    </Show>
+  )
 }
 
 const SessionRoute = () => {

@@ -681,3 +681,120 @@ test("keeps session details anchored when switching conversations and loading ca
     await desktop.application.close()
   }
 })
+
+test("cold rail opens workspace pages before any conversation is selected", async ({}, info) => {
+  const desktop = await launchRail(info)
+  const page = desktop.page
+  const navigation: { action: string; feedbackMs: number; readyMs: number }[] = []
+  try {
+    // Restore the personal library directly, without a session or draft route.
+    await page.addInitScript(() => localStorage.setItem(
+      "stodex.desktop.window.desktop-test-window.last-active-url", "/?activity=library",
+    ))
+    const calls: string[] = []
+    page.on("request", (request) => {
+      if (request.method() === "POST" && /\/session\/?$/.test(new URL(request.url()).pathname)) calls.push(request.url())
+    })
+    await page.reload()
+    const rail = page.locator(".web-rail")
+    await expect(rail).toBeVisible()
+    for (const action of ["agent-manager", "activity-tasks", "activity-usage", "activity-library", "activity-workflows", "activity-experience"]) {
+      expect(await rail.locator(`[data-action="${action}"]`).isEnabled(), action).toBe(true)
+    }
+    for (const [action, surface] of [
+      ["agent-manager", '[data-component="web-agent-manager"]'],
+      ["activity-workflows", '.wb-page[data-page="workflows"] .wb-heading h1'],
+      ["activity-experience", '.wb-page[data-page="experience"] .wb-heading h1'],
+      ["activity-tasks", '.activity-page[data-page="tasks"] h1'],
+      ["activity-usage", '.activity-page[data-page="usage"] h1'],
+      ["activity-library", '.wb-page[data-page="library"] .wb-heading h1'],
+    ]) {
+      const button = rail.locator(`[data-action="${action}"]`)
+      const clock = await button.evaluateHandle((el, surface) => {
+        const sample = { feedbackMs: 0, readyMs: 0 }
+        el.addEventListener("click", () => {
+          const start = performance.now()
+          const measure = () => {
+            const elapsed = performance.now() - start
+            if (!sample.feedbackMs && el.getAttribute("aria-pressed") === "true") sample.feedbackMs = elapsed
+            const target = document.querySelector(surface)
+            if (!sample.readyMs && target?.getClientRects().length && target.checkVisibility({ checkVisibilityCSS: true }))
+              sample.readyMs = elapsed
+            if ((!sample.feedbackMs || !sample.readyMs) && elapsed < 15000) requestAnimationFrame(measure)
+          }
+          requestAnimationFrame(measure)
+        }, { once: true })
+        return sample
+      }, surface)
+      await button.click()
+      await expect(button).toHaveAttribute("aria-pressed", "true")
+      await expect(page.locator(surface)).toBeVisible()
+      await expect.poll(() => clock.evaluate((sample) => Math.min(sample.feedbackMs, sample.readyMs))).toBeGreaterThan(0)
+      navigation.push({ action, ...await clock.jsonValue() })
+      await clock.dispose()
+      const route = await page.evaluate(() => localStorage.getItem("stodex.desktop.window.desktop-test-window.last-active-url"))
+      expect(route?.split("?")[0]).toBe("/")
+    }
+    await rail.locator('[data-action="activity-home"]').click()
+    await expect(page.locator('[data-component="new-session-page"]')).toBeVisible()
+    await rail.locator('[data-action="agent-manager"]').click()
+    const manager = page.locator('[data-component="web-agent-manager"]')
+    await expect(manager.locator('[data-agent-name="general"]')).toBeVisible()
+    for (const name of ["compaction", "title", "summary"])
+      await expect(manager.locator(`[data-agent-name="${name}"]`)).toHaveCount(0)
+    expect(calls).toEqual([])
+    expect(desktop.errors).toEqual([])
+    expect(Math.max(...navigation.map(sample => sample.feedbackMs))).toBeLessThan(500)
+    expect(Math.max(...navigation.map(sample => sample.readyMs))).toBeLessThan(3000)
+  } finally {
+    await evidence(info, "rail-navigation", navigation)
+    await desktop.application.close()
+  }
+})
+
+test("a cold workspace click gives feedback while library data is pending and can be superseded", async ({}, info) => {
+  const desktop = await launchRail(info)
+  const page = desktop.page
+  const requested = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  try {
+    const rail = page.locator(".web-rail")
+    await expect(rail).toBeVisible()
+    for (const action of ["agent-manager", "activity-workflows", "activity-experience", "activity-library"])
+      expect(await rail.locator(`[data-action="${action}"]`).isEnabled(), action).toBe(true)
+    const interactive = performance.now() - desktop.started
+    await expect(page.locator('[data-component="new-session-page"]')).toBeVisible()
+    await page.route(url => url.pathname.endsWith("/web/workbench/library/initialize"), async route => {
+      requested.resolve()
+      await release.promise
+      await route.continue().catch(() => {})
+    })
+    await rail.locator('[data-action="activity-library"]').click()
+    await requested.promise
+    await expect(page.locator(".web-workbench-pending")).toBeVisible()
+    await rail.locator('[data-action="activity-workflows"]').click()
+    await expect(page.locator('.wb-page[data-page="workflows"] h1').first()).toBeVisible()
+    release.resolve()
+    await rail.locator('[data-action="activity-experience"]').click()
+    await expect(page.locator('.wb-page[data-page="experience"] h1').first()).toBeVisible()
+    await rail.locator('[data-action="activity-library"]').click()
+    await expect(page.locator('.wb-page[data-page="library"] h1').first()).toBeVisible()
+    await expect(page.locator(".web-workbench-pending")).toHaveCount(0)
+    await evidence(info, "rail-startup", { launchToUsableRailMs: interactive })
+    expect(desktop.errors).toEqual([])
+  } finally {
+    release.resolve()
+    await desktop.application.close()
+  }
+})
+
+async function launchRail(info: TestInfo) {
+  const desktop = await launch(await profile(info))
+  await desktop.application.evaluate(({ BrowserWindow }) => {
+    const window = BrowserWindow.getAllWindows()[0]
+    window.webContents.setBackgroundThrottling(false)
+    window.showInactive()
+  })
+  await expect.poll(() => desktop.page.evaluate(() => document.visibilityState)).toBe("visible")
+  return desktop
+}

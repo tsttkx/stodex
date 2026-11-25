@@ -13,6 +13,7 @@ import { useNotification } from "@/context/notification"
 import { useLanguage } from "@/context/language"
 import { useTabs } from "@/context/tabs"
 import { useLayout } from "@/context/layout"
+import { useWebHomeWorkspace } from "@/pages/web-home-workspace"
 import { usePlatform } from "@/context/platform"
 import { useGlobal } from "@/context/global"
 import { ServerConnection, useServer } from "@/context/server"
@@ -32,6 +33,7 @@ import { useDirectoryPicker } from "./directory-picker"
 import { CanvasActivityContext, createCanvasActivity, type CanvasActivity } from "./workbench/canvas-data"
 import { useWorkbenchText } from "./workbench/copy"
 import { WorkbenchIcon } from "./workbench/icon"
+import { personalLibraryQuery } from "./workbench/personal-library"
 import { isWorkbenchPage, WorkbenchPresentation, type WorkbenchPage } from "./workbench/presentation"
 import "./workbench/canvas-activity.css"
 import "./web-layout.css"
@@ -57,6 +59,7 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
   const dialog = useDialog()
   const tabs = useTabs()
   const layout = useLayout()
+  const homeWorkspace = useWebHomeWorkspace()
   const global = useGlobal()
   const server = useServer()
   const navigate = useNavigate()
@@ -80,6 +83,7 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
   const displayed = createMemo<string | undefined>((previous) => {
     const requested = query.activity
     if (!isWorkbenchPage(requested) || mounted[requested]) return requested
+    if (!previous && location.pathname === "/") return requested
     if (isWorkbenchPage(previous) && !mounted[previous]) return requested
     return previous
   })
@@ -92,6 +96,7 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
   }
   const activity = () => activityPage(query.activity)
   const visibleActivity = () => activityPage(displayed())
+  const pendingWorkbench = () => isWorkbenchPage(query.activity) && query.activity !== displayed() ? query.activity : undefined
   const applicationPage = () => !!visibleActivity() || ["agents", "library", "workflows", "experience"].includes(displayed() ?? "")
   const showActivity = (view?: ReturnType<typeof activity>) => {
     setState("open", false)
@@ -221,6 +226,7 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
   }
 
   const agentServer = createMemo(() => {
+    if (location.pathname === "/") return homeWorkspace.connection()
     const current = server.current
     const target = /^\/server\/([^/]+)/.exec(location.pathname)
     if (location.pathname.startsWith("/server/")) {
@@ -246,6 +252,7 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
     return route.type === "session" ? route.sessionId : undefined
   })
   const activityDirectory = () => {
+    if (location.pathname === "/") return homeWorkspace.directory()
     const connection = agentServer()
     if (!connection) return
     const id = currentSessionID()
@@ -260,9 +267,18 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
     // Native table links are issued only by the local library, even over a remote chat.
     query.libraryLocal === "1" ? baseServer() : agentServer() ?? baseServer() ?? server.current,
   )
+  // A restored draft briefly has no tab while persistence hydrates. Its route
+  // still owns navigation. Never substitute a different server for that tab.
+  const resolvingRoute = () => location.pathname === "/" || (location.pathname === "/new-session" && !tabs.ready())
   const openedLibrary = createMemo<ServerConnection.Any | undefined>((previous) =>
     query.activity === "library" ? libraryServer() : previous,
   )
+  // Resolve the personal directory in parallel with loading the editor bundle.
+  createEffect(on(openedLibrary, (connection) => {
+    if (!connection) return
+    const context = global.ensureServerCtx(connection)
+    void context.queryClient.prefetchQuery(personalLibraryQuery(context.sdk))
+  }))
   const [tableLink, setTableLink] = createSignal<ReturnType<typeof parseLibraryTableDeepLink>>()
   onMount(() => {
     if (platform.platform !== "desktop") return
@@ -475,10 +491,10 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
             aria-pressed={query.activity === "agents"}
             aria-label={language.t("web.agents.manager.title")}
             title={language.t("web.agents.manager.command")}
-            disabled={!command.options.some((option) => option.id === "web.agents.manager" && !option.disabled)}
+            disabled={!agentServer() && !resolvingRoute()}
             onClick={() => {
               close()
-              command.trigger("web.agents.manager")
+              setQuery({ activity: "agents" }, { scroll: false, replace: !!query.activity })
             }}
           />
           <For each={["tasks", "usage"] as const}>
@@ -489,14 +505,15 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
               </svg>}
               size="large" variant="ghost-muted" aria-pressed={page === "tasks" ? activity()?.includes("tasks") : !!activity() && !activity()?.includes("tasks")}
               title={language.t(`web.activity.${page}`)} aria-label={language.t(`web.activity.${page}`)}
-              disabled={!agentServer()} onClick={() => showActivity(page)}
+              disabled={!agentServer() && !resolvingRoute()} onClick={() => showActivity(page)}
             />}
           </For>
           <For each={["library", "workflows", "experience"] as const}>
             {(page) => <div class="canvas-rail-wrap"><IconButtonV2 data-action={`activity-${page}`} size="large" variant="ghost-muted"
               icon={<WorkbenchIcon name={page} size={20} />}
+              onPointerEnter={() => void Library.preload()} onFocus={() => void Library.preload()}
               aria-label={language.t(`web.workspace.${page}`)} title={language.t(`web.workspace.${page}`)} aria-pressed={query.activity === page}
-               disabled={page === "library" ? !libraryServer() : !activityDirectory()} onClick={() => {
+               disabled={!resolvingRoute() && !(page === "library" ? libraryServer() : agentServer())} onClick={() => {
                 close()
                  if (page === "library" && query.activity === page) return
                  setQuery({ activity: page, workbenchItem: undefined, workbenchTable: undefined, workbenchDirectory: undefined, workbenchCreate: undefined, libraryLocal: undefined }, { scroll: false, replace: !!query.activity })
@@ -677,6 +694,9 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
         </div>
         </div>
         <div id="stodex-web-application-surface" style={{ display: applicationPage() && !visibleActivity() ? "block" : "none" }}>
+          <Show when={displayed() === "agents" && !activityDirectory() || (displayed() === "library" && !openedLibrary())}>
+            <WebApplicationLoading library={displayed() === "library"} />
+          </Show>
           <Show when={openedLibrary()} keyed>
             {(connection) => (
               <ServerSDKProvider server={() => connection}>
@@ -703,6 +723,11 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
                   onPage={showActivity} onClose={() => showActivity()} />
               </div>
             </Suspense>
+          </div>}
+        </Show>
+        <Show when={pendingWorkbench()}>
+          {(page) => <div class="web-workbench-pending" role="status">
+            {language.t(`web.workspace.${page()}`)} · {language.t("common.loading")}…
           </div>}
         </Show>
       </div>

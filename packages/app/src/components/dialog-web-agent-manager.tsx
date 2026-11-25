@@ -15,12 +15,9 @@ import "./dialog-web-agent-manager.css"
 
 // Same definitions and navigation as the CLI AgentsPanel, backed by the directory SDK.
 const staticNames = ["intake", "architect", "scheduler", "worker", "reviewer"]
-const builtInOrder = ["general", "compaction", "title", "summary", "explore", "plan"]
+const builtInOrder = ["general", "explore", "plan"]
 const displayNames: Record<string, string> = {
   general: "general-purpose",
-  compaction: "compact",
-  title: "terminalTitleGenerator",
-  summary: "summaryGenerator",
   explore: "Explore",
   plan: "Plan",
 }
@@ -39,9 +36,6 @@ type Page =
 
 const roleIcons = {
   general: "brain",
-  title: "terminal",
-  summary: "code-lines",
-  compaction: "sliders",
   explore: "magnifying-glass",
   plan: "checklist",
   worker: "code",
@@ -88,7 +82,10 @@ export default function WebAgentManager(props: { onClose: () => void }) {
     })
   })
   onCleanup(() => setState("alive", false))
-  const agents = createMemo(() => state.catalog.filter((agent) => !["main", "build"].includes(agent.name)))
+  const agents = createMemo(() =>
+    state.catalog.filter((agent) => !["main", "build"].includes(agent.name)
+      && !(agent.native && ["compaction", "title", "summary"].includes(agent.name))),
+  )
   const selected = createMemo(() => agents().find((agent) => agent.name === state.selected))
   const models = () => local.model.list()
   const label = (agent: Agent) => {
