@@ -7,17 +7,20 @@ import {
   createEffect,
   createMemo,
   createResource,
+  For,
   lazy,
   onMount,
   onCleanup,
   type ParentProps,
   Show,
   Suspense,
+  useContext,
 } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Portal } from "solid-js/web"
 import { isWebInterface, usePlatform } from "@/context/platform"
 import { WebApplicationLoading } from "@/components/web-application-loading"
+import { WorkbenchPresentation } from "@/components/workbench/presentation"
 import { useLanguage } from "@/context/language"
 import { LocalProvider } from "@/context/local"
 import { SDKProvider } from "@/context/sdk"
@@ -53,6 +56,9 @@ export function DirectoryDataProvider(
   }
   const managing = () =>
     isWebInterface(platform) && (query.activity === "agents" || !!workbench())
+  const presentation = useContext(WorkbenchPresentation)
+  const displayed = () => presentation ? presentation.activity() : query.activity
+  const coveringChat = () => isWebInterface(platform) && ["agents", "workflows", "experience"].includes(displayed() ?? "")
   const [page, setPage] = createStore({ mount: undefined as HTMLElement | undefined })
   onMount(() => setPage("mount", document.getElementById("stodex-web-application-surface") ?? undefined))
   const directory = () => (typeof props.directory === "function" ? props.directory() : props.directory)
@@ -93,49 +99,58 @@ export function DirectoryDataProvider(
 
   return (
     <Show when={directory()} keyed>
-      {(directory) => (
-        <DataProvider
-          data={sync().data}
-          directory={directory}
-          onNavigateToSession={(sessionID: string) => navigate(href(sessionID))}
-          onSessionHref={href}
-        >
-          <LocalProvider>
-            <div
-              style={{ display: "contents", visibility: managing() ? "hidden" : undefined }}
-              inert={managing()}
-              aria-hidden={managing() ? "true" : undefined}
-            >
-              {props.children}
-            </div>
-            <Show when={managing() && page.mount}>
-              {(mount) => (
-                <Portal mount={mount()}>
-                  <Suspense fallback={<WebApplicationLoading />}>
-                    <Show when={query.activity === "agents"}>
-                      <div class="web-standalone-page">
-                        <AgentManager
-                          onClose={() => setQuery({ activity: undefined }, { scroll: false, replace: true })}
-                        />
-                      </div>
-                    </Show>
-                    <Show when={workbench()} keyed>
-                      {(page) => (
-                        <div class="web-standalone-page">
-                          <Workbench
-                            page={page}
-                            onClose={() => setQuery({ activity: undefined, workbenchItem: undefined, workbenchTable: undefined, workbenchDirectory: undefined, workbenchCreate: undefined }, { scroll: false, replace: true })}
+      {(directory) => {
+        const workbenchPages = createMemo<("workflows" | "experience")[]>((previous = []) => {
+          const current = workbench()
+          return current && !previous.includes(current) ? [...previous, current] : previous
+        })
+        return (
+          <DataProvider
+            data={sync().data}
+            directory={directory}
+            onNavigateToSession={(sessionID: string) => navigate(href(sessionID))}
+            onSessionHref={href}
+          >
+            <LocalProvider>
+              <div
+                style={{ display: "contents", visibility: coveringChat() ? "hidden" : undefined }}
+                inert={coveringChat()}
+                aria-hidden={coveringChat() ? "true" : undefined}
+              >
+                {props.children}
+              </div>
+              <Show when={(managing() || coveringChat() || workbenchPages().length > 0) && page.mount}>
+                {(mount) => (
+                  <Portal mount={mount()}>
+                    <Suspense fallback={<WebApplicationLoading />}>
+                      <Show when={displayed() === "agents"}>
+                        <div class="web-standalone-page" inert={query.activity !== "agents"}>
+                          <AgentManager
+                            onClose={() => setQuery({ activity: undefined }, { scroll: false, replace: true })}
                           />
                         </div>
+                      </Show>
+                    </Suspense>
+                    <For each={workbenchPages()}>
+                      {(page) => (
+                        <div class="web-standalone-page" data-workbench-page={page} style={{ display: displayed() === page ? undefined : "none" }} inert={workbench() !== page}>
+                          <Suspense fallback={<WebApplicationLoading />}>
+                            <Workbench
+                              page={page}
+                              active={workbench() === page}
+                              onClose={() => setQuery({ activity: undefined, workbenchItem: undefined, workbenchTable: undefined, workbenchDirectory: undefined, workbenchCreate: undefined }, { scroll: false, replace: true })}
+                            />
+                          </Suspense>
+                        </div>
                       )}
-                    </Show>
-                  </Suspense>
-                </Portal>
-              )}
-            </Show>
-          </LocalProvider>
-        </DataProvider>
-      )}
+                    </For>
+                  </Portal>
+                )}
+              </Show>
+            </LocalProvider>
+          </DataProvider>
+        )
+      }}
     </Show>
   )
 }

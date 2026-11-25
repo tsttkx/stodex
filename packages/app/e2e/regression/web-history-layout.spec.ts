@@ -328,52 +328,66 @@ test("several older rows resizing together keep the visible reply steady after w
   expect(Math.max(...offsets.map(y => Math.abs(y!))), JSON.stringify(offsets)).toBeLessThan(2)
 })
 
-test("a short history head keeps the latest reply in place as older turns fill the viewport", async ({ page }) => {
-  const older = historyMessages(16)
-  const pageSizes: number[] = []
-  const gate = Promise.withResolvers<void>()
-  const loading = Promise.withResolvers<void>()
-  await mockStodexServer(page, {
-    sessions: [session()], provider: fixture.provider, directory: session().directory, project: fixture.project,
-    beforeMessagesResponse: async ({ before }) => {
-      if (!before) return
-      loading.resolve()
-      await gate.promise
-    },
-    pageMessages: (_id, limit, before) => {
-      if (!before) return {
-        items: [userMessage(), assistantMessage([textPart("prt_recent_short", "Latest completed reply")])],
-        cursor: "older",
-      }
-      pageSizes.push(limit)
-      return { items: older.slice(-limit) }
-    },
-  })
-  await page.addInitScript(() => localStorage.setItem("settings.v3", JSON.stringify({general: {newLayoutDesigns: true}})))
-  await page.setViewportSize({ width: 1280, height: 800 })
-  try {
-    await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`)
-    const reply = page.locator('[data-timeline-part-id="prt_recent_short"]')
-    await expect(reply).toBeInViewport()
-    await loading.promise
-    const first = await reply.evaluate(el => el.getBoundingClientRect().top)
-    gate.resolve()
-    await expect(page.locator('[data-timeline-row="UserMessage"]').nth(1)).toBeAttached()
-    const positions = await reply.evaluate(async el => {
-      const samples: number[] = []
-      for (let frame = 0; frame < 12; frame++) {
-        await new Promise<void>(done => requestAnimationFrame(() => done()))
-        samples.push(el.getBoundingClientRect().top)
-      }
-      return samples
+for (const height of ["short", "one screen"] as const) {
+  test(`a ${height} history head keeps the latest reply in place while preparing the previous screen`, async ({ page }) => {
+    const latest = height === "short"
+      ? "Latest completed reply"
+      : Array.from({ length: 21 }, (_, index) => `Paragraph ${index + 1} of the latest completed reply.`).join("\n\n")
+    const older = historyMessages(16)
+    const pageSizes: number[] = []
+    const gate = Promise.withResolvers<void>()
+    const loading = Promise.withResolvers<void>()
+    await mockStodexServer(page, {
+      sessions: [session()], provider: fixture.provider, directory: session().directory, project: fixture.project,
+      beforeMessagesResponse: async ({ before }) => {
+        if (!before) return
+        loading.resolve()
+        await gate.promise
+      },
+      pageMessages: (_id, limit, before) => {
+        if (!before) return {
+          items: [userMessage(), assistantMessage([textPart("prt_recent_short", latest)])],
+          cursor: "older",
+        }
+        pageSizes.push(limit)
+        return { items: older.slice(-limit) }
+      },
     })
-    expect(Math.max(...positions.map(top => Math.abs(top - first)))).toBeLessThan(2)
-    expect(pageSizes.filter(limit => limit !== 64)).toEqual([8])
-    expect(pageSizes.filter(limit => limit === 64).length).toBeLessThanOrEqual(1)
-  } finally {
-    gate.resolve()
-  }
-})
+    await page.addInitScript(() => localStorage.setItem("settings.v3", JSON.stringify({general: {newLayoutDesigns: true}})))
+    await page.setViewportSize({ width: 1280, height: 800 })
+    try {
+      await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`)
+      const reply = page.locator('[data-timeline-part-id="prt_recent_short"]')
+      await expect(reply).toBeInViewport()
+      await loading.promise
+      if (height === "one screen") {
+        const screens = await reply.evaluate((node) => {
+          const viewport = node.closest<HTMLElement>(".scroll-view__viewport")!
+          const space = Number(viewport.closest<HTMLElement>("[data-history-space]")?.dataset.historySpace ?? 0)
+          return (viewport.scrollHeight - space) / viewport.clientHeight
+        })
+        expect(screens).toBeGreaterThan(1)
+        expect(screens).toBeLessThanOrEqual(2)
+      }
+      const first = await reply.evaluate(el => el.getBoundingClientRect().top)
+      gate.resolve()
+      await expect(page.locator('[data-timeline-row="UserMessage"]').nth(1)).toBeAttached()
+      const positions = await reply.evaluate(async el => {
+        const samples: number[] = []
+        for (let frame = 0; frame < 12; frame++) {
+          await new Promise<void>(done => requestAnimationFrame(() => done()))
+          samples.push(el.getBoundingClientRect().top)
+        }
+        return samples
+      })
+      expect(Math.max(...positions.map(top => Math.abs(top - first)))).toBeLessThan(2)
+      expect(pageSizes.filter(limit => limit !== 64)).toEqual([8])
+      expect(pageSizes.filter(limit => limit === 64).length).toBeLessThanOrEqual(1)
+    } finally {
+      gate.resolve()
+    }
+  })
+}
 
 for (const action of ["open", "switch", "older history"] as const)
   test(`keeps the same Web reply layout through cold syntax highlighting on ${action}`, async ({ page }) => {
@@ -501,6 +515,7 @@ for (const gesture of ["wheel", "reverse", "keyboard", "touch", "thumb", "automa
       await viewport.evaluate(el => { el.scrollTop = 0 })
     } else if (gesture === "keyboard") {
       await viewport.press("Home")
+      await expect.poll(() => viewport.evaluate(el => el.scrollTop)).toBeLessThan(1)
     } else if (gesture === "thumb") {
       const box = (await viewport.locator("..").locator(".scroll-view__thumb").boundingBox())!
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)

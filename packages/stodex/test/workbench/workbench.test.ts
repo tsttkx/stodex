@@ -269,6 +269,13 @@ test("independent graph tasks really run in parallel and the output waits for bo
   expect(result.returnValue).toEqual({ n_output: { n_yes: "verified", n_no: "verified" } })
 })
 
+test.skipIf(process.platform !== "win32")("lists workflows from a Windows drive root as an absolute directory", async () => {
+  const root = path.parse(process.cwd()).root
+  const listing = await listWorkbench(root, undefined, "workflow")
+  expect(listing.items).toBeArray()
+  expect(await listWorkbench(path.toNamespacedPath(root), undefined, "workflow")).toEqual(listing)
+})
+
 test("workspace storage refuses junctions before any write", async () => {
   await using project = await tmpdir()
   await using outside = await tmpdir()

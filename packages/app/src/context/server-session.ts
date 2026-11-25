@@ -13,7 +13,8 @@ import type {
   Todo,
 } from "@stodex-ai/sdk/v2/client"
 import { batch, untrack } from "solid-js"
-import { createStore, produce, reconcile } from "solid-js/store"
+import { createStore, produce, reconcile, unwrap } from "solid-js/store"
+import { isDeepEqual } from "remeda"
 import { diffs as cleanDiffs, message as cleanMessage } from "@/utils/diffs"
 import { sessionNotFoundError } from "@/utils/server-errors"
 import { rootSession } from "@/utils/session-route"
@@ -241,6 +242,7 @@ export function createServerSession(
     limit: {} as Record<string, number | undefined>,
     cursor: {} as Record<string, string | undefined>,
     complete: {} as Record<string, boolean | undefined>,
+    reachedStart: {} as Record<string, boolean | undefined>,
     loading: {} as Record<string, boolean | undefined>,
     at: {} as Record<string, number | undefined>,
   })
@@ -528,6 +530,7 @@ export function createServerSession(
           delete draft.limit[sessionID]
           delete draft.cursor[sessionID]
           delete draft.complete[sessionID]
+          delete draft.reachedStart[sessionID]
           delete draft.loading[sessionID]
           delete draft.at[sessionID]
         }
@@ -645,7 +648,16 @@ export function createServerSession(
 
   const replaceMessages = (sessionID: string, messages: Message[]) => {
     const messageIDs = new Set(messages.map((message) => message.id))
-    const dropped = (data.message[sessionID] ?? []).filter((message) => !messageIDs.has(message.id))
+    const previous = unwrap(data.message)[sessionID]
+    // Refreshing a loaded window usually changes only the live reply. Passing the
+    // entire window to reconcile would recursively unwrap every tool payload.
+    if (previous?.length === messages.length && previous.every((message, index) => message.id === messages[index].id)) {
+      messages.forEach((message, index) => {
+        if (!isDeepEqual(previous[index], message)) setData("message", sessionID, index, reconcile(message))
+      })
+      return messageIDs
+    }
+    const dropped = previous?.filter((message) => !messageIDs.has(message.id)) ?? []
     setData("message", sessionID, reconcile(messages, { key: "id" }))
     setData(
       produce((draft) => {
@@ -661,8 +673,11 @@ export function createServerSession(
     messageIDs: Set<string>,
     load?: MessageLoadState,
   ) => {
+    const cachedParts = unwrap(data.part)
+    const accumulatedText = unwrap(data.part_text_accum_delta)
     for (const item of items) {
       if (!messageIDs.has(item.id)) continue
+      const previous = cachedParts[item.id] ?? []
       const positioned = new Set<string>()
       const fetched = load?.clearedMessageParts.has(item.id)
         ? []
@@ -702,7 +717,7 @@ export function createServerSession(
           touched.delete(part.id)
           continue
         }
-        const accumulated = data.part_text_accum_delta[partTextKey(part)]
+        const accumulated = accumulatedText[partTextKey(part)]
         const base = deltaBases.get(partTextKey(part))?.base
         const preserveDelta =
           base !== undefined &&
@@ -718,25 +733,20 @@ export function createServerSession(
       for (const partID of load?.carriedDeltaParts.get(item.id) ?? []) {
         if (!fetchedIDs.has(partID)) touched.delete(partID)
       }
-      const parts = reconcileFetched(fetched, data.part[item.id] ?? [], { touched })
+      const parts = touched.size || fetchedIDs.size !== fetched.length ? reconcileFetched(fetched, previous, { touched }) : fetched
       if (!parts.length) {
         orphanParts.get(sessionID)?.delete(item.id)
         setData(produce((draft) => deleteMessageParts(draft, item.id)))
         continue
       }
-      const partIDs = new Set(parts.map((part) => part.id))
-      setData(
-        "part_text_accum_delta",
-        produce((draft) => {
-          for (const part of data.part[item.id] ?? []) {
-            if (!partIDs.has(part.id) || !touched.has(part.id)) {
-              delete draft[partTextKey(part)]
-              deltaBases.delete(partTextKey(part))
-            }
-          }
-        }),
-      )
-      setData("part", item.id, reconcile(parts, { key: "id" }))
+      for (const part of previous) {
+        const key = partTextKey(part)
+        if (accumulatedText[key] === undefined && !deltaBases.has(key)) continue
+        if (touched.has(part.id) && parts.some((value) => value.id === part.id)) continue
+        setData("part_text_accum_delta", produce((draft) => { delete draft[key] }))
+        deltaBases.delete(key)
+      }
+      if (!isDeepEqual(previous, parts)) setData("part", item.id, reconcile(parts, { key: "id" }))
       orphanParts.get(sessionID)?.delete(item.id)
     }
   }
@@ -754,7 +764,7 @@ export function createServerSession(
     })
     const touchedMessages = new Set([...(load?.touchedMessages ?? []), ...(removedMessages.get(sessionID) ?? [])])
     const fetchedByID = new Map(merged.session.map((message) => [message.id, message]))
-    const current = (data.message[sessionID] ?? []).map((message) => {
+    const current = (unwrap(data.message)[sessionID] ?? []).map((message) => {
       if (!provisionalMessages.has(message.id) || message.role !== "assistant") return message
       const fetched = fetchedByID.get(message.id)
       if (fetched?.role !== "assistant") return message
@@ -791,6 +801,7 @@ export function createServerSession(
       setMeta("limit", sessionID, messages.length)
       setMeta("cursor", sessionID, merged.cursor)
       setMeta("complete", sessionID, merged.complete)
+      if (merged.complete) setMeta("reachedStart", sessionID, true)
       if (cleanupOrphans) setMeta("at", sessionID, Date.now())
     })
   }
@@ -969,7 +980,7 @@ export function createServerSession(
       return request.promise
     })
 
-  const prefetch = async (sessionID: string, limit: number) => {
+  const prefetch = async (sessionID: string, limit = initialMessagePageSize) => {
     touch(sessionID)
     await inflight.get(sessionID)
     if (
@@ -1607,6 +1618,7 @@ export function createServerSession(
     },
     history: {
       cursor: (sessionID: string) => meta.cursor[sessionID],
+      reachedStart: (sessionID: string) => meta.reachedStart[sessionID] === true,
       more: (sessionID: string) =>
         data.message[sessionID] !== undefined &&
         meta.limit[sessionID] !== undefined &&

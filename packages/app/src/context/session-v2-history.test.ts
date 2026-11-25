@@ -56,6 +56,29 @@ test("shared native history rejects a repeated native cursor instead of requesti
   expect(cursors).toEqual([null, "repeated"])
 })
 
+test("prompt index keeps reply excerpts and partial revert boundaries without building tool previews", async () => {
+  const records = [
+    { type: "assistant", id: "reply", time: { created: 2 }, model: { providerID: "test", id: "test" }, agent: "general",
+      content: [
+        { id: "first", type: "text", text: "Visible start" },
+        { id: "write", type: "tool", name: "write", time: { created: 2 }, state: { status: "pending", input: "" } },
+        { id: "last", type: "text", text: "Later text" },
+      ] },
+    { type: "user", id: "question", text: "Show the file", time: { created: 1 } },
+  ]
+  const client = serve(() => response({ data: records, cursor: {} }))
+  const read = (current: Session, view: "transcript" | "prompt-index") =>
+    loadSessionV2Page(client, current, 4, "projected=older", undefined, view)
+  const full = await read(session, "transcript")
+  const index = await read(session, "prompt-index")
+  expect(index.items[0]).toEqual(full.items[0])
+  expect(index.items[1].info).toEqual(full.items[1].info)
+  expect(index.items[1].parts.map((part) => part.id)).toEqual(["first", "last"])
+  const cut = await read({ ...session, revert: { messageID: "reply", partID: "write" } }, "prompt-index")
+  expect(cut.items[1].parts).toEqual(full.items[1].parts)
+  expect(cut.items[1].parts[1].id).toBe("write")
+})
+
 test("shared native history retains the legacy page when the native session does not exist", async () => {
   const client = serve((request) =>
     new URL(request.url).pathname.startsWith("/api/")
@@ -158,6 +181,33 @@ test.each([undefined, "parent"])("older hosts retain the exact turn and older cu
   const page = await loadSessionV2Page(client, { ...session, parentID }, 2)
   expect(page.items.map((item) => item.info.id)).toEqual(["question", "step", "final"])
   expect(page.cursor).toBe("projected=3")
+})
+
+test("a head refresh ending at a queued workflow receipt includes the preceding visible reply", async () => {
+  const notice = {
+    type: "user", id: "msg_workflow_notification_run", time: { created: 2 },
+    text: "<task-notification><task-id>run</task-id><status>completed</status><summary>Workflow completed</summary></task-notification>",
+    metadata: { workflowNotification: true, taskNotification: true, origin: { kind: "task-notification" } },
+  }
+  const answer = { type: "assistant", id: "answer", time: { created: 3, completed: 4 }, agent: "general",
+    model: { providerID: "provider", id: "model" }, content: [{ type: "text", text: "交付已完成" }] }
+  const question = { type: "user", id: "question", text: "检查交付", time: { created: 1 } }
+  const cursors: (string | null)[] = []
+  const client = serve((request) => {
+    const url = new URL(request.url)
+    if (!url.pathname.startsWith("/api/")) return response([])
+    const cursor = url.searchParams.get("cursor")
+    cursors.push(cursor)
+    return cursor
+      ? response({ data: [answer, question], cursor: { next: "previous-turn" } })
+      : response({ data: [notice], cursor: { next: "before-receipt" } })
+  })
+  const page = await loadSessionV2Page(client, session, 1)
+  expect(cursors).toEqual([null, "before-receipt"])
+  expect(page.items.map((item) => item.info.id)).toEqual(["question", notice.id, "answer"])
+  expect(page.items.at(-1)?.info).toMatchObject({ parentID: "question" })
+  expect(page.items.at(-1)?.parts).toContainEqual(expect.objectContaining({ type: "text", text: "交付已完成" }))
+  expect(page.cursor).toBe("projected=previous-turn")
 })
 
 test.each([undefined, "parent"])("long latest turns use bounded prompt pages without loading older turns (parent: %s)", async (parentID) => {

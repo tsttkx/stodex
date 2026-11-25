@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/solid-query"
 import type { Message, Part, Session, SnapshotFileDiff } from "@stodex-ai/sdk/v2"
 import type { DirectorySDK } from "@/context/sdk"
 import { webSessionDeliverables } from "@/utils/web-session-deliverables"
-import { mergeWebDiffs, webTurnDiffs } from "./timeline/web-turn-diffs"
+import { mergeWebDiffs, resolvedWebTurnDiffs, webTurnDiffs } from "./timeline/web-turn-diffs"
 
 export function createWebSessionChanges(input: {
   sdk: () => DirectorySDK
@@ -82,7 +82,7 @@ export function createWebSessionArchive(input: {
           const deliverables = webSessionDeliverables(parts, directory)
           for (const file of deliverables.files) if (!outputs.has(file.path)) outputs.set(file.path, file)
           for (const tool of deliverables.tools) tools.add(tool)
-          const files = webTurnDiffs(parts)
+          const files = await resolvedWebTurnDiffs(parts)
           if (files.length) rows.push({ id: msg.id, files })
         }
         cursor = result.data.cursor.next

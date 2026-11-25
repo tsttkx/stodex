@@ -93,7 +93,7 @@ import {
   shouldShowFileTree,
 } from "@/pages/session/helpers"
 import { MessageTimeline } from "@/pages/session/timeline/message-timeline"
-import { historyLoadDistance } from "@/pages/session/message-gesture"
+import { historyLoadDistance, historyPrefetchDistance } from "@/pages/session/message-gesture"
 import { createTimelineModel } from "@/pages/session/timeline/model"
 import { type DiffStyle, SessionReviewTab, type SessionReviewTabProps } from "@/pages/session/review-tab"
 import { useSessionLayout } from "@/pages/session/session-layout"
@@ -2044,16 +2044,21 @@ export default function Page() {
       owner.run(onHistoryScroll)
     })
   }
-  const onHistoryScroll = (manual = false) => {
+  const onHistoryScroll = (manual = false, towardHistory = false) => {
+    const el = scroller
+    if (!el || !historyMore()) return
+    const web = isWebInterface(platform)
+    const distance = web && towardHistory && !manual ? historyPrefetchDistance(el.clientHeight) : historyLoadDistance
     if (
       historyRequests.has(sessionOwnership.key()) ||
       historyLoading() ||
       (!manual && !autoScroll.userScrolled()) ||
-      !scroller ||
-      scroller.scrollTop >= historyLoadDistance
+      el.scrollTop >= distance
     )
       return
-    void loadOlder()
+    // Keep the page small while the reader is moving. Any caller loading
+    // history for a jump or a command still uses its existing page size.
+    void loadOlder(web ? 16 : undefined)
   }
 
   onCleanup(() => {
@@ -2070,13 +2075,14 @@ export default function Page() {
       if (autoScroll.userScrolled() || historyLoading()) return
 
       const el = scroller
-      if (!el) return
+      if (!el || !el.clientHeight) return
       const historySpace = Number(el.closest<HTMLElement>("[data-history-space]")?.dataset.historySpace ?? 0)
-      if (el.scrollHeight - historySpace > el.clientHeight + 1) return
+      const web = isWebInterface(platform)
+      // A complete last reply can fill the screen while leaving the first
+      // upward wheel step at an unloaded boundary. Warm one screen above it.
+      if (el.scrollHeight - historySpace > el.clientHeight * (web ? 2 : 1) + 1) return
       if (!historyMore()) return
-
-      // A short first turn needs only enough content to fill the viewport.
-      void loadOlder(isWebInterface(platform) ? 8 : undefined)
+      void loadOlder(web ? 8 : undefined)
     })
   }
 

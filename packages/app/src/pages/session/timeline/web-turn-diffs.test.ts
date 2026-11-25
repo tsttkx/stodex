@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test"
 import type { ToolPart } from "@stodex-ai/sdk/v2"
-import { webTurnDiffs } from "./web-turn-diffs"
+import { resolvedWebTurnDiffs, webTurnDiffs } from "./web-turn-diffs"
 import { applyPatch } from "diff"
 
-test("native writes replay the recorded revisions without Git or a disk read", () => {
+test("native writes replay the recorded revisions without Git or a disk read", async () => {
   const name = "p02-color-sweep/color_sweep.cpp"
   const source = Array.from({ length: 57 }, (_, i) => "// source " + i + "\r\n").join("")
   const write = (originalFile: string | null, content: string): ToolPart => ({
@@ -14,12 +14,42 @@ test("native writes replay the recorded revisions without Git or a disk read", (
     },
   })
   const edited = source.replace("// source 10\r\n", "int answer = 42;\r\n")
-  const [created, changed] = [webTurnDiffs([write(null, source)])[0], webTurnDiffs([write(source, edited)])[0]]
+  const [created] = await resolvedWebTurnDiffs([write(null, source)])
+  const [changed] = await resolvedWebTurnDiffs([write(source, edited)])
   expect(created).toMatchObject({ file: name, status: "added", additions: 57, deletions: 0 })
   expect(changed).toMatchObject({ file: name, status: "modified", additions: 1, deletions: 1 })
   expect(applyPatch("", created.patch!)).toBe(source)
   expect(applyPatch(source, changed.patch!)).toBe(edited)
   expect(webTurnDiffs([write(edited, edited)])).toEqual([])
+
+  const turn = write(null, source)
+  if (turn.state.status !== "completed") throw new Error("Expected recorded revisions")
+  expect(webTurnDiffs([turn])[0]).toEqual(created)
+  Object.assign(turn.state.metadata, { originalFile: source, content: edited, type: "update" })
+  expect((await resolvedWebTurnDiffs([turn]))[0]).toEqual(changed)
+  turn.state.metadata.originalFile = edited
+  expect(webTurnDiffs([turn])).toEqual([])
+  turn.state.metadata.type = "create"
+  turn.state.metadata.resource = "renamed.cpp"
+  expect((await resolvedWebTurnDiffs([turn]))[0]).toMatchObject({ status: "added", file: "renamed.cpp", additions: 0, deletions: 0 })
+})
+
+test("a pending historical rewrite cannot publish an older revision over a newer one", async () => {
+  const originalFile = Array.from({ length: 1000 }, (_, i) => `old ${i}\r\n`).join("")
+  const content = originalFile.replaceAll("old", "new")
+  const metadata = { filePath: "history.md", originalFile, content, type: "update" }
+  const part: ToolPart = {
+    type: "tool", tool: "write", id: "write", callID: "c", sessionID: "s", messageID: "m",
+    state: { status: "completed", title: "write", input: {}, output: "", time: { start: 1, end: 2 }, metadata },
+  }
+  expect(webTurnDiffs([part], { showPending: true })[0]?.pending).toBe(true)
+  const first = resolvedWebTurnDiffs([part])
+  metadata.content = originalFile + "tail"
+  const [latest] = await resolvedWebTurnDiffs([part])
+  await first
+  expect(webTurnDiffs([part])[0]).toEqual(latest)
+  expect(latest).toMatchObject({ additions: 1, deletions: 0 })
+  expect(applyPatch(originalFile, latest!.patch!)).toBe(metadata.content)
 })
 
 test("turn summaries retain repeated edits in order and ignore failed or unrelated tools", () => {

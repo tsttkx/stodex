@@ -38,7 +38,7 @@ export function WebJumpToLatest(props: { disabled?: boolean; onClick: () => void
       type="button"
       aria-label={language.t("session.messages.jumpToLatest")}
       disabled={props.disabled}
-      class="flex items-center justify-center w-8 h-7 px-2 py-1.5 rounded-lg border-none cursor-pointer text-v2-text-text-base backdrop-blur-[2px]"
+      class="flex items-center justify-center w-8 h-7 px-2 py-1.5 rounded-lg border-none cursor-pointer text-v2-text-text-base"
       style={{
         "pointer-events": props.disabled ? "none" : "auto",
         background: "color-mix(in srgb, var(--v2-background-bg-base) 92%, transparent)",

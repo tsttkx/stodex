@@ -33,7 +33,7 @@ export type TimelineRowMap = {
   Retry: { userMessageID: string }
   DiffSummary: { userMessageID: string; diffs: SummaryDiff[] }
   Recap: { userMessageID: string; messageID: string; text: string }
-  Footer: { userMessageID: string; messageID: string; partID: string }
+  Footer: { userMessageID: string; messageID: string; partID: string; pending?: boolean }
   Error: { userMessageID: string; text: string }
 }
 
@@ -177,7 +177,7 @@ export namespace Timeline {
     if (isActive && status === "retry") rows.push(new TimelineRow.Retry({ userMessageID: userMessage.id }))
 
     const diffs = (
-      userMessage.summary?.diffs ?? (groupProcess ? webTurnDiffs(assistantPartRefs.map((ref) => ref.part)) : [])
+      userMessage.summary?.diffs ?? (groupProcess ? webTurnDiffs(assistantPartRefs.map((ref) => ref.part), { showPending: true }) : [])
     )
       .reduceRight<SummaryDiff[]>((result, diff) => {
         if (!isSummaryDiff(diff)) return result
@@ -214,9 +214,13 @@ export namespace Timeline {
     )
     // A provider turn may end with tools after its final text. The response
     // actions belong after the whole user turn, including its change summary.
-    if (answer && (!isActive || status === "idle"))
+    if (answer)
       projected.push(
-        new TimelineRow.Footer({ userMessageID: userMessage.id, messageID: answer.messageID, partID: answer.part.id }),
+        new TimelineRow.Footer({
+          userMessageID: userMessage.id, messageID: answer.messageID, partID: answer.part.id,
+          // Reveal actions in the same space the reply occupied while streaming.
+          pending: isActive && status !== "idle",
+        }),
       )
     return projected
   }

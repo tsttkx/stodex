@@ -6,6 +6,11 @@ body[data-web-layout],
   font-family: var(--font-family-sans);
 }
 
+/* The moving history thumb must composite without sampling the scrolling transcript. */
+[data-component="session-timeline"] > .scroll-view > .scroll-view__thumb::after {
+  backdrop-filter: none;
+}
+
 [data-component="session-timeline"][data-history-space] > .scroll-view > .scroll-view__viewport {
   display: flex;
   flex-direction: column;

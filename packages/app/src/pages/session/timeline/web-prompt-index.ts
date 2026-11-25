@@ -21,6 +21,7 @@ export async function readOlderPrompts(input: {
   before: string
   label: (id: string, parts: Part[]) => string
   signal: AbortSignal
+  busy?: () => boolean
 }) {
   const prompts = new Map<string, { id: string; created: number; label: string }>()
   const replies = new Map<string, { parent: string; created: number; text: string }>()
@@ -28,10 +29,16 @@ export async function readOlderPrompts(input: {
   const seen = new Set<string>()
   let cursor: string | undefined = input.before
   while (cursor) {
+    // Indexing every page is background work. Give the scroll-triggered read
+    // the connection and the main thread before requesting the next page.
+    while (input.busy?.()) {
+      input.signal.throwIfAborted()
+      await new Promise((resolve) => setTimeout(resolve, 160))
+    }
     if (seen.has(cursor)) throw new Error("Session history cursor did not advance.")
     seen.add(cursor)
     const before: string = cursor
-    const page = await retry(() => loadSessionV2Page(input.client, input.session, 64, before, input.signal))
+    const page = await retry(() => loadSessionV2Page(input.client, input.session, 64, before, input.signal, "prompt-index"))
     input.signal.throwIfAborted()
     const hidden = revertedMessageIDs(page.items.map(item => item.info), input.session.revert)
     // A projected record can supersede a legacy record on a different page,

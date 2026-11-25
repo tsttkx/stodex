@@ -24,7 +24,7 @@ export async function listWorkbench(
   trash = false,
   match?: (item: Workbench.Item) => boolean,
 ): Promise<Workbench.Listing> {
-  const root = await realpath(directory)
+  const root = await projectRoot(directory)
   const folder = path.join(root, ".stodex", "workspace", "items")
   await checkPath(root, folder)
   const entries = await readdir(folder).catch((error: unknown) => {
@@ -85,7 +85,7 @@ export async function listWorkbench(
 }
 
 export async function readWorkbench(directory: string, id: string): Promise<Workbench.Item> {
-  const root = await realpath(directory)
+  const root = await projectRoot(directory)
   const item = await readStoredWorkbench(root, id)
   if (await inTrash(root, item)) throw new Error("This item is in the library trash")
   return item
@@ -138,7 +138,7 @@ export async function saveWorkbench(directory: string, payload: Workbench.Save, 
   delivery?: WorkbenchDelivery
   image?: Workbench.Image
 }) {
-  const root = await realpath(directory)
+  const root = await projectRoot(directory)
   const input = Schema.decodeUnknownSync(Schema.toType(Workbench.Save))(payload)
   if (!input.title.trim() || input.title.length > 200 || input.description.length > 2_000)
     throw new Error("Give the item a title under 200 characters and a description under 2,000 characters")
@@ -197,7 +197,7 @@ export async function saveWorkbench(directory: string, payload: Workbench.Save, 
 }
 
 export async function mutateLibrary(directory: string, input: Workbench.LibraryMutation) {
-  const root = await realpath(directory)
+  const root = await projectRoot(directory)
   const file = itemFile(root, input.id)
   return Flock.withLock(treeLock(root), () => Flock.withLock(file, async () => {
     const current = await readStoredWorkbench(root, input.id)
@@ -235,7 +235,7 @@ export async function mutateLibrary(directory: string, input: Workbench.LibraryM
 }
 
 export async function libraryHistory(directory: string, id: string) {
-  const root = await realpath(directory)
+  const root = await projectRoot(directory)
   const current = await readWorkbench(root, id)
   if (!isLibraryItem(current.data.kind)) throw new Error("Choose a library item")
   const folder = revisionFolder(root, id)
@@ -250,7 +250,7 @@ export async function libraryHistory(directory: string, id: string) {
 }
 
 export async function importProjectLibrary(sourceDirectory: string, directory: string) {
-  const source = await realpath(sourceDirectory)
+  const source = await projectRoot(sourceDirectory)
   if (path.relative(source, directory) === "") return
   const targets = path.join(directory, ".stodex", "workspace", "items")
   const originals = path.join(source, ".stodex", "workspace", "items")
@@ -399,7 +399,7 @@ export async function saveLibraryBytes(
   input: Omit<Workbench.LibraryUpload, "base64" | "referencePhoto"> & { bytes: Uint8Array; title?: string; description?: string },
   image?: Workbench.Image,
 ) {
-  const root = await realpath(directory)
+  const root = await projectRoot(directory)
   if (!!input.id !== !!input.expectedRevision) throw new Error("Choose a library item and its current revision")
   const previous = input.id ? await readWorkbench(root, input.id) : undefined
   if (previous) {
@@ -432,7 +432,7 @@ export async function saveLibraryBytes(
 }
 
 export async function publishWorkbench(directory: string, id: string, revision: string) {
-  const root = await realpath(directory)
+  const root = await projectRoot(directory)
   const item = await readWorkbench(root, id)
   if (item.revision !== revision) throw new WorkbenchConflict("The workflow changed. Reload it before using it.")
   const compiled = compileWorkflow(item)
@@ -468,7 +468,7 @@ export async function publishWorkbench(directory: string, id: string, revision: 
 }
 
 export async function readPublication(directory: string, id: string) {
-  const root = await realpath(directory)
+  const root = await projectRoot(directory)
   const item = await readWorkbench(root, id)
   if (item.data.kind !== "workflow") throw new Error("This item is not a workflow")
   return readPublished(root, id, await publicationFiles(root))
@@ -528,6 +528,12 @@ async function validateData(root: string, data: Workbench.Data): Promise<Workben
   if (!within(root, resolved) || !(await lstat(resolved)).isFile())
     throw new Error("The file must belong to the current project")
   return { kind: "file", path: path.relative(root, absolute).split(path.sep).join("/") }
+}
+
+async function projectRoot(directory: string) {
+  const root = await realpath(directory)
+  // Bun's Windows realpath can return a drive root without its trailing separator.
+  return /^[a-z]:$/i.test(root) ? `${root}${path.sep}` : root
 }
 
 export async function checkPath(root: string, target: string) {

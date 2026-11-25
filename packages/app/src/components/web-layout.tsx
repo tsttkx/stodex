@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, lazy, on, onCleanup, onMount, Show, Suspense, type ParentProps } from "solid-js"
+import { createEffect, createMemo, createSignal, For, lazy, on, onCleanup, onMount, Show, Suspense, untrack, type ParentProps } from "solid-js"
 import { createStore } from "solid-js/store"
 import { base64Encode } from "@stodex-ai/core/util/encode"
 import { createMediaQuery } from "@solid-primitives/media"
@@ -32,6 +32,7 @@ import { useDirectoryPicker } from "./directory-picker"
 import { CanvasActivityContext, createCanvasActivity, type CanvasActivity } from "./workbench/canvas-data"
 import { useWorkbenchText } from "./workbench/copy"
 import { WorkbenchIcon } from "./workbench/icon"
+import { isWorkbenchPage, WorkbenchPresentation, type WorkbenchPage } from "./workbench/presentation"
 import "./workbench/canvas-activity.css"
 import "./web-layout.css"
 import "./web-messages.css"
@@ -71,12 +72,27 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
     workbenchCreate?: string
     libraryLocal?: string
   }>()
-  const activity = () => {
-    const value = query.activity
+  const activityPage = (value?: string) => {
     if (value === "status") return "usage"
     if (value === "tasks" || value === "session-tasks" || value === "usage" || value === "stats") return value
   }
-  const applicationPage = () => !!activity() || ["agents", "library", "workflows", "experience"].includes(query.activity ?? "")
+  const [mounted, setMounted] = createStore<Partial<Record<WorkbenchPage, symbol>>>({})
+  const displayed = createMemo<string | undefined>((previous) => {
+    const requested = query.activity
+    if (!isWorkbenchPage(requested) || mounted[requested]) return requested
+    if (isWorkbenchPage(previous) && !mounted[previous]) return requested
+    return previous
+  })
+  const mount = (page: WorkbenchPage) => {
+    const owner = Symbol()
+    setMounted(page, owner)
+    onCleanup(() => {
+      if (untrack(() => mounted[page]) === owner) setMounted(page, undefined)
+    })
+  }
+  const activity = () => activityPage(query.activity)
+  const visibleActivity = () => activityPage(displayed())
+  const applicationPage = () => !!visibleActivity() || ["agents", "library", "workflows", "experience"].includes(displayed() ?? "")
   const showActivity = (view?: ReturnType<typeof activity>) => {
     setState("open", false)
     setQuery({ activity: view, libraryLocal: undefined }, { scroll: false, replace: !!activity() })
@@ -244,8 +260,9 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
     // Native table links are issued only by the local library, even over a remote chat.
     query.libraryLocal === "1" ? baseServer() : agentServer() ?? baseServer() ?? server.current,
   )
-  const libraryHostDirectory = () => libraryServer() === agentServer() ? activityDirectory() : undefined
-  const libraryHostSession = () => libraryServer() === agentServer() ? currentSessionID() : undefined
+  const openedLibrary = createMemo<ServerConnection.Any | undefined>((previous) =>
+    query.activity === "library" ? libraryServer() : previous,
+  )
   const [tableLink, setTableLink] = createSignal<ReturnType<typeof parseLibraryTableDeepLink>>()
   onMount(() => {
     if (platform.platform !== "desktop") return
@@ -422,6 +439,7 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
 
   return (
     <CanvasActivityContext.Provider value={canvasActivity}>
+    <WorkbenchPresentation.Provider value={{ activity: displayed, mount }}>
     <div ref={container} data-component="web-layout" data-sidebar-collapsed={preferences.collapsed} data-application-page={applicationPage()}>
       <Show when={compact() && state.open && !applicationPage()}>
         <div class="web-navigation-backdrop" onClick={close} aria-hidden="true" />
@@ -444,7 +462,7 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
             data-action="activity-home"
             icon={<svg width="20" height="20" viewBox="0 0 24 24" fill={!applicationPage() ? "currentColor" : "none"} stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 10 8-7 8 7v9a2 2 0 0 1-2 2h-4v-7h-4v7H6a2 2 0 0 1-2-2Z" /></svg>}
             size="large" variant="ghost-muted" aria-label={language.t("home.title")} title={language.t("home.title")}
-            aria-pressed={!applicationPage()} onClick={home}
+            aria-pressed={!query.activity} onClick={home}
           />
           <IconButtonV2
             data-action="agent-manager"
@@ -627,7 +645,7 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
           />
         </Show>
       </aside>
-      <div ref={main} class="web-main" inert={compact() && state.open && !applicationPage()}>
+      <div ref={main} class="web-main" aria-busy={query.activity !== displayed() || undefined} inert={compact() && state.open && !applicationPage()}>
         <div ref={conversation} class="web-conversation-surface" style={{
           visibility: applicationPage() ? "hidden" : undefined,
           position: applicationPage() ? "absolute" : undefined,
@@ -658,26 +676,29 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
           <div id="stodex-web-browser-sidebar" />
         </div>
         </div>
-        <div id="stodex-web-application-surface" style={{ display: applicationPage() && !activity() ? "block" : "none" }}>
-          <Show when={query.activity === "library" && libraryServer()} keyed>
+        <div id="stodex-web-application-surface" style={{ display: applicationPage() && !visibleActivity() ? "block" : "none" }}>
+          <Show when={openedLibrary()} keyed>
             {(connection) => (
               <ServerSDKProvider server={() => connection}>
                 <ServerSyncProvider server={() => connection}>
-                  <Suspense fallback={<WebApplicationLoading library />}>
-                    <div class="web-standalone-page">
-                      <Library page="library" hostDirectory={libraryHostDirectory} hostSessionID={libraryHostSession} onClose={home} />
-                    </div>
-                  </Suspense>
+                  <div class="web-standalone-page" data-workbench-page="library" style={{ display: displayed() === "library" ? undefined : "none" }} inert={query.activity !== "library"}>
+                    <Suspense fallback={<WebApplicationLoading library />}>
+                      <Library page="library" active={query.activity === "library"}
+                        hostDirectory={() => connection === agentServer() ? activityDirectory() : undefined}
+                        hostSessionID={() => connection === agentServer() ? currentSessionID() : undefined}
+                        onClose={home} />
+                    </Suspense>
+                  </div>
                 </ServerSyncProvider>
               </ServerSDKProvider>
             )}
           </Show>
         </div>
-        <Show when={activity() && agentServer()} keyed>
-          {(connection) => <div class="web-activity-surface">
+        <Show when={visibleActivity() && agentServer()} keyed>
+          {(connection) => <div class="web-activity-surface" inert={query.activity !== displayed()}>
             <Suspense fallback={<WebApplicationLoading />}>
               <div class="web-standalone-page">
-                <ActivityCenter page={activity()!} connection={connection} sessionID={currentSessionID()}
+                <ActivityCenter page={visibleActivity()!} connection={connection} sessionID={currentSessionID()}
                   directory={activityDirectory()}
                   onPage={showActivity} onClose={() => showActivity()} />
               </div>
@@ -686,6 +707,7 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
         </Show>
       </div>
     </div>
+    </WorkbenchPresentation.Provider>
     </CanvasActivityContext.Provider>
   )
 }

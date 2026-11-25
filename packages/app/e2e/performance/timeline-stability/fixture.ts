@@ -109,6 +109,7 @@ export async function setupTimeline(
     active?.info.role === "assistant" && active.info.time.completed === undefined ? { type: "busy" } : { type: "idle" },
     decodeOptions,
   )
+  const statuses: Record<string, SessionStatus> = { [sessionID]: initialStatus }
   const transport = await installSseTransport<EventPayload>(page, {
     server: `http://${process.env.PLAYWRIGHT_SERVER_HOST ?? "127.0.0.1"}:${process.env.PLAYWRIGHT_SERVER_PORT ?? "4096"}`,
     retry: input.eventRetry ?? 20,
@@ -118,7 +119,7 @@ export async function setupTimeline(
     project: project(),
     provider: provider(),
     sessions,
-    sessionStatus: { [sessionID]: initialStatus },
+    sessionStatus: statuses,
     pageMessages: () => ({
       items: messages,
     }),
@@ -157,7 +158,7 @@ export async function setupTimeline(
   }
   await page.goto(`/server/${base64Encode(transport.server)}/session/${sessionID}`)
   await transport.waitForConnection()
-  await expectSessionTitle(page, title)
+  await expectSessionTitle(page, sessions.find((entry) => entry.id === sessionID)?.title ?? title)
   if (input.cpuRate && input.cpuRate > 1) {
     const devtools = await page.context().newCDPSession(page)
     await devtools.send("Emulation.setCPUThrottlingRate", { rate: input.cpuRate })
@@ -165,6 +166,10 @@ export async function setupTimeline(
 
   return {
     transport,
+    persistHistory(next: TimelineMessage[], status: SessionStatus) {
+      messages.splice(0, messages.length, ...validateTimelineMessages(next))
+      statuses[sessionID] = status
+    },
     async send(event: TimelineEvent, delay = 0) {
       const valid = validateTimelineEvent(event)
       await transport.send(valid, { marker: describeEvent(valid) })

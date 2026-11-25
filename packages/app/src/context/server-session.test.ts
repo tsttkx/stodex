@@ -264,6 +264,32 @@ describe("server session", () => {
     expect(store.fresh("child", 0)).toBe(false)
   })
 
+  test("a full 400-turn refresh applies edits, part removals and new parts inside an unchanged message window", async () => {
+    const history = Array.from({ length: 400 }, (_, index) => {
+      const id = String(index).padStart(4, "0")
+      const question = userMessage(`u${id}`)
+      const answer = assistantMessage(`a${id}`, question.id)
+      return [
+        { info: question, parts: [textPart(question.id)] },
+        { info: answer, parts: [textPart(answer.id, { text: "previous result" })] },
+      ]
+    }).flat()
+    const refresh = structuredClone(history)
+    refresh[381].info.agent = "review"
+    refresh[381].parts[0].text = "older entry corrected"
+    refresh[383].parts = []
+    refresh[799].parts.push(textPart(refresh[799].info.id, { id: "second", text: "continued" }))
+    const store = createServerSession(messageClient(response(history), response(refresh)))
+    await store.sync("child")
+    await store.sync("child", { force: true })
+    expect(store.data.message.child).toHaveLength(800)
+    expect(store.data.message.child.find((message) => message.id === refresh[381].info.id)?.agent).toBe("review")
+    expect(store.data.part[refresh[381].info.id]).toEqual(refresh[381].parts)
+    expect(store.data.part[refresh[383].info.id]).toBeUndefined()
+    expect(store.data.part[refresh[799].info.id]).toEqual(refresh[799].parts)
+    expect(store.data.part[refresh[771].info.id]).toEqual(history[771].parts)
+  })
+
   for (const boundary of [undefined, "after"] as const) {
     test(`hydrates a cached historical revert before reusing its ${boundary ?? "unknown"} boundary`, async () => {
       const projected: Session = {
@@ -1470,6 +1496,21 @@ describe("server session", () => {
     await store.sync("child", { force: true })
 
     expect(store.data.message.child).toEqual([older, latest, fresh])
+  })
+
+  test("a live head refresh keeps the beginning of a previously loaded conversation in place", async () => {
+    const first = userMessage("message-1", { time: { created: 1 } })
+    const next = userMessage("message-2", { time: { created: 2 } })
+    const store = createServerSession(messageClient(
+      response([{ info: first, parts: [] }]),
+      response([{ info: next, parts: [] }], "before-next"),
+    ))
+    await store.sync("child")
+    expect(store.history.reachedStart("child")).toBe(true)
+    await store.sync("child", { force: true })
+    expect(store.history.more("child")).toBe(true)
+    expect(store.history.reachedStart("child")).toBe(true)
+    expect(store.data.message.child).toEqual([first, next])
   })
 
   test("drops stale recent messages omitted by an incomplete refresh", async () => {

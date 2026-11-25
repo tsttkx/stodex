@@ -1,4 +1,6 @@
 export const historyLoadDistance = 200
+export const historyPrefetchDistance = (viewportHeight: number) =>
+  Math.max(historyLoadDistance, Math.min(1_440, Math.ceil(viewportHeight * 1.5)))
 
 export const normalizeWheelDelta = (input: { deltaY: number; deltaMode: number; rootHeight: number }) => {
   if (input.deltaMode === 1) return input.deltaY * 40

@@ -68,7 +68,7 @@ async function setup(page: Page, unavailable = false) {
   await mockStodexServer(page, {
     sessions: [session()],
     directory: session().directory,
-    project: fixture.project,
+    project: { ...fixture.project, worktree: session().directory },
     provider: fixture.provider,
     pageMessages: () => ({ items: historyMessages(10) }),
   })
@@ -180,7 +180,7 @@ async function setup(page: Page, unavailable = false) {
     localStorage.setItem("stodex.global.dat:language", JSON.stringify({ locale: "en" }))
     localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } }))
   }, fixture.serverKey)
-  await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`)
+  await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`, { waitUntil: "domcontentloaded" })
   await expect(page.locator('[data-component="prompt-input"]')).toBeVisible()
   return { state, errors }
 }
@@ -209,20 +209,17 @@ test("library creates and edits a real page, preserves its draft across navigati
   await page.locator('[data-action="activity-library"]').click()
   await catalog.getByRole("button", { name: "New project outline", exact: true }).click()
   await expect(editor).toContainText("A verified page")
-  await library.getByRole("button", { name: "Save", exact: true }).click()
   await expect(library.locator(".wb-detail-toolbar [role=status]")).toHaveText("Saved")
+  await expect(library.getByRole("button", { name: "Save", exact: true })).toBeDisabled()
   const saved = data.state.items.find((entry) => entry.title === "New project outline")
   expect(saved?.data).toMatchObject({ kind: "page", content: expect.stringContaining("A verified page") })
   await expect(editor.locator(".katex")).toBeVisible()
   await page.screenshot({ path: info.outputPath("workspace-page-preview.png") })
   await library.getByLabel("Title", { exact: true }).fill("Updated project outline")
-  const save = library.getByRole("button", { name: "Save", exact: true })
-  await expect(save).toBeEnabled()
-  await save.click()
-  await expect(library.locator(".wb-detail-toolbar [role=status]")).toHaveText("Saved")
-  expect(data.state.saves.at(-1)).toMatchObject({
+  await expect.poll(() => data.state.saves.at(-1)).toMatchObject({
     id: saved?.id, expectedRevision: saved?.revision, title: "Updated project outline",
   })
+  await expect(library.locator(".wb-detail-toolbar [role=status]")).toHaveText("Saved")
   expect(data.errors).toEqual([])
 })
 
@@ -236,7 +233,7 @@ test("visual workflow edits prompts, inserts a condition, connects with the keyb
   const output = view.locator('[data-input-node="n_output"]')
   await view.locator(".wb-item").click()
   await button("Review").click()
-  await view.getByLabel("Tell this node what to do", { exact: true }).fill("Check the inputs independently, then explain all findings.")
+  await view.getByLabel("User prompt", { exact: true }).fill("Check the inputs independently, then explain all findings.")
   await expect(view.locator('[data-node-id="n_review"]')).toContainText("Check the inputs independently")
   await expect(view.locator(".wb-studio-status [role=status]")).toHaveText("Unsaved changes")
   await expect(view.getByLabel("Who handles it", { exact: true }).locator("option[value=worker]")).toHaveCount(0)
@@ -247,13 +244,15 @@ test("visual workflow edits prompts, inserts a condition, connects with the keyb
   await view.getByText("Receives results from", { exact: true }).click()
   await view.getByRole("checkbox", { name: "Review", exact: true }).uncheck()
   await button("Review").click()
-  await button("Add node").click()
+  await view.locator(".wb-toolgroup-add").getByRole("button", { name: "Add node", exact: true }).click()
   await view.getByLabel("Search nodes").fill("conditional")
   await button("Conditional branch").click()
-  await view.getByRole("combobox", { name: "Operation", exact: true }).selectOption("prompt")
-  await view.getByLabel("Tell this node what to do", { exact: true }).fill("Does the result satisfy the acceptance criteria?")
+  await view.getByLabel("Variable reference", { exact: true }).fill("task")
+  const accepted = view.getByLabel("Value", { exact: true })
+  await accepted.fill('"accepted"')
+  await accepted.press("Tab")
   await expect(view.locator(".wb-node")).toHaveCount(4)
-  for (const branch of ["Yes", "No"]) {
+  for (const branch of ["IF", "Else"]) {
     await button(`Connect nodes Conditional branch · ${branch}`).press("Enter")
     await output.press("Enter")
   }
@@ -278,16 +277,21 @@ test("visual workflow edits prompts, inserts a condition, connects with the keyb
   await expect(view.locator(".wb-studio-status [role=status]")).toContainText("Saved")
   const saved = data.state.items.find((entry) => entry.data.kind === "workflow")?.data
   if (saved?.kind !== "workflow") throw new Error("Missing workflow")
-  expect(saved.edges.filter((edge) => edge.branch).map((edge) => edge.branch)).toEqual(["yes", "no"])
+  expect(saved.edges.filter((edge) => edge.branch).map((edge) => edge.branch)).toEqual(["yes", "else"])
+  expect(saved.nodes.find((node) => node.kind === "condition")?.config?.branches?.[0].rules[0]).toMatchObject({ input: "task", value: "accepted" })
   await page.screenshot({ path: info.outputPath("workspace-visual-workflow.png") })
   await button("Run").click()
-  await page.getByRole("dialog").getByRole("button", { name: "Use in a conversation" }).click()
+  await view.getByRole("region", { name: "Test run", exact: true }).getByRole("button", { name: "Use in a conversation" }).click()
   const modal = page.getByRole("dialog", { name: "What should this workflow do this time?", exact: true })
   await modal.getByRole("textbox").fill("Review the latest release notes and deliver a findings file.")
   await modal.getByRole("button", { name: "Prepare conversation", exact: false }).click()
-  await expect(page.locator('[data-component="prompt-input"]')).toContainText("studio-review-document-test")
+  const published = data.state.items.find((entry) => entry.data.kind === "workflow")
+  if (!published) throw new Error("Missing workflow for the prepared conversation")
+  await expect(page.locator('[data-component="prompt-input"]')).toContainText("canvas_workflow_run")
+  await expect(page.locator('[data-component="prompt-input"]')).toContainText(published.id)
+  await expect(page.locator('[data-component="prompt-input"]')).toContainText(published.revision)
+  await expect(page.locator('[data-component="prompt-input"]')).toContainText(/mode[：:]\s*published/)
   await expect(page.locator('[data-component="prompt-input"]')).toContainText("Review the latest release notes")
-  expect(data.state.publications.size).toBe(1)
   expect(data.errors).toEqual([])
 })
 
@@ -478,7 +482,7 @@ test("the canvas pans a fitting graph, zooms at the mouse, and routes shortcuts 
   await expect(view.locator(".wb-edge-line")).toHaveCount(2)
   await button("Fit to canvas").click()
   await button("Review").click()
-  const prompt = view.getByLabel("Tell this node what to do", { exact: true })
+  const prompt = view.getByLabel("User prompt", { exact: true })
   await prompt.fill("")
   await prompt.pressSequentially("vh")
   await expect(prompt).toHaveValue("vh")
@@ -491,11 +495,14 @@ test("the canvas pans a fitting graph, zooms at the mouse, and routes shortcuts 
   await button("Cancel").click()
   await canvas.focus()
   await page.keyboard.press("Alt+r")
-  await expect(page.getByRole("dialog", { name: "Run", exact: true })).toBeVisible()
+  const run = view.getByRole("region", { name: "Test run", exact: true })
+  await expect(run).toBeVisible()
+  await run.getByRole("textbox").focus()
   await page.keyboard.press("Escape")
+  await expect(run).toBeHidden()
   await button("API access").click()
   await page.keyboard.press("Alt+r")
-  await expect(page.getByRole("dialog", { name: "Run", exact: true })).toHaveCount(0)
+  await expect(run).toHaveCount(0)
   expect(data.errors).toEqual([])
 })
 
@@ -627,6 +634,35 @@ test("canvas draft tests keep an independent panel and reopen the archived graph
   await expect(inspector).toBeVisible()
   await expect(title).toHaveValue("Review edited now")
   expect(errors).toEqual([])
+})
+
+test("workflow load errors name the failed project and preserve workflows from healthy projects", async ({ page }) => {
+  const data = await setup(page)
+  const failedDirectory = "D:/unavailable-workflow-project"
+  const failure = { active: true }
+  await page.route((url) => url.pathname === "/project", (route) => route.fulfill({
+    json: [fixture.project, { ...fixture.project, id: "unavailable-workflow-project", worktree: failedDirectory }],
+  }))
+  await page.route((url) => url.pathname === "/web/workbench" && url.searchParams.get("kind") === "workflow", (route) => {
+    const directory = route.request().headers()["x-stodex-directory"] ?? new URL(route.request().url()).searchParams.get("directory") ?? ""
+    if (failure.active && decodeURIComponent(directory) === failedDirectory)
+      return route.fulfill({ status: 500, json: { message: "Project directory is unavailable" } })
+    return route.fallback()
+  })
+  await page.reload()
+  await page.locator('[data-action="activity-workflows"]').click()
+  const workspace = page.locator('.wb-page[data-page="workflows"]')
+  const notice = workspace.getByRole("alert")
+  await expect(notice).toContainText("Some workflows could not be loaded")
+  await expect(workspace.locator(".wb-item").filter({ hasText: "Document review" }).first()).toBeVisible()
+  await notice.getByText("View details", { exact: true }).click()
+  await expect(notice.locator("details")).toContainText(failedDirectory)
+  await expect(notice.locator("details")).toContainText("Project directory is unavailable")
+  await notice.getByRole("button", { name: "Retry", exact: true }).focus()
+  failure.active = false
+  await page.keyboard.press("Enter")
+  await expect(notice).toHaveCount(0)
+  expect(data.errors).toEqual([])
 })
 
 test("service errors offer a working retry and do not present a fabricated empty library", async ({ page }) => {

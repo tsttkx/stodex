@@ -16,6 +16,7 @@ import {
   sessionID,
   status,
   textPart,
+  toolPart,
   userMessage,
 } from "../../app/e2e/performance/timeline-stability/fixture"
 
@@ -218,6 +219,149 @@ test("uses the Web interface with an authenticated native backend and keeps font
   }
 })
 
+for (const edit of ["one line", "whole file"] as const) test(`scrolls through paged history on the Windows client: ${edit}`, async ({}, info) => {
+  const port = 45834
+  const server = `http://127.0.0.1:${port}`
+  const desktop = await launch(await profile(info, server), port)
+  const page = desktop.page
+  const requests: { limit: number; messages: number; bytes: number }[] = []
+  let indexRequests = 0
+  try {
+    process.env.PLAYWRIGHT_SERVER_PORT = String(port)
+    const history = historyMessages(240)
+    for (const message of history) {
+      const part = message.parts[0]
+      if (message.info.role !== "assistant" || part?.type !== "text") continue
+      const number = Number(message.info.id.match(/\d+/)?.[0] ?? 0)
+      part.text += number % 3 === 0
+        ? "\n\n| File | Status |\n| --- | --- |\n" + "| source.ts | checked |\n".repeat(25)
+        : "\n\n" + "A history paragraph with a checked result. ".repeat(10 + number % 12)
+    }
+    const head = history.length - 24
+    const prompt = history[head - 2]!
+    const reply = history[head - 1]!
+    if (prompt.info.role !== "user" || reply.info.role !== "assistant") throw new Error("Missing historical turn")
+    delete prompt.info.summary
+    const lines = Array.from({ length: 1000 }, (_, i) => `old-line-${i}`)
+    const filePath = "review.md"
+    reply.parts.push({
+      ...toolPart("prt_history_rewrite", "write", "completed", { filePath }, {
+        metadata: {
+          resource: filePath, type: "update", originalFile: lines.join("\n"),
+          content: lines.map((line, i) => edit === "whole file" || i === 500 ? `new-line-${i}` : line).join("\n"),
+        },
+      }),
+      messageID: reply.info.id, sessionID,
+    })
+    const recording = Promise.withResolvers<void>()
+    await installSseTransport(page, { server, retry: 20 })
+    await mockStodexServer(page, {
+      sessions: [session()],
+      provider: fixture.provider,
+      directory: session().directory,
+      project: fixture.project,
+      beforeMessagesResponse: async ({ before }) => {
+        if (!before) return
+        await recording.promise
+        await new Promise((resolve) => setTimeout(resolve, 280))
+      },
+      pageMessages: (_id, limit, before) => {
+        if (!before) return { items: history.slice(head), cursor: history[head]!.info.id }
+        const end = history.findIndex((entry) => entry.info.id === before)
+        const start = Math.max(0, end - limit)
+        const items = history.slice(start, end)
+        if (limit === 64) indexRequests++
+        if (limit !== 64) {
+          requests.push({ limit, messages: items.length, bytes: Buffer.byteLength(JSON.stringify(items)) })
+        }
+        return { items, cursor: start ? history[start]?.info.id : undefined }
+      },
+    })
+    const url = `/server/${Buffer.from(server).toString("base64url")}/session/${sessionID}`
+    await page.addInitScript((value) => {
+      if (window === window.top) localStorage.setItem("stodex.desktop.window.desktop-test-window.last-active-url", value)
+    }, url)
+    await page.reload()
+    const viewport = page.locator('[data-component="session-timeline"] .scroll-view__viewport')
+    await expect(viewport.getByText(/Historical response 239\./)).toBeInViewport()
+    await viewport.hover()
+    await page.mouse.wheel(0, -160)
+    await viewport.evaluate(async (element) => {
+      element.scrollTop = 1440
+      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+    })
+    const probe = await viewport.evaluateHandle((element) => {
+      const frames: { time: number; top: number; height: number; rows: number }[] = []
+      let frame = 0
+      const sample = (time: number) => {
+        frames.push({
+          time,
+          top: element.scrollTop,
+          height: element.scrollHeight,
+          rows: element.querySelectorAll("[data-timeline-key]").length,
+        })
+        frame = requestAnimationFrame(sample)
+      }
+      frame = requestAnimationFrame(sample)
+      return () => {
+        cancelAnimationFrame(frame)
+        return frames
+      }
+    })
+    recording.resolve()
+    for (let index = 0; index < 32; index++) {
+      await page.mouse.wheel(0, -160)
+      await page.waitForTimeout(24)
+    }
+    if (!requests.length) await page.mouse.wheel(0, -10_000)
+    await expect.poll(() => requests.length, { timeout: 7000 }).toBeGreaterThan(0)
+    await expect(viewport.locator('[data-timeline-row="bottom-spacer"]')).not.toBeInViewport()
+    // Let any pending prepend settle while the frame probe keeps recording.
+    await page.waitForTimeout(340)
+    const frames = await probe.evaluate((stop) => stop())
+    await probe.dispose()
+    const intervals = frames.slice(1).map((sample, index) => sample.time - frames[index]!.time).sort((a, b) => a - b)
+    const atTop = frames.findIndex((frame) => frame.top <= 1)
+    const moved = atTop === -1 ? undefined : frames.slice(atTop).find((frame) => frame.top > 1)
+    const stats = {
+      requests,
+      indexRequests,
+      p95Ms: intervals[Math.floor(intervals.length * 0.95)],
+      maxMs: intervals.at(-1),
+      over50Ms: intervals.filter((ms) => ms > 50).length,
+      pausedAtTopMs: atTop < 0 ? 0 : (moved ?? frames.at(-1)!).time - frames[atTop]!.time,
+    }
+    await evidence(info, "desktop-paged-history", { ...stats, frames })
+    console.log(`DESKTOP_PAGED_HISTORY ${JSON.stringify(stats)}`)
+    // At 60 Hz, allow two normal frame intervals at p95 and six for a cold page.
+    expect(stats.p95Ms).toBeLessThan(35)
+    expect(stats.maxMs).toBeLessThan(101)
+    expect(frames.length).toBeGreaterThan(0)
+    expect(requests[0]?.messages).toBeGreaterThan(0)
+    const before = await viewport.evaluate((element) => element.scrollTop)
+    await page.mouse.wheel(0, 150)
+    await expect.poll(() => viewport.evaluate((element) => element.scrollTop)).toBeGreaterThan(before)
+    await page.getByRole("button", { name: "Jump to latest", exact: true }).click()
+    await expect(viewport.getByText(/Historical response 239\./)).toBeInViewport()
+    // Scroll back to the actual card. Fast paging is not sufficient if the worker
+    // silently loses the patch or a stale calculation replaces its counts.
+    const card = viewport.locator('[data-slot="session-turn-diffs"]').filter({ hasText: filePath })
+    await viewport.hover()
+    await expect.poll(async () => {
+      if (await card.count()) return true
+      await page.mouse.wheel(0, -400)
+      return false
+    }, { timeout: 20_000, intervals: [50] }).toBe(true)
+    const count = edit === "whole file" ? 1000 : 1
+    await expect(card.locator('[data-slot="diff-changes-additions"]')).toHaveText(`+${count}`)
+    await expect(card.locator('[data-slot="diff-changes-deletions"]')).toHaveText(`-${count}`)
+    expect(page.workers().some(worker => worker.url().includes("write-patch.worker"))).toBe(true)
+    expect(desktop.errors).toEqual([])
+  } finally {
+    await desktop.application.close()
+  }
+})
+
 test("scrolls and selects text through 400 formatted turns while a new reply streams", async ({}, info) => {
   const port = 45822
   const server = `http://127.0.0.1:${port}`
@@ -228,10 +372,21 @@ test("scrolls and selects text through 400 formatted turns while a new reply str
     process.env.PLAYWRIGHT_SERVER_PORT = String(port)
     process.env.PLAYWRIGHT_BASE_URL = "http://127.0.0.1:45823"
     const messages = historyMessages(400)
-    for (const message of messages) {
+    for (const [index, message] of messages.entries()) {
+      // Native write history may have revisions on the tool and no Git summary.
+      if (message.info.role === "user" && index % 8 === 6) delete message.info.summary
       const part = message.parts[0]
-      if (message.info.role === "assistant" && part?.type === "text")
-        part.text += "\n\n| File | Status |\n| --- | --- |\n" + "| example.ts | verified |\n".repeat(8)
+      if (message.info.role !== "assistant" || part?.type !== "text") continue
+      part.text += "\n\n| File | Status |\n| --- | --- |\n" + "| example.ts | verified |\n".repeat(8)
+      if (index % 8 !== 7) continue
+      const file = `reports/weekly-${index}.md`
+      message.parts.push({
+        ...toolPart(`prt_history_write_${index}`, "write", "completed", { filePath: file }, {
+          metadata: { resource: file, type: "create", originalFile: null, content: "# Weekly report\n" + "A checked result.\n".repeat(67) },
+        }),
+        messageID: message.info.id,
+        sessionID,
+      })
     }
     const transport = await installSseTransport(desktop.page, { server, retry: 20 })
     await mockStodexServer(desktop.page, {
@@ -249,6 +404,7 @@ test("scrolls and selects text through 400 formatted turns while a new reply str
     await transport.waitForConnection()
     const viewport = desktop.page.locator('[data-component="session-timeline"] .scroll-view__viewport')
     await expect(viewport.locator('[data-timeline-row="bottom-spacer"]')).toBeInViewport()
+    await expect(viewport.locator('[data-timeline-row="DiffSummary"]').last()).toBeInViewport()
     const prompt = userMessage()
     const reply = assistantMessage([textPart("prt_desktop_stream", "Desktop streaming response.")], {
       completed: false,
@@ -266,6 +422,7 @@ test("scrolls and selects text through 400 formatted turns while a new reply str
         contentTracing.startRecording({
           included_categories: [
             "devtools.timeline",
+            "blink.user_timing",
             "v8.execute",
             "toplevel",
             "disabled-by-default-devtools.timeline",
@@ -275,28 +432,57 @@ test("scrolls and selects text through 400 formatted turns while a new reply str
         }),
       )
     const probe = await desktop.page.evaluateHandle(() => {
-      const intervals: number[] = []
+      const phases: Record<"wheel" | "selection" | "stream" | "jump", number[]> = {
+        wheel: [], selection: [], stream: [], jump: [],
+      }
+      let phase: keyof typeof phases = "wheel"
+      const longFrames: { phase: keyof typeof phases; start: number; end: number }[] = []
       let last = 0,
         frame = 0
       const sample = (now: number) => {
-        if (last) intervals.push(now - last)
+        if (last) {
+          phases[phase].push(now - last)
+          if (now - last >= 49) {
+            longFrames.push({ phase, start: last, end: now })
+            performance.mark("desktop-timeline-long-frame", { startTime: last })
+          }
+        }
         last = now
         frame = requestAnimationFrame(sample)
       }
       frame = requestAnimationFrame(sample)
-      return () => {
-        cancelAnimationFrame(frame)
-        intervals.sort((a, b) => a - b)
+      const summarize = (samples: number[]) => {
+        const intervals = samples.toSorted((a, b) => a - b)
         return {
-          intervals,
+          frames: intervals.length,
           p95Ms: intervals[Math.floor(intervals.length * 0.95)],
           maxMs: intervals.at(-1),
           over50Ms: intervals.filter((ms) => ms > 50).length,
         }
       }
+      return {
+        mark(next: keyof typeof phases) { phase = next },
+        stop() {
+          cancelAnimationFrame(frame)
+          const intervals = Object.values(phases).flat()
+          return {
+            intervals, longFrames, ...summarize(intervals),
+            phases: Object.fromEntries(Object.entries(phases).map(([name, gaps]) => [name, summarize(gaps)])),
+          }
+        },
+      }
     })
-    await viewport.hover()
-    for (let i = 0; i < 40; i++) await desktop.page.mouse.wheel(0, -160)
+    const positions = await test.step("scroll up, down and up in the visible native window", async () => {
+      const positions = [await viewport.evaluate((element) => element.scrollTop)]
+      expect(await desktop.page.evaluate(() => document.visibilityState)).toBe("visible")
+      await viewport.hover()
+      await desktop.page.evaluate(() => performance.mark("desktop-timeline-wheel-start"))
+      for (const steps of [-40, 24, -24]) {
+        for (let i = 0; i < Math.abs(steps); i++) await desktop.page.mouse.wheel(0, Math.sign(steps) * 160)
+        positions.push(await viewport.evaluate((element) => element.scrollTop))
+      }
+      return positions
+    })
     // Native macOS scrolling may still animate after the wheel command returns.
     await viewport.evaluate(async (root) => {
       let previous = root.scrollTop
@@ -309,36 +495,64 @@ test("scrolls and selects text through 400 formatted turns while a new reply str
       }
       if (stable < 4) throw new Error("History scrolling did not settle")
     })
+    await probe.evaluate(control => control.mark("selection"))
     const selectable = '[data-slot="user-message-text"], p, li, td, th'
     const anchor = await viewport.evaluate((root) => {
       const visible = root.getBoundingClientRect()
-      const top = visible.top
-      const row = [...root.querySelectorAll<HTMLElement>("[data-timeline-key]")].find((el) => {
-        const bounds = el.getBoundingClientRect()
-        return bounds.top < top + 120 && bounds.bottom > top + 120
-      })!
-      const text = [...row.querySelectorAll<HTMLElement>('[data-slot="user-message-text"], p, li, td, th')].findIndex(
-        (element) => {
-          const bounds = element.getBoundingClientRect()
-          return !!element.textContent?.trim() && bounds.top >= visible.top + 8 && bounds.bottom <= visible.bottom - 8
-        },
-      )
-      return { key: row.dataset.timelineKey!, y: row.getBoundingClientRect().top, text }
+      for (const row of root.querySelectorAll<HTMLElement>("[data-timeline-key]")) {
+        const bounds = row.getBoundingClientRect()
+        if (bounds.bottom < visible.top + 52 || bounds.top >= visible.bottom - 40) continue
+        const text = [...row.querySelectorAll<HTMLElement>('[data-slot="user-message-text"], p, li, td, th')].findIndex(
+          (element) => {
+            const bounds = element.getBoundingClientRect()
+            return !!element.textContent?.trim() && bounds.top >= visible.top + 8 && bounds.bottom <= visible.bottom - 8
+          }
+        )
+        if (text !== -1) return { key: row.dataset.timelineKey!, y: bounds.top, text }
+      }
+      throw new Error("No fully visible text to select")
     })
     const target = viewport.locator(`[data-timeline-key="${anchor.key}"]`)
     expect(anchor.text).toBeGreaterThanOrEqual(0)
     // Select visible text without Playwright scrolling a clipped paragraph into view.
     await target.locator(selectable).nth(anchor.text).dblclick()
     await expect.poll(async () => Math.abs((await target.boundingBox())!.y - anchor.y)).toBeLessThan(2)
+    await probe.evaluate(control => control.mark("stream"))
     for (let i = 0; i < 40; i++) await transport.send(partDelta("prt_desktop_stream", ` update-${i}`, reply.info.id))
     await expect.poll(async () => Math.abs((await target.boundingBox())!.y - anchor.y)).toBeLessThan(2)
+    await probe.evaluate(control => control.mark("jump"))
     await desktop.page.getByRole("button", { name: "Jump to latest", exact: true }).click()
     await expect(desktop.page.getByText(/Desktop streaming response\. update-0/)).toBeVisible()
-    const metrics = await probe.evaluate((stop) => stop())
+    await desktop.page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    const metrics = await probe.evaluate(control => control.stop())
     expect(metrics.intervals.length).toBeGreaterThan(0)
     expect(desktop.errors).toEqual([])
-    await evidence(info, "desktop-long-conversation", metrics)
+    await evidence(info, "desktop-long-conversation", { ...metrics, positions })
     console.log(`DESKTOP_TIMELINE ${JSON.stringify({ ...metrics, intervals: undefined, turns: 400, deltas: 40 })}`)
+    expect(positions[1]).toBeLessThan(positions[0])
+    expect(positions[2]).toBeGreaterThan(positions[1])
+    expect(positions[3]).toBeLessThan(positions[2])
+    // A backdrop on either moving overlay introduced a cold GPU render pass on Windows.
+    const thumb = desktop.page.locator('[data-component="session-timeline"] > .scroll-view > .scroll-view__thumb')
+    const jump = desktop.page.locator('[data-slot="session-jump-to-latest"] button')
+    expect(await thumb.evaluate(el => getComputedStyle(el, "::after").backdropFilter)).toBe("none")
+    expect(await jump.evaluate(el => getComputedStyle(el).backdropFilter)).toBe("none")
+    expect(metrics.phases.wheel!.frames).toBeGreaterThan(20)
+    expect(metrics.phases.wheel!.p95Ms).toBeLessThan(35)
+    expect(metrics.phases.wheel!.maxMs).toBeLessThan(80)
+    expect(metrics.phases.jump!.frames).toBeGreaterThan(1)
+    expect(metrics.phases.jump!.maxMs).toBeLessThan(101)
+    await test.step("keeps small wheel reversals at the live end", async () => {
+      const distance = () => viewport.evaluate((root) => root.scrollHeight - root.clientHeight - root.scrollTop)
+      await expect.poll(distance).toBeLessThan(1)
+      await viewport.hover()
+      let expected = 0
+      for (const delta of [-4, -4, -12, 16, -8, 12]) {
+        await desktop.page.mouse.wheel(0, delta)
+        expected -= delta
+        await expect.poll(async () => Math.abs((await distance()) - expected)).toBeLessThan(1)
+      }
+    })
     if (process.env.STODEX_DESKTOP_MANUAL === "1") await desktop.page.pause()
   } finally {
     if (trace) {

@@ -1,4 +1,4 @@
-import type { Session, SessionMessage, StodexClient } from "@stodex-ai/sdk/v2/client"
+import type { Message, Session, SessionMessage, StodexClient } from "@stodex-ai/sdk/v2/client"
 import { adaptSessionMessages, isHiddenWorkflowInput } from "./session-v2-messages"
 
 export async function loadSessionV2Page(
@@ -7,6 +7,7 @@ export async function loadSessionV2Page(
   limit: number,
   before?: string,
   signal?: AbortSignal,
+  view: "transcript" | "prompt-index" = "transcript",
 ) {
   signal?.throwIfAborted()
   const cursors = new URLSearchParams(before)
@@ -57,23 +58,36 @@ export async function loadSessionV2Page(
   signal?.throwIfAborted()
   if (next && seen.has(next)) throw new Error("Session history cursor did not advance.")
   const ids = new Set(messages.map((message) => message.id))
+  // Native pages arrive in descending transcript sequence. A queued prompt keeps
+  // its earlier admission timestamp even if its turn starts after an existing reply.
+  const ordered = messages.reverse()
+  // The prompt rail uses text excerpts. Building complete tool previews for it
+  // duplicates transcript work, especially for long browser and file results.
+  // Keep the full boundary message so a revert at a non-text part still cuts it correctly.
+  const native = adaptSessionMessages(view === "prompt-index" ? ordered.map((message) =>
+    message.type === "assistant" && message.id !== session.revert?.messageID
+      ? { ...message, content: message.content.filter((part) => part.type === "text") }
+      : message,
+  ) : ordered, session)
+  linkReplies(native)
   const items = [
     ...(legacy?.data ?? []).filter((item) => !ids.has(item.info.id)),
-    ...adaptSessionMessages(
-      messages.toSorted((a, b) => a.time.created - b.time.created),
-      session,
-    ),
+    ...native,
   ].sort((a, b) => a.info.time.created - b.info.time.created || a.info.id.localeCompare(b.info.id))
-  let parentID = ""
-  items.forEach((item) => {
-    if (item.info.role === "user") parentID = item.info.id
-    if (item.info.role === "assistant" && !item.info.parentID) item.info.parentID = parentID
-  })
+  linkReplies(items)
   const cursor = new URLSearchParams()
   const legacyCursor = legacy?.response.headers.get("x-next-cursor")
   if (legacyCursor) cursor.set("legacy", legacyCursor)
   if (next) cursor.set("projected", next)
   return { items, projectedIDs: ids, cursor: cursor.size ? cursor.toString() : undefined }
+}
+
+function linkReplies(items: readonly { info: Message }[]) {
+  let parentID = ""
+  for (const item of items) {
+    if (item.info.role === "user") parentID = item.info.id
+    if (item.info.role === "assistant" && !item.info.parentID) item.info.parentID = parentID
+  }
 }
 
 function needsPromptParent(messages: SessionMessage[]) {
@@ -86,6 +100,9 @@ function needsPromptParent(messages: SessionMessage[]) {
   return (
     oldest?.type === "assistant" ||
     oldest?.type === "compaction" ||
+    // A queued receipt can be promoted after an answer with a later creation
+    // timestamp. Read through its human prompt before replacing the visible head.
+    (oldest?.type === "user" && oldest.id.startsWith("msg_workflow_notification_")) ||
     (oldest?.type === "synthetic" && oldest.metadata?.displayRole !== "user")
   )
 }
