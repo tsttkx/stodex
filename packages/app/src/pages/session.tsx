@@ -554,7 +554,8 @@ export default function Page() {
     ),
   )
 
-  const isDesktop = createMediaQuery("(min-width: 768px)")
+  const wideViewport = createMediaQuery("(min-width: 768px)")
+  const isDesktop = () => platform.platform === "desktop" || wideViewport()
   const [agentRequest, setAgentRequest] = createSignal<{ owner: string; id: string }>()
   const subagentsTabOpen = () =>
     view().reviewPanel.opened() && ["subagents", "workflows"].includes(tabs().active() ?? "")

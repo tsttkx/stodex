@@ -152,7 +152,7 @@ const FileTreeNode = (
         [local.class ?? ""]: !!local.class,
         [local.nodeClass ?? ""]: !!local.nodeClass,
       }}
-      style={`padding-left: ${Math.max(0, 8 + local.level * 12 - (local.node.type === "file" ? 24 : 4))}px`}
+      style={{ "padding-left": `${4 + local.level * 12}px` }}
       draggable={local.draggable}
       onDragStart={(event: DragEvent) => {
         if (!local.draggable) return
@@ -466,7 +466,6 @@ export default function FileTree(props: {
                   onClick={() => props.onFileClick?.(node)}
                   onDblClick={() => props.onFileDoubleClick?.(node)}
                 >
-                  <div class="w-4 shrink-0" />
                   <Switch>
                     <Match when={node.ignored}>
                       <FileIcon

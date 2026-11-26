@@ -262,6 +262,12 @@ function SessionHistory(props: {
         class="web-history-heading"
         type="button"
         data-action="history-recent"
+      onScroll={(event) => {
+        if (!props.visible || !state.recentOpen || !history.hasNextPage || history.isFetching || history.isError) return
+        const list = event.currentTarget
+        if (list.scrollTop > 0 && list.scrollHeight - list.clientHeight - list.scrollTop < 120)
+          void history.fetchNextPage({ cancelRefetch: false })
+      }}
         aria-expanded={state.recentOpen}
         onClick={() => setState("recentOpen", !state.recentOpen)}
       >

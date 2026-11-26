@@ -328,7 +328,9 @@ test("sidebar paired cursors retain conversations sharing an update timestamp", 
   )
   await page.goto(href(root.id))
   await expect(page.locator(`${panel} [data-action="history-session-select"]`)).toHaveCount(64)
-  await page.locator('[data-action="history-session-more"]').click()
+  expect(queries.every(query => !new URLSearchParams(query).has("directory"))).toBe(true)
+  await page.locator(panel).hover()
+  await page.mouse.wheel(0, 3000)
   await expect(page.locator(`${panel} [data-action="history-session-select"]`)).toHaveCount(65)
   await expandHistorySession(row(page, last.id))
   await expect(row(page, last.id)).toBeVisible()
@@ -486,8 +488,8 @@ test("sidebar ignores a late history response after switching servers from a dra
   const peerSession = session({ ...other, id: "ses_sidebar_peer", title: "Peer-only conversation" })
   state.records.push(peerSession)
   await page.addInitScript(
-    (server) => localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [server] })),
-    peer,
+    (list) => localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list })),
+    [fixture.serverKey, peer],
   )
   const backend = { hold: false }
   const gate = Promise.withResolvers<void>()

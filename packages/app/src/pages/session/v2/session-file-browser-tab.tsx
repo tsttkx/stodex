@@ -42,9 +42,11 @@ export function SessionFileBrowserTab(props: {
 }) {
   const file = useFile()
   const platform = usePlatform()
+  const browsing = createMemo<boolean>((opened) => opened || props.placeholder, false)
   const browser = createMemo(() => {
+    if (isWebInterface(platform)) return browsing()
     const path = file.pathFromTab(props.tab)
-    return (!isWebInterface(platform) || props.placeholder) && (!path || !file.isPreview(path))
+    return !path || !file.isPreview(path)
   })
   const language = useLanguage()
   const layout = useLayout()

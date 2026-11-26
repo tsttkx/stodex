@@ -362,6 +362,22 @@ for (const edit of ["one line", "whole file"] as const) test(`scrolls through pa
   }
 })
 
+test("the native window enforces the minimum conversation width", async ({}, info) => {
+  const desktop = await launch(await profile(info))
+  try {
+    const bounds = await desktop.application.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0]
+      const [width] = win.getMinimumSize()
+      win.setSize(600, 740)
+      return { minimum: width, actual: win.getSize()[0] }
+    })
+    expect(bounds.minimum).toBe(800)
+    expect(bounds.actual).toBeGreaterThanOrEqual(bounds.minimum)
+  } finally {
+    await desktop.application.close()
+  }
+})
+
 test("scrolls and selects text through 400 formatted turns while a new reply streams", async ({}, info) => {
   const port = 45822
   const server = `http://127.0.0.1:${port}`

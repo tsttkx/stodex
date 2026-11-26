@@ -153,7 +153,8 @@ export function createMainWindow(id: string = randomUUID()) {
   const win = new BrowserWindow({
     x: state.x,
     y: state.y,
-    width: state.width,
+    minWidth: 800,
+    width: Math.max(800, state.width),
     height: state.height,
     show: false,
     autoHideMenuBar: true,

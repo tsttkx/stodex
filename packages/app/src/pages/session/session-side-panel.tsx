@@ -85,7 +85,8 @@ export function SessionSidePanel(props: {
   const dialog = useDialog()
   const { sessionKey, tabs, view, params } = useSessionLayout()
 
-  const isDesktop = createMediaQuery("(min-width: 768px)")
+  const wideViewport = createMediaQuery("(min-width: 768px)")
+  const isDesktop = () => platform.platform === "desktop" || wideViewport()
   const shown = settings.visibility.fileTree
 
   const reviewOpen = createMemo(() => isDesktop() && view().reviewPanel.opened())

@@ -48,6 +48,7 @@ test("opens and searches project files inline", async ({ page }) => {
     ],
     vcsDiff: [fileDiff("src/changed.ts")],
     fileList: (path) => {
+      if (path === "src") return [{ ...fileNode("nested.ts"), path: "src/nested.ts", absolute: `${directory}/src/nested.ts` }]
       if (path) return []
       return [
         fileNode("README.md"),
@@ -72,8 +73,8 @@ test("opens and searches project files inline", async ({ page }) => {
         "stodex.global.dat:server",
         JSON.stringify({
           list: [server],
-          projects: { local: [{ worktree: directory, expanded: true }] },
-          lastProject: { local: directory },
+          projects: { [server]: [{ worktree: directory, name: "open-file-project", expanded: true }] },
+          lastProject: { [server]: directory },
         }),
       )
       if (!localStorage.getItem("stodex.global.dat:layout"))
@@ -112,7 +113,13 @@ test("opens and searches project files inline", async ({ page }) => {
   await expect(page.getByRole("tab", { name: "Open file" })).toHaveAttribute("data-selected", "")
   await expect(panel.getByText("open-file-project", { exact: true })).toBeVisible()
 
-  await panel.getByRole("button", { name: "README.md" }).click()
+  await panel.getByRole("button", { name: "src", exact: true }).click()
+  const nested = panel.getByRole("button", { name: "nested.ts", exact: true })
+  const rootFile = panel.getByRole("button", { name: "README.md", exact: true })
+  await expect(nested).toBeVisible()
+  const indent = (row: typeof nested) => row.locator("span.truncate").evaluate(el => el.getBoundingClientRect().left)
+  expect(await indent(nested) - await indent(rootFile)).toBeCloseTo(12)
+  await rootFile.click()
   await expect(page.getByRole("tab", { name: "README.md" })).toHaveAttribute("data-selected", "")
   await expect(panel.getByText("contents:README.md", { exact: true })).toBeVisible()
   await expect(panel.locator('[data-component="web-file-workbench"]')).toBeVisible()
@@ -122,10 +129,9 @@ test("opens and searches project files inline", async ({ page }) => {
   await panel.getByRole("button", { name: "More file actions", exact: true }).click()
   await page.getByRole("menuitem", { name: "Preview", exact: true }).click()
   await expect(panel.locator('[data-component="web-file-preview"]')).toContainText("contents:README.md")
-  await expect(panel.locator('[data-slot="session-review-v2-sidebar"]')).toHaveCount(0)
-  await expect(panel.getByRole("button", { name: "Toggle file tree", exact: true })).toHaveCount(0)
+  await expect(nested).toBeVisible()
+  await expect(filter).toBeVisible()
 
-  await openFiles()
   await filter.fill("nested")
   const result = panel.getByRole("option", { name: /nested\.ts/ })
   await expect(result).toBeVisible()
@@ -135,8 +141,7 @@ test("opens and searches project files inline", async ({ page }) => {
   await filter.press("Enter")
   await expect(page.getByRole("tab", { name: "nested.ts" })).toHaveAttribute("data-selected", "")
   await expect(panel.getByText("contents:src/nested.ts", { exact: true })).toBeVisible()
-  await expect(panel.locator('[data-slot="session-review-v2-toolbar"]')).toHaveCount(0)
-  await expect(panel.locator('[data-slot="session-review-v2-sidebar"]')).toHaveCount(0)
+  await expect(filter).toHaveValue("nested")
   expect(searches).toContainEqual({ query: "nested", dirs: "false", limit: 200 })
 
   await page.reload()
@@ -146,8 +151,7 @@ test("opens and searches project files inline", async ({ page }) => {
   await openFiles()
   await panel.getByRole("button", { name: "report.pdf", exact: true }).click()
   await expect(panel.locator('[data-component="web-pdf-preview"] canvas').first()).toBeVisible()
-  await expect(panel.locator('[data-slot="session-review-v2-sidebar"]')).toHaveCount(0)
-  await expect(panel.locator('[data-slot="session-review-v2-toolbar"]')).toHaveCount(0)
+  await expect(filter).toBeVisible()
 })
 
 function fileNode(path: string) {
