@@ -562,6 +562,45 @@ test("Web changes toolbar filters, sorts, collapses and copies real displayed di
     .toBe([change.patch, change.patch].join("\n"))
 })
 
+test("review scrollbar keeps every file name, line count and action in the same column", async ({ page }) => {
+  await setup(page)
+  const changes = [5, 7, 158].map((count, index) => {
+    const file = `notes-${index}.md`
+    return {
+      file, additions: count, deletions: 0, status: "added",
+      patch: [`diff --git a/${file} b/${file}`, "--- /dev/null", `+++ b/${file}`, `@@ -0,0 +1,${count} @@`,
+        ...Array.from({ length: count }, (_, line) => `+Paragraph ${line + 1}`), ""].join("\n"),
+    }
+  })
+  await page.route("**/vcs/review?*", route => route.fulfill({ json: { diffs: changes, commits: [], more: false } }))
+  await page.locator(".web-change-summary").click()
+  const review = page.locator('[data-component="web-review-panel"]')
+  await review.getByRole("button", { name: "Change scope", exact: true }).click()
+  await page.getByRole("menuitem", { name: "Unstaged", exact: true }).click()
+  const list = review.locator(".web-review-files")
+  const rows = list.locator(".web-review-file-heading")
+  await expect(rows).toHaveCount(3)
+  const toggle = rows.last().locator(".web-review-file-toggle")
+  const overflow = () => list.evaluate(el => el.scrollHeight > el.clientHeight)
+  const columns = () => rows.evaluateAll(elements => elements.flatMap(el =>
+    [".web-review-path strong", '[data-slot="diff-changes-additions"]', '[data-slot="diff-changes-deletions"]',
+      'button[aria-label^="Open file in a tab"]', ".web-review-file-menu"].map(selector =>
+      el.querySelector(selector)!.getBoundingClientRect().right - el.getBoundingClientRect().left)))
+  for (const width of [1440, 1180]) {
+    await page.setViewportSize({ width, height: 720 })
+    await expect.poll(overflow).toBe(false)
+    const before = await columns()
+    for (let i = 0; i < 3; i++) {
+      await toggle.click()
+      await expect.poll(overflow).toBe(true)
+      expect(await columns()).toEqual(before)
+      await toggle.click()
+      await expect.poll(overflow).toBe(false)
+      expect(await columns()).toEqual(before)
+    }
+  }
+})
+
 test("review toolbar refresh, diff layout and file browser perform visible actions", async ({ page }) => {
   await setup(page)
   let requests = 0

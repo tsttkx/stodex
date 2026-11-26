@@ -1,0 +1,31 @@
+/* Classic Windows scrollbars occupy layout space. Reserve it on vertical
+   scrollports before their contents expand, including panels rendered in portals. */
+:where(
+  .overflow-auto, .overflow-y-auto, [data-scrollable], .web-review-files,
+  .web-session-list, .web-subagents-list, .web-source-list, .web-agents-list,
+  .web-workflow-list, .web-workflow-transcript, .web-chat-search-results,
+  .web-session-card-output, .web-edit-diff-scroll, .web-search-result, .web-compact-summary,
+  .web-file-preview-text, .web-file-preview-media, .web-data-preview-grid, .web-pdf-pages,
+  .web-review-commits, .web-session-card-popup, .web-open-tabs-menu,
+  .prompt-mention-results, .prompt-command-popover, .prompt-attachments,
+  .web-permission-menu, .web-composer-add-menu, .directory-picker-v2-browser,
+  .settings-v2-panel, .settings-v2-wsl-distro-list, .settings-v2-wsl-catalog-list,
+  .web-workflows, .web-permissions, .web-plugins, .agent-detail-prompt,
+  .wb-history-list, .wb-history-document, .wb-main, .wb-library-editor,
+  .wb-slide-rail, .wb-experience-editor, .wb-canvas, .wb-inspector, .wb-sheet,
+  .wb-file-options, .wb-flow-panels, .wb-workbook-grid, .wb-slide-comments,
+  .wb-slide-chart-grid, .wb-page-slash-scroll, .wb-slide-choice-menu, .wb-library-menu,
+  .wb-log-list, .wb-log-source, .wb-palette-scroll, .wb-studio-content, .canvas-step-list,
+  .wb-studio-run-input > .wb-studio-sheet, .wb-studio-run-history ul,
+  .wb-page-proposal blockquote, .wb-page-request-selection blockquote,
+  [data-component="web-context-report"], [data-component="session-followup-dock"] .queue-list,
+  [data-slot="session-review-v2-diff-scroll"], [data-slot="session-turn-diff-view"],
+  [data-slot="message-nav-hovercard-content"], [data-slot="bash-scroll"],
+  [data-slot="permission-patterns"], [data-slot="question-options"], [data-slot="question-content"],
+  [data-slot="list-scroll"], [data-slot="select-select-content-list"], [data-slot="select-v2-listbox"],
+  [data-slot="dialog-content"], [data-slot="image-preview-body"],
+  .web-output-box > pre, .web-tool-output pre, .web-subagent-detail pre, .wb-studio-card pre,
+  [data-slot="notification-detail"] > pre, [data-slot="notification-markdown"]
+) {
+  scrollbar-gutter: stable;
+}

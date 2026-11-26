@@ -2,6 +2,7 @@
 @import "@stodex-ai/session-ui/styles";
 @import "@stodex-ai/ui/v2/styles/tailwind.css";
 @import "tw-animate-css";
+@import "./scrollports.css";
 
 [data-custom-transcript-size] [data-component="session-timeline"] {
   :is([data-component="user-message"], [data-component="markdown"]) {
