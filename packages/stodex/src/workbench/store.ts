@@ -301,6 +301,40 @@ export async function importProjectLibrary(sourceDirectory: string, directory: s
   }))
 }
 
+/** Adopt legacy definitions without editing their source or replacing a newer shared revision. */
+export async function importProjectDefinitions(sourceDirectory: string, target: string) {
+  const source = await projectRoot(sourceDirectory)
+  if (path.relative(source, target) === "") return
+  const originals = path.join(source, ".stodex", "workspace", "items")
+  await checkPath(source, originals)
+  const entries = await readdir(originals).catch((error: unknown) => {
+    if (missing(error)) return []
+    throw error
+  })
+  for (const entry of entries.filter(file => /^wsi_[a-f0-9]{12}_[a-f0-9-]{36}\.json$/.test(file))) {
+    const id = entry.slice(0, -5)
+    const file = itemFile(target, id)
+    await checkPath(target, file)
+    if (await Bun.file(file).exists()) continue
+    const item = await readStoredWorkbench(source, id)
+    if (isLibraryItem(item.data.kind)) continue
+    await mkdir(path.dirname(file), { recursive: true })
+    await Flock.withLock(file, async () => {
+      if (await Bun.file(file).exists()) return
+      if (item.data.kind === "workflow") {
+        const published = await readPublished(source, id, await publicationFiles(source))
+        if (published) {
+          const script = path.join(target, published.publication.path)
+          await checkPath(target, script)
+          await mkdir(path.dirname(script), { recursive: true })
+          if (!await Bun.file(script).exists()) await writeText(target, script, published.source)
+        }
+      }
+      await writeText(target, file, JSON.stringify(item, null, 2) + "\n")
+    })
+  }
+}
+
 async function relocateLibraryFile(source: string, directory: string, item: Workbench.Item, archive: boolean) {
   if (item.data.kind !== "file") return item
   const snapshot = item.versionPath

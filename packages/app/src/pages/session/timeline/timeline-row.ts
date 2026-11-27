@@ -1,6 +1,7 @@
 import type { SnapshotFileDiff } from "@stodex-ai/sdk/v2"
 import type { PartGroup } from "@stodex-ai/session-ui/message-part"
-import { Data, Equal } from "effect"
+import { Data } from "effect"
+import { isDeepEqual } from "remeda"
 
 export type SummaryDiff = SnapshotFileDiff & { file: string; edits?: SummaryDiff[]; pending?: boolean }
 
@@ -23,6 +24,7 @@ export namespace TimelineRow {
     userMessageID: string
     group: PartGroup
     previousAssistantPart: boolean
+    memoryPaths?: string[]
   }> {}
   export class Thinking extends Data.TaggedClass("Thinking")<{
     userMessageID: string
@@ -48,6 +50,7 @@ export namespace TimelineRow {
     messageID: string
     partID: string
     pending?: boolean
+    afterChanges?: boolean
   }> {}
   export class Error extends Data.TaggedClass("Error")<{
     userMessageID: string
@@ -108,6 +111,8 @@ export namespace TimelineRow {
   }
 
   export function equals(a: TimelineRow, b: TimelineRow) {
-    return Equal.equals(a, b)
+    // A hash walk visits every character of an unchanged patch. Direct equality
+    // can reuse identical strings and stop at the first changed field.
+    return a === b || (a._tag === b._tag && isDeepEqual(a, b))
   }
 }

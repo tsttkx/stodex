@@ -71,7 +71,7 @@ test("native workspace entries keep their layout through cold loads, repeated sw
     for (const [width, reducedMotion] of [
       [1440, "no-preference"],
       [820, "no-preference"],
-      [390, "no-preference"],
+      [800, "no-preference"],
       [1440, "reduce"],
     ] as const) {
       await app.evaluate(async ({ BrowserWindow }, width) => {

@@ -1,10 +1,12 @@
 import { TimelineRow } from "./timeline-row"
+import { same } from "@/utils/same"
 
 type ContextRow = Extract<TimelineRow.TimelineRow, { _tag: "AssistantPart" }>
 type PriorContext = { index: number; row: ContextRow }
 
 export function reuseTimelineRows(previous: TimelineRow.TimelineRow[] | undefined, rows: TimelineRow.TimelineRow[]) {
   if (!previous?.length) return rows
+  if (same(previous, rows)) return previous
   const byKey = new Map(previous.map((row) => [TimelineRow.key(row), row] as const))
   const contextByPart = new Map<string, PriorContext>()
   previous.forEach((row, index) => {

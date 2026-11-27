@@ -14,7 +14,7 @@ export const NodeID = Schema.String.check(Schema.isPattern(/^n_[a-z0-9_-]{1,60}$
 
 export const NodeKind = Schema.Literals([
   "start", "agent", "llm", "knowledge", "output", "classifier", "condition", "iteration", "loop",
-  "code", "template", "aggregate", "document", "assign", "extract", "http", "list", "tool",
+  "code", "template", "aggregate", "document", "assign", "extract", "http", "list", "tool", "image-generation", "video-generation",
 ])
 export type NodeKind = typeof NodeKind.Type
 export const Operator = Schema.Literals([
@@ -37,10 +37,18 @@ export const Branch = Schema.Struct({
   rules: Schema.Array(Rule),
 })
 export const ValueType = Schema.Literals(["string", "number", "boolean", "object", "array"])
+export const MediaReference = Schema.Struct({
+  kind: Schema.Literals(["image", "video"]),
+  path: Schema.String,
+  name: Schema.String,
+  mime: Schema.String,
+  bytes: optional(NonNegativeInt),
+})
+export interface MediaReference extends Schema.Schema.Type<typeof MediaReference> {}
 export interface Field extends Schema.Schema.Type<typeof Field> {}
 export const Field = Schema.Struct({
   name: Schema.String,
-  type: ValueType,
+  type: Schema.Literals(["string", "number", "boolean", "object", "array", "image", "video"]),
   required: Schema.Boolean,
   description: optional(Schema.String),
   label: optional(Schema.String),
@@ -110,6 +118,8 @@ export const NodeConfig = Schema.Struct({
   flatten: optional(Schema.Boolean),
   outputSelector: optional(Schema.String),
   model: optional(Schema.String),
+  size: optional(Schema.String),
+  seconds: optional(NonNegativeInt),
   systemPrompt: optional(Schema.String),
   contextSelector: optional(Schema.String),
   imageSelector: optional(Schema.String),

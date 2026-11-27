@@ -1,3 +1,4 @@
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { createEffect, onCleanup, Show } from "solid-js"
 import { Portal } from "solid-js/web"
 import { Icon } from "@stodex-ai/ui/v2/icon"
@@ -26,7 +27,7 @@ export function WebWorkbenchHeader(props: {
   })
   const language = useLanguage()
   const command = useCommand()
-  const { tabs, view, openBrowserTab } = useSessionLayout()
+  const { tabs, view, openBrowserTab, browserEnabled } = useSessionLayout()
   return (
     <Show when={mount()}>
       {(target) => (
@@ -50,7 +51,7 @@ export function WebWorkbenchHeader(props: {
                     <WebSessionCardIcon kind="terminal" />
                     {language.t("session.workbench.terminal")}
                   </MenuV2.Item>
-                  <MenuV2.Item onSelect={openBrowserTab}>
+                  <MenuV2.Item disabled={!browserEnabled()} onSelect={openBrowserTab}>
                     <WebSessionCardIcon kind="preview" />
                     {language.t("session.workbench.browser")}
                   </MenuV2.Item>
@@ -88,10 +89,7 @@ export function WebWorkbenchHeader(props: {
               <IconButtonV2
                 icon={
                   <Show when={props.expanded} fallback={<WebSessionCardIcon kind="expand" />}>
-                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
-                      stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round">
-                      <path d="M14 6h-4V2M10 6l4-4M2 10h4v4M6 10l-4 4" />
-                    </svg>
+                    <InterfaceIcon name="minimize-2" />
                   </Show>
                 }
                 variant="ghost-muted"

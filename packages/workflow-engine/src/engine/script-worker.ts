@@ -145,7 +145,7 @@ function runCode(source: string, input: string): string {
   }
 }
 
-function callHost(hook: "agent" | "workflow" | "http" | "python" | "delay", args: unknown[]) {
+function callHost(hook: "agent" | "workflow" | "http" | "media" | "python" | "delay", args: unknown[]) {
   const id = requestID++
   return new Promise<{ value: unknown; budget: BudgetSnapshot }>((resolve, reject) => {
     pending.set(id, { resolve, reject })
@@ -212,6 +212,7 @@ globalThis.__workflowRun = ((user, host, rawArgs, initialBudget, maxItems) => {
   })
   const workflow = Object.freeze(async (reference, args) => invoke("workflow", [reference, args]))
   const http = Object.freeze(async (key, request) => invoke("http", [key, request]))
+  const media = Object.freeze(async (key, request) => invoke("media", [key, request]))
   const delay = Object.freeze(async ms => invoke("delay", [ms]))
   const phase = Object.freeze((title) => { host.notify("phase", [String(title)]) })
   const log = Object.freeze((message) => { host.notify("log", [String(message)]) })
@@ -269,7 +270,7 @@ globalThis.__workflowRun = ((user, host, rawArgs, initialBudget, maxItems) => {
     if (response.error !== undefined) throw new ContextError(response.error)
     return response.value
   })
-  return () => user(agent, parallel, pipeline, phase, log, workflow, args, budget, SafeDate, SafeMath, code, http, delay)
+  return () => user(agent, parallel, pipeline, phase, log, workflow, args, budget, SafeDate, SafeMath, code, http, delay, media)
 })(globalThis.__workflowUser, globalThis.__workflowHost, globalThis.__workflowArgs, globalThis.__workflowBudget, globalThis.__workflowMaxItems)
 delete globalThis.__workflowUser
 delete globalThis.__workflowHost

@@ -7,6 +7,7 @@ export type ScrollViewThumbVisibility = "hover" | "scroll"
 
 export interface ScrollViewProps extends ComponentProps<"div"> {
   viewportRef?: (el: HTMLDivElement) => void
+  thumbMetrics?: (viewport: HTMLDivElement) => { height: number; scrollRange: number; offset: number } | undefined
   onThumbScroll?: (viewport: HTMLDivElement, delta: number) => void
   passiveWheel?: boolean
   orientation?: "vertical" | "horizontal" // currently only vertical is fully implemented for thumb
@@ -91,7 +92,7 @@ export function ScrollView(props: ScrollViewProps) {
   const merged = mergeProps({ orientation: "vertical", thumbVisibility: "hover" }, props)
   const [local, events, rest] = splitProps(
     merged,
-    ["class", "children", "viewportRef", "onThumbScroll", "passiveWheel", "orientation", "thumbVisibility", "style"],
+    ["class", "children", "viewportRef", "thumbMetrics", "onThumbScroll", "passiveWheel", "orientation", "thumbVisibility", "style"],
     [
       "onScroll",
       "onWheel",
@@ -125,6 +126,7 @@ export function ScrollView(props: ScrollViewProps) {
   const showThumb = () => state.showThumb
 
   let scrollIdleTimer: ReturnType<typeof setTimeout> | undefined
+  let thumbFrame: number | undefined
 
   const markScrolling = () => {
     if (local.thumbVisibility !== "scroll") return
@@ -141,36 +143,38 @@ export function ScrollView(props: ScrollViewProps) {
 
   onCleanup(() => {
     if (scrollIdleTimer !== undefined) clearTimeout(scrollIdleTimer)
+    if (thumbFrame !== undefined) cancelAnimationFrame(thumbFrame)
   })
 
   const updateThumb = () => {
     if (!viewportRef) return
-    const { scrollTop, scrollHeight, clientHeight } = viewportRef
+    // A virtual viewport already knows its range. Reading scrollHeight here
+    // would synchronously lay out the history page that was just prepended.
+    const metrics = local.thumbMetrics?.(viewportRef)
+    const clientHeight = metrics?.height ?? viewportRef.clientHeight
+    const maxScrollTop = metrics?.scrollRange ?? viewportRef.scrollHeight - clientHeight
 
-    if (scrollHeight <= clientHeight || scrollHeight === 0) {
+    if (clientHeight === 0 || maxScrollTop <= 0) {
       setState("showThumb", false)
       return
     }
 
-    setState("showThumb", true)
     const trackPadding = 8
     const trackHeight = clientHeight - trackPadding * 2
 
     const minThumbHeight = 32
     // Calculate raw thumb height based on ratio
-    let height = (clientHeight / scrollHeight) * trackHeight
+    let height = (clientHeight / (maxScrollTop + clientHeight)) * trackHeight
     height = Math.max(height, minThumbHeight)
 
-    const maxScrollTop = scrollHeight - clientHeight
     const maxThumbTop = trackHeight - height
 
-    const top = maxScrollTop > 0 ? (scrollTop / maxScrollTop) * maxThumbTop : 0
+    const top = ((metrics?.offset ?? viewportRef.scrollTop) / maxScrollTop) * maxThumbTop
 
     // Ensure thumb stays within bounds (shouldn't be necessary due to math above, but good for safety)
     const boundedTop = trackPadding + Math.max(0, Math.min(top, maxThumbTop))
 
-    setState("thumbHeight", height)
-    setState("thumbTop", boundedTop)
+    setState({ showThumb: true, thumbHeight: height, thumbTop: boundedTop })
   }
 
   onMount(() => {
@@ -287,7 +291,12 @@ export function ScrollView(props: ScrollViewProps) {
         class="scroll-view__viewport"
         data-scrollable
         onScroll={(e) => {
-          updateThumb()
+          // Finish the native offset listeners before measuring and painting the
+          // overlay. Updating its style between listeners forces another layout.
+          if (thumbFrame === undefined) thumbFrame = requestAnimationFrame(() => {
+            thumbFrame = undefined
+            updateThumb()
+          })
           markScrolling()
           const handler = events.onScroll
           if (typeof handler === "function") handler(e)

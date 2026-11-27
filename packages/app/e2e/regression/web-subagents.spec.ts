@@ -2596,7 +2596,8 @@ test("child transcript groups sent images and native image reads across provider
   await panel.locator(`[data-subagent-session-id="${childA}"]`).click()
   const detail = page.locator(detailSelector)
   const activities = detail.locator('[data-component="web-image-activity"]')
-  await expect(activities).toHaveCount(1)
+  await expect(activities).toHaveCount(2)
+  await expect(activities.getByRole("img")).toHaveCount(0)
   await detail.locator(".web-subagent-work-toggle").click()
   await expect(activities).toHaveCount(2)
   for (const i of [0, 1]) {
@@ -2668,7 +2669,10 @@ for (const width of [1600, 390]) {
       return (await below.boundingBox())!.y - top.y - top.height
     }
     await expect(answer).toBeVisible()
-    await expect.poll(() => gap(work, answer)).toBeLessThanOrEqual(16)
+    const group = detail.locator(".assistant-process-header").filter({ hasText: "Inspected 3 files" })
+    await expect(group).toHaveAttribute("aria-expanded", "false")
+    await expect.poll(() => gap(work, group)).toBeLessThanOrEqual(16)
+    await expect.poll(() => gap(group, answer)).toBeLessThanOrEqual(16)
     await detail.screenshot({ path: `.tmp/reference-child-collapsed-${width}.png` })
     await work.press("Enter")
     const reads = detail.locator(".web-tool-row")
@@ -2684,7 +2688,8 @@ for (const width of [1600, 390]) {
     await expect(detail.locator('[data-component="reasoning-part"]')).toHaveText("Verify the map scale.")
     await work.click()
     await expect(reads).toHaveCount(0)
-    await expect.poll(() => gap(work, answer)).toBeLessThanOrEqual(16)
+    await expect(group).toHaveAttribute("aria-expanded", "false")
+    await expect.poll(() => gap(group, answer)).toBeLessThanOrEqual(16)
     await expect(detail.getByText("The image matches the program.", { exact: true })).toBeVisible()
   })
 }

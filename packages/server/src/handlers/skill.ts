@@ -14,7 +14,7 @@ export const SkillHandler = HttpApiBuilder.group(Api, "server.skill", (handlers)
       const settings = yield* SkillSettings.Service
       if (!(yield* skills.list()).some((skill) => skill.name === payload.name))
         return yield* new InvalidRequestError({ message: `Unknown skill: ${payload.name}`, field: "name" })
-      yield* settings.update(payload.name, payload.mode).pipe(
+      yield* settings.update(payload.name, payload.mode, payload.scope).pipe(
         Effect.mapError((error) => new UnknownError({ message: error.message })),
       )
       return yield* skills.list()

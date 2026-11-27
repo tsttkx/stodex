@@ -19,6 +19,7 @@ import { useSync } from "@/context/sync"
 import { useTabs } from "@/context/tabs"
 import { useProviders } from "@/hooks/use-providers"
 import { pathKey } from "@/utils/path-key"
+import { directoryIdentity, projectHasDirectory } from "@/utils/web-directory-status"
 import { projectMetadata } from "@/utils/project-metadata"
 import { isWebInterface, usePlatform } from "@/context/platform"
 import { localWebDirectoryPicker } from "@/components/directory-picker-native"
@@ -118,7 +119,7 @@ export function createPromptProjectControls() {
     const available = isWebInterface(platform)
       ? ordered.filter((project) => {
           const conn = server.list.find((conn) => ServerConnection.key(conn) === project.server?.key) ?? projectServer()
-          const identity = `${localWebDirectoryPicker(conn, window.location.href) ? "local" : ServerConnection.key(conn)}:${pathKey(project.worktree)}`
+          const identity = `${localWebDirectoryPicker(conn, window.location.href) ? "local" : ServerConnection.key(conn)}:${directoryIdentity(project.worktree)}`
           if (seen.has(identity)) return false
           seen.add(identity)
           return true
@@ -130,8 +131,7 @@ export function createPromptProjectControls() {
       available.some(
         (project) =>
           (!project.server || project.server.key === key) &&
-          (pathKey(project.worktree) === pathKey(directory) ||
-            project.sandboxes?.some((sandbox) => pathKey(sandbox) === pathKey(directory))),
+          projectHasDirectory(project, directory),
       )
     )
       return available

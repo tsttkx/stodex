@@ -85,6 +85,10 @@ export function createServerProjects<T extends ServerProjectState>(input: {
   const setStore = input.setStore as unknown as SetStoreFunction<ServerProjectState>
   const current = () => input.store.projects[input.scope()] ?? []
   const currentClosed = () => input.store.recentlyClosed?.[input.scope()] ?? []
+  const projectKey = (directory: string) => {
+    const key = pathKey(directory)
+    return /^[a-z]:/i.test(key) || key.startsWith("//") ? key.toLowerCase() : key
+  }
   const remove = (directory: string) => {
     setStore(
       "projects",
@@ -95,6 +99,9 @@ export function createServerProjects<T extends ServerProjectState>(input: {
   return {
     list: current,
     recentlyClosed: currentClosed,
+    isClosed(directory: string) {
+      return currentClosed().some((worktree) => projectKey(worktree) === projectKey(directory))
+    },
     discover(directories: string[]) {
       const scope = input.scope()
       const previous = input.store.discoveredProjects?.[scope] ?? []
@@ -117,24 +124,24 @@ export function createServerProjects<T extends ServerProjectState>(input: {
     remove,
     open(directory: string) {
       const scope = input.scope()
-      const key = pathKey(directory)
+      const key = projectKey(directory)
       const closed = currentClosed()
-      if (closed.some((worktree) => pathKey(worktree) === key)) {
+      if (closed.some((worktree) => projectKey(worktree) === key)) {
         setStore(
           "recentlyClosed",
           scope,
-          closed.filter((worktree) => pathKey(worktree) !== key),
+          closed.filter((worktree) => projectKey(worktree) !== key),
         )
       }
-      if (current().some((project) => project.worktree === directory)) return
+      if (current().some((project) => projectKey(project.worktree) === key)) return
       setStore("projects", scope, [{ worktree: directory, expanded: true }, ...current()])
     },
     // User-initiated close: removes the project and records it in recently closed.
     // Internal, non-user removals (e.g. sandbox/worktree normalization) should use remove().
     close(directory: string) {
       remove(directory)
-      const key = pathKey(directory)
-      const closed = [directory, ...currentClosed().filter((worktree) => pathKey(worktree) !== key)].slice(
+      const key = projectKey(directory)
+      const closed = [directory, ...currentClosed().filter((worktree) => projectKey(worktree) !== key)].slice(
         0,
         RECENTLY_CLOSED_HISTORY_LIMIT,
       )

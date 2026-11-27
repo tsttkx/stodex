@@ -1,7 +1,7 @@
 import path from "path"
 import os from "os"
 import { mkdir, readFile, rm, stat, utimes, writeFile } from "fs/promises"
-import { Hash } from "./hash"
+import { createHash } from "node:crypto"
 
 export type FlockGlobal = {
   state: string
@@ -336,7 +336,7 @@ export namespace FlockAsync {
     const dir = input.dir ?? root()
 
     await mkdir(dir, { recursive: true })
-    const lockfile = path.join(dir, Hash.fast(key) + ".lock")
+    const lockfile = path.join(dir, createHash("sha1").update(key).digest("hex") + ".lock")
     const lock = await acquireLockDir(
       lockfile,
       {

@@ -63,6 +63,17 @@
   max-height: 100%;
   object-fit: contain;
 }
+.web-file-preview-enlarge {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  margin-inline: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+}
+.web-file-preview-picture .web-file-preview-enlarge:has(img:not([data-fit])) { max-width: none; width: max-content; }
 .web-file-preview-media {
   flex: 1;
   display: flex;

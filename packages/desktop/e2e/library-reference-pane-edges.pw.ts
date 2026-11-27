@@ -88,7 +88,9 @@ test("native library keeps inline menus by the caret and recovers references at 
       await expect(pane).toBeHidden()
       await expect(menu.getByRole("menuitem", { name: "新标签页", exact: true })).toHaveCount(2)
       await expect.poll(async () => Math.round((await menu.boundingBox())!.width)).toBe(260)
-      await expect(menu).toHaveCSS("border-top-left-radius", "16px")
+      const menuRadius = await menu.evaluate(node => getComputedStyle(node).getPropertyValue("--menu-surface-radius").trim())
+      expect(menuRadius).toBe("14px")
+      await expect(menu).toHaveCSS("border-top-left-radius", menuRadius)
       await expect(menu.getByRole("menuitem").first()).toHaveCSS("min-height", "32px")
       const menuBounds = (await menu.boundingBox())!
       expect(Math.abs(triggerBounds.x + triggerBounds.width - menuBounds.x - menuBounds.width)).toBeLessThanOrEqual(2)

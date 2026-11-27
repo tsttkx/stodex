@@ -9,6 +9,8 @@ import { FSUtil } from "./fs-util"
 import { EffectFlock } from "./util/effect-flock"
 import { ConfigFonts } from "./config/fonts"
 import { Global } from "./global"
+import { Flag } from "./flag/flag"
+import { installedPersonalResources } from "./plugin/marketplace"
 import { Location } from "./location"
 import { Policy } from "./policy"
 import { AbsolutePath } from "./schema"
@@ -485,7 +487,14 @@ const layer = Layer.effect(
           .flatMap((config) => config.info.experimental?.policies ?? []),
       )
 
-      return configs
+      if (Flag.STODEX_PURE) return configs
+      const specs = configs.flatMap((entry) => entry.type === "document"
+        ? (entry.info.plugins ?? []).map((ref) => typeof ref === "string" ? ref : ref.package)
+        : [])
+      const bundles = yield* Effect.promise(() => installedPersonalResources(global.data, specs))
+      return [...bundles.map((bundle) => new Document({
+        type: "document", path: bundle.file, info: Option.getOrThrow(decodeInfo(ConfigMigrateV1.migrate(bundle))),
+      })), ...configs]
     })
     const configs = yield* load()
 

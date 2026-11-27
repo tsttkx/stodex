@@ -1,3 +1,4 @@
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { createEffect, onCleanup, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import type { BrowserAction, BrowserNotice } from "@stodex-ai/schema/sidebar-browser"
@@ -17,11 +18,7 @@ export function BrowserTabIcon(props: { tab: string }) {
     <Show
       when={icon() && state.failed !== icon()}
       fallback={
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
-          <circle cx="8" cy="8" r="6.3" />
-          <ellipse cx="8" cy="8" rx="2.6" ry="6.3" />
-          <path d="M2 8h12" />
-        </svg>
+        <InterfaceIcon name="globe" size={14} />
       }
     >
       <img
@@ -260,9 +257,7 @@ export function WebBrowserTab(props: { tab: string }) {
             disabled={!state.url}
             onClick={() => send({ type: "reload" })}
           >
-            <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.45">
-              <path d="M16.5 4v4h-4M3.5 16v-4h4M16 8a6 6 0 0 0-10.3-2M4 12a6 6 0 0 0 10.3 2" />
-            </svg>
+            <InterfaceIcon name="refresh-cw" size={15} />
           </button>
         </div>
         <div class="sidebar-browser-location">

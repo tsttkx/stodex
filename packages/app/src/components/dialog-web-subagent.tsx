@@ -26,6 +26,7 @@ export function WebSubagentConversation(props: {
     error: "",
     retry: 0,
     path: [] as string[],
+    tools: {} as Record<string, boolean>,
     process: {} as Record<string, boolean>,
   })
   const sessionID = createMemo(() => state.path.at(-1) ?? props.task().childID)
@@ -80,7 +81,7 @@ export function WebSubagentConversation(props: {
       !!props.sync.session.data.permission[sessionID()]?.length,
       !!props.sync.session.data.question[sessionID()]?.length,
     )
-    return value === "completed" ? undefined : value
+    return value === "completed" || value === "running" ? undefined : language.t(`web.subagents.status.${value}`)
   }
   const loading = () => state.loading && !state.error && !messages().length
   return (
@@ -102,15 +103,13 @@ export function WebSubagentConversation(props: {
           description={selected()?.description}
           model={info()?.model?.id || selected()?.model || selected()?.agent || info()?.agent}
           variant={info()?.model?.variant}
+          status={status()}
           onBack={() => {
             if (state.path.length) return setState("path", (path) => path.slice(0, -1))
             props.onBack()
           }}
         />
         <Show when={!loading()} fallback={<WebSubagentLoading />}>
-          <Show when={status() !== "running" && status()}>
-            {(value) => <div class="web-subagent-status">{language.t(`web.subagents.status.${value()}`)}</div>}
-          </Show>
           <Show when={selected()?.outcome?.status !== "completed" && selected()?.outcome?.reason}>
             {(reason) => (
               <div data-subagent-result>
@@ -151,11 +150,14 @@ export function WebSubagentConversation(props: {
                   sessionID={id}
                   scrollHistory
                   messages={messages()}
-                  renderMessage={(message, imageGroups) => {
+                  renderMessage={(message, imageGroups, processGroups) => {
                     const key = `${id}:${message.role === "assistant" ? message.parentID : message.id}`
                     return (
                       <WebSubagentMessage
                         imageGroups={imageGroups()}
+                        processGroups={processGroups()}
+                        toolState={state.tools}
+                        onToolChange={(key, value) => setState("tools", key, value)}
                         message={message}
                         messages={messages()}
                         sync={props.sync}

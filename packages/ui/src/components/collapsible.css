@@ -89,15 +89,11 @@
 
   [data-slot="collapsible-content"] {
     overflow: hidden;
-    /* animation: slideUp 250ms ease-out; */
 
     &[data-expanded] {
       overflow: visible;
     }
 
-    /* &[data-expanded] { */
-    /*   animation: slideDown 250ms ease-out; */
-    /* } */
   }
 
   &[data-variant="ghost"] {
@@ -135,20 +131,15 @@
   }
 }
 
-@keyframes slideDown {
-  from {
-    height: 0;
-  }
-  to {
-    height: var(--kb-collapsible-content-height);
-  }
+@media (prefers-reduced-motion: no-preference) {
+  [data-slot="collapsible-content"][data-expanded] { animation: collapsible-open 180ms cubic-bezier(.2, .7, .25, 1); }
+  [data-slot="collapsible-content"][data-closed] { animation: collapsible-close 160ms cubic-bezier(.4, 0, .2, 1); }
 }
-
-@keyframes slideUp {
-  from {
-    height: var(--kb-collapsible-content-height);
-  }
-  to {
-    height: 0;
-  }
+@keyframes collapsible-open {
+  from { height: 0; overflow: clip; }
+  to { height: var(--kb-collapsible-content-height); overflow: clip; }
+}
+@keyframes collapsible-close {
+  from { height: var(--kb-collapsible-content-height); overflow: clip; }
+  to { height: 0; overflow: clip; }
 }

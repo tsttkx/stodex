@@ -3,6 +3,8 @@ import { createEffect, createMemo, createSignal, lazy, Match, onCleanup, Show, S
 import { Dynamic } from "solid-js/web"
 import { getFilename } from "@stodex-ai/core/util/path"
 import { useFile } from "@/context/file"
+import { useDialog } from "@stodex-ai/ui/context/dialog"
+import { ImagePreview } from "@stodex-ai/ui/image-preview"
 import { useLanguage } from "@/context/language"
 import { fileExtension, previewImageSource, previewMediaMime } from "@/utils/web-file-link"
 import { filePreviewBlob } from "./web-file-card"
@@ -24,6 +26,7 @@ export default function WebFilePreview(props: {
   markdownEditor?: MarkdownEditorAttributes
 }) {
   const file = useFile()
+  const dialog = useDialog()
   const language = useLanguage()
   const state = () => file.get(props.path)
   const content = () => state()?.content
@@ -110,13 +113,17 @@ export default function WebFilePreview(props: {
             label={getFilename(props.path)} fallback={() => original(language.t("web.fileCard.unavailable"), true)} />
         </Match>
         <Match when={image()}>
-          {(url) => <Show when={props.zoom !== undefined}
-            fallback={<img class="web-file-preview-image" src={url()} alt={props.path} />}>
-            <div class="web-file-preview-picture" tabIndex={0} data-scrollable>
-              <img src={url()} alt={props.path} style={props.zoom ? { zoom: props.zoom } : undefined}
-                data-fit={!props.zoom || undefined} />
-            </div>
-          </Show>}
+          {(url) => {
+            const open = () => dialog.push(() => <ImagePreview src={url()} alt={getFilename(props.path)} />)
+            const picture = () => <button type="button" class="web-file-preview-enlarge"
+              aria-label={language.t("ui.imagePreview.alt")} onClick={open}>
+              <img class="web-file-preview-image" src={url()} alt={getFilename(props.path)}
+                style={props.zoom ? { zoom: props.zoom } : undefined} data-fit={!props.zoom || undefined} />
+            </button>
+            return <Show when={props.zoom !== undefined} fallback={picture()}>
+              <div class="web-file-preview-picture" data-scrollable>{picture()}</div>
+            </Show>
+          }}
         </Match>
         <Match when={["html", "htm"].includes(extension())}>
           <Suspense fallback={<WebLoading fill />}>

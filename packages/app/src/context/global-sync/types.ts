@@ -109,6 +109,7 @@ export type IconCache = {
 export type ChildOptions = {
   bootstrap?: boolean
   mcp?: boolean
+  metadataOnly?: boolean
 }
 
 export type DirState = {

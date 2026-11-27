@@ -54,7 +54,6 @@ import { useTheme, type ColorScheme } from "@stodex-ai/ui/theme/context"
 import { useCommand, type CommandOption } from "@/context/command"
 import { ConstrainDragXAxis, getDraggableId } from "@/utils/solid-dnd"
 import { DebugBar } from "@/components/debug-bar"
-import { HelpButton } from "@/components/help-button"
 import { Titlebar, type TitlebarUpdate } from "@/components/titlebar"
 import { useDirectoryPicker } from "@/components/directory-picker"
 import { ServerConnection, useServer } from "@/context/server"
@@ -2409,7 +2408,6 @@ export default function LegacyLayout(props: ParentProps) {
           <DebugBar />
         )}
       </div>
-      <HelpButton />
       <ToastRegion v2={false} />
     </div>
   )

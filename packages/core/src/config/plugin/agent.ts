@@ -13,6 +13,7 @@ import { ModelV2 } from "../../model"
 import { ConfigAgentV1 } from "../../v1/config/agent"
 import { ConfigMigrateV1 } from "../../v1/config/migrate"
 import { Global } from "../../global"
+import { personalPluginId } from "../../plugin/marketplace"
 import { PermissionV2 } from "../../permission"
 import type { LocationMutation } from "../../location-mutation"
 import type { ReadTool } from "../../tool/read"
@@ -116,7 +117,7 @@ export const Plugin = define({
               }
               agent.definitionSource = document.path
                 ? {
-                    kind: [global.config, path.join(global.home, ".claude")].some((directory) => {
+                    kind: personalPluginId(global.data, path.dirname(document.path)) ? "plugin" : [global.config, path.join(global.home, ".claude")].some((directory) => {
                       const relative = path.relative(directory, document.path!)
                       return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
                     })

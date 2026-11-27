@@ -2,11 +2,13 @@ export * as ConfigExternalPlugin from "./external"
 
 import type { Plugin as EffectPlugin } from "@stodex-ai/plugin/v2/effect"
 import type { Plugin as PromisePlugin } from "@stodex-ai/plugin/v2/promise"
-import { Effect, Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
 import path from "path"
 import { fileURLToPath, pathToFileURL } from "url"
 import { Config } from "../../config"
 import { FSUtil } from "../../fs-util"
+import { Global } from "../../global"
+import { personalPluginId } from "../../plugin/marketplace"
 import { Location } from "../../location"
 import { Npm } from "../../npm"
 import { define } from "../../plugin/internal"
@@ -34,6 +36,7 @@ export const Plugin = define({
   effect: Effect.fn(function* (ctx) {
     const config = yield* Config.Service
     const fs = yield* FSUtil.Service
+    const global = Option.getOrElse(yield* Effect.serviceOption(Global.Service), Global.make)
     const location = yield* Location.Service
     const npm = yield* Npm.Service
     yield* Effect.gen(function* () {
@@ -64,7 +67,7 @@ export const Plugin = define({
               }
               return ref.package
             })()
-            configured.push({ package: packageName, options: ref.options })
+            if (!personalPluginId(global.data, packageName)) configured.push({ package: packageName, options: ref.options })
           }
         }
 

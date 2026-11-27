@@ -1,5 +1,4 @@
 import { WebLoading } from "@/components/web-loading"
-import { WebSessionDetailsPopover } from "./web-session-details-popover"
 import { createEffect, createMemo, createSignal, For, lazy, on, onCleanup, Show, Suspense } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Portal } from "solid-js/web"
@@ -16,7 +15,6 @@ import { formatServerError } from "@/utils/server-errors"
 import { showToast } from "@/utils/toast"
 import { subagentStatus, type WebSubagent } from "@/utils/web-subagents"
 import { getRelativeTime } from "@/utils/time"
-import { useTitlebarRightMount } from "./titlebar"
 import { visibleWebTeamMember, webTeamMemberName } from "@/utils/web-teams"
 import { WebSessionCardIcon } from "./web-session-card-icon"
 import { WebSessionCard } from "./web-session-card"
@@ -41,6 +39,10 @@ function elapsedLabel(seconds: number) {
 }
 
 type Props = {
+  cardMount?: HTMLElement
+  cardOpen: boolean
+  closeCard: () => void
+  focusCard: () => void
   requestedAgent?: { id: string }
   onAgentRequestHandled?: () => void
   sdk: DirectorySDK
@@ -71,6 +73,10 @@ export function WebSubagents(props: Props) {
         return (
           <Suspense>
             <SessionSubagents
+              cardMount={props.cardMount}
+              cardOpen={props.cardOpen}
+              closeCard={props.closeCard}
+              focusCard={props.focusCard}
               requestedAgent={props.requestedAgent}
               onAgentRequestHandled={props.onAgentRequestHandled}
               {...target}
@@ -99,9 +105,7 @@ export function WebSubagents(props: Props) {
 
 function SessionSubagents(props: Props & { current: () => boolean }) {
   const language = useLanguage()
-  const mount = useTitlebarRightMount("stodex-session-details-toggle")
   const [state, setState] = createStore({
-    popup: false,
     changesExpanded: true,
     selected: undefined as WebSubagent | undefined,
     limit: 10,
@@ -111,8 +115,8 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
     scroll: 0,
     inlineMount: undefined as HTMLDivElement | undefined,
   })
-  const cardVisible = () => state.popup
-  createEffect(() => props.onChangesVisible(state.popup && state.changesExpanded))
+  const cardVisible = () => props.cardOpen
+  createEffect(() => props.onChangesVisible(cardVisible() && state.changesExpanded))
   onCleanup(() => props.onChangesVisible(false))
   const workflows = createWebWorkflowQuery({
     ...props,
@@ -122,6 +126,7 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
   let cardToggle: HTMLButtonElement | undefined
   const tasks = useQuery(() => ({
     queryKey: [props.sdk.scope, props.sdk.directory, "web-subagents", props.sessionID],
+    enabled: cardVisible() || props.opened || !!props.requestedAgent,
     queryFn: async ({ signal }) => {
       const response = await props.sdk.client.v2.session.agentTasks(
         { sessionID: props.sessionID },
@@ -216,6 +221,7 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
         event.type !== "session.next.agent-task.delivery-failed"
       )
         return
+      if (!cardVisible() && !props.opened && !props.requestedAgent) return
       if (
         event.properties.sessionID !== props.sessionID &&
         !tasks.data?.some((task) => task.childID === event.properties.sessionID)
@@ -387,10 +393,8 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
     props.onOpenChange(false)
     setState({ selected: undefined, workflow: "" })
     queueMicrotask(() => {
-      const trigger = cardToggle?.isConnected
-        ? cardToggle
-        : mount()?.querySelector<HTMLButtonElement>('[data-action="subagents-menu"]')
-      trigger?.focus({ preventScroll: true })
+      if (cardToggle?.isConnected) cardToggle.focus({ preventScroll: true })
+      else props.focusCard()
     })
   }
   const open = (kind: "subagents" | "workflows" = "subagents") => {
@@ -398,7 +402,7 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
     setState({ selected: undefined, workflow: "", kind })
     props.onKindChange?.(kind)
     props.onOpenChange(true)
-    if (!window.matchMedia("(min-width: 768px)").matches) setState("popup", false)
+    if (!window.matchMedia("(min-width: 768px)").matches) props.closeCard()
     queueMicrotask(() => panel?.focus({ preventScroll: true }))
   }
   const card = () => (
@@ -412,15 +416,15 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
       changes={props.changes}
       onOpenSources={() => {
         props.onOpenSources()
-        if (!window.matchMedia("(min-width: 768px)").matches) setState("popup", false)
+        if (!window.matchMedia("(min-width: 768px)").matches) props.closeCard()
       }}
       onOpenReview={() => {
         props.onOpenReview()
-        if (!window.matchMedia("(min-width: 768px)").matches) setState("popup", false)
+        if (!window.matchMedia("(min-width: 768px)").matches) props.closeCard()
       }}
       onOpenFile={(path) => {
         props.onOpenFile(path)
-        if (!window.matchMedia("(min-width: 768px)").matches) setState("popup", false)
+        if (!window.matchMedia("(min-width: 768px)").matches) props.closeCard()
       }}
     >
       <Suspense>
@@ -440,7 +444,7 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
       </WebSessionCardSection>
       <Show when={props.onOpenCanvas}>
         <button type="button" class="web-session-card-row canvas-overview-row" data-action="session-card-canvas"
-          onClick={() => { setState("popup", false); props.onOpenCanvas?.() }}>
+            onClick={() => { props.closeCard(); props.onOpenCanvas?.() }}>
           <WebSessionCardIcon kind="workflow" />
           <span>{props.canvasLabel}</span>
           <Show when={props.canvasCount}><small>{props.canvasCount}</small></Show>
@@ -710,12 +714,8 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
   )
   return (
     <>
-      <Show when={mount()}>
-        <Portal mount={mount()!}>
-          <WebSessionDetailsPopover open={state.popup} onOpenChange={(value) => setState("popup", value)}>
-            {card()}
-          </WebSessionDetailsPopover>
-        </Portal>
+      <Show when={props.cardMount}>
+        {(mount) => <Portal mount={mount()}>{card()}</Portal>}
       </Show>
       <div class="web-subagents-inline" ref={(element) => setState("inlineMount", element)} />
       <Show when={state.inlineMount}>

@@ -112,7 +112,7 @@ export function useWebManagementCommands(options?: { onOpenWorkflows?: () => voi
                 () => import("@/components/settings-v2/dialog-settings-v2"),
                 (mod) =>
                   dialog.show(() => (
-                    <mod.DialogSettings sessionID={sessionID} defaultValue="skills" capabilityScope={capabilityScope} />
+                    <mod.DialogSettings sessionID={sessionID} defaultValue="skills" capabilityScope={capabilityScope} skillModes />
                   )),
               )
             },
@@ -143,6 +143,7 @@ export function useWebManagementCommands(options?: { onOpenWorkflows?: () => voi
             category: language.t("command.category.session"),
             slash,
             onSelect: () => {
+              if (slash === "marketplace") return command.trigger("web.activity.plugins")
               const owner = ownership.capture()
               const currentSDK = sdk()
               const currentSync = serverSync()
@@ -154,7 +155,7 @@ export function useWebManagementCommands(options?: { onOpenWorkflows?: () => voi
                       sdk={currentSDK}
                       current={owner.current}
                       sync={currentSync}
-                      initialTab={slash === "marketplace" ? "marketplaces" : "discover"}
+                      initialTab="installed"
                     />
                   )),
               )

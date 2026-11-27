@@ -28,6 +28,7 @@ export type FatalRendererErrorLog = {
 }
 
 type PlatformBase = {
+  materialsStorage?(action: "status" | "choose" | "cancel", title?: string): Promise<{ directory: string; pending?: string; error?: string }>
   /** Reuse the current Web interface while retaining native desktop capabilities. */
   interface?: "web"
 

@@ -141,7 +141,7 @@ test("native page restores history, reopens nested comments, and keeps sidebar d
         ["activity-workflows", '.wb-page[data-page="workflows"] h1'],
         ["activity-experience", '.wb-page[data-page="experience"] h1'],
         ["activity-library", '.wb-page[data-page="library"] h1'],
-        ["activity-tasks", '.activity-page[data-page="tasks"] h1'],
+        ["activity-plugins", '[data-component="plugin-market"] h1'],
         ["activity-usage", '.activity-page[data-page="usage"] h1'],
         ["activity-settings", ".settings-v2-page"],
         ["agent-manager", '[data-component="web-agent-manager"]'],

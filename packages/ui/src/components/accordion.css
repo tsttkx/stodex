@@ -128,20 +128,15 @@ body:not([data-new-layout]) [data-component="accordion"] {
   }
 }
 
-@keyframes slideDown {
-  from {
-    height: 0;
-  }
-  to {
-    height: var(--kb-accordion-content-height);
-  }
+@media (prefers-reduced-motion: no-preference) {
+  [data-slot="accordion-content"][data-expanded] { animation: accordion-open 180ms cubic-bezier(.2, .7, .25, 1); }
+  [data-slot="accordion-content"][data-closed] { animation: accordion-close 160ms cubic-bezier(.4, 0, .2, 1); }
 }
-
-@keyframes slideUp {
-  from {
-    height: var(--kb-accordion-content-height);
-  }
-  to {
-    height: 0;
-  }
+@keyframes accordion-open {
+  from { height: 0; overflow: clip; }
+  to { height: var(--kb-accordion-content-height); overflow: clip; }
+}
+@keyframes accordion-close {
+  from { height: var(--kb-accordion-content-height); overflow: clip; }
+  to { height: 0; overflow: clip; }
 }

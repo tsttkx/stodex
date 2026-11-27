@@ -1,9 +1,10 @@
-import { createEffect, createMemo, For, onCleanup, onMount, Show, type JSX } from "solid-js"
+import { createEffect, createMemo, createUniqueId, For, Index, on, onCleanup, onMount, Show, type JSX } from "solid-js"
 import { createStore, unwrap } from "solid-js/store"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import type { Workbench } from "@stodex-ai/schema/workbench"
 import type { Agent } from "@stodex-ai/sdk/v2"
 import { Icon } from "@stodex-ai/ui/v2/icon"
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { useLanguage } from "@/context/language"
 import { agentCharacter, agentCharacters } from "@/utils/agent-character"
 import { WorkbenchIcon } from "./icon"
@@ -11,12 +12,14 @@ import { useWorkbenchText } from "./copy"
 import { useWorkflowText } from "./workflow-copy"
 import { groups, seedConfig, workflowPorts, workflowTools, WorkflowIcon } from "./workflow-nodes"
 import { WorkflowNodeConfig } from "./workflow-node-config"
+import { WorkflowPanelResize } from "./workflow-panel-resize"
+import { workflowCardHeight, workflowNodeSummary } from "./workflow-node-summary"
+import "./workflow-node-summary.css"
 import { workflowShortcut, workflowShortcutText, workflowShortcutAria, type WorkflowShortcut } from "./workflow-shortcuts"
 
 const nodeWidth = 238
-const portTop = 30
+const portTop = 24
 const portGap = 25
-const findRoom = (node: Workbench.Node) => Math.max(62, portTop + workflowPorts(node).length * portGap)
 const loopPadding = 24
 const canvasControl = ".wb-node-body, .wb-port, .wb-edge-hit, .wb-loop-add"
 const nextID = () => `n_${crypto.randomUUID()}`
@@ -32,8 +35,13 @@ const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y)
 
 export default function WorkflowEditor(props: {
   value: Workbench.Workflow
+  directory: string
   disabled: boolean
   readOnly?: boolean
+  inspectorHidden?: boolean
+  returnPanelLabel?: string
+  onInspect: () => void
+  onLeaveInspector: () => void
   active: boolean
   focused: boolean
   agents: Agent[]
@@ -85,6 +93,10 @@ export default function WorkflowEditor(props: {
       .flatMap(([scope, graph]) => graph.nodes.map((node) => [node.id, { node, scope }] as const)),
   ))
   const node = (id: string) => graphNodes().get(id)?.node
+  const summaries = createMemo(() => new Map([...graphNodes()].map(([id, entry]) => [
+    id, workflowNodeSummary(entry.node, language.locale().startsWith("zh")),
+  ])))
+  const findRoom = (item: Workbench.Node) => workflowCardHeight(summaries().get(item.id)!, workflowPorts(item).length)
   const containingScope = (id: string) => graphNodes().get(id)?.scope
   const editScope = () => state.editScope ?? scope() ?? ""
   const graph = () => graphFor(editScope()) ?? props.value
@@ -95,6 +107,9 @@ export default function WorkflowEditor(props: {
     return scopes
   }
   const selected = createMemo(() => node(state.selected))
+  createEffect(on(() => !!selected(), (present) => {
+    if (!present) props.onLeaveInspector()
+  }, { defer: true }))
   const selection = createMemo(() => new Set(state.selected ? [state.selected] : state.marked))
   const position = (node: Workbench.Node): Point => {
     const drag = state.drag
@@ -107,7 +122,7 @@ export default function WorkflowEditor(props: {
       const graph = graphFor(id)
       const boxes = new Map<string, NodeBox>()
       const shifted = new Set<string>()
-      // Reflow neighboring nodes around a Loop without overwriting legacy graph coordinates.
+      // Old graphs stored coordinates for compact cards. Only reflow the displayed boxes.
       for (const node of [...(graph?.nodes ?? [])].sort((a, b) => a.x - b.x || a.y - b.y)) {
         const at = position(node)
         const height = findRoom(node)
@@ -119,6 +134,11 @@ export default function WorkflowEditor(props: {
           height: height + inner.bottom - Math.min(0, inner.top) + 2 * loopPadding,
         } : { ...at, width: nodeWidth, height }
         for (const [id, previous] of boxes) {
+          const original = graphNodes().get(id)?.node
+          if (!box.child && !previous.child && original && Math.abs(at.x - original.x) < 8
+            && at.y >= original.y + 62 && box.y < previous.y + previous.height + 16) {
+            box.y = previous.y + previous.height + 16
+          }
           if (!box.child && !previous.child && !shifted.has(id)) continue
           if (box.y >= previous.y + previous.height + loopPadding || box.y + box.height + loopPadding <= previous.y) continue
           if (box.x < previous.x + previous.width + 52 && box.x + box.width > previous.x)
@@ -228,6 +248,7 @@ export default function WorkflowEditor(props: {
   const select = (id: string) => {
     if (state.connecting && id !== state.connecting.id && link(state.connecting.id, id, state.connecting.branch)) return
     set({ selected: id, editScope: containingScope(id), marked: [], edge: undefined, connecting: undefined, menu: false })
+    props.onInspect()
   }
   const remove = (ids: ReadonlySet<string>) => {
     if (props.disabled) return
@@ -257,7 +278,7 @@ export default function WorkflowEditor(props: {
     const x = bound((previous?.x ?? -state.viewport.x / state.zoom) + nodeWidth + 76)
     const y = (previous?.y ?? 96) + (previous ? (workflowPorts(previous).findIndex((item) => item.id === port) || 0) * portGap : 0)
     const siblings = graph().nodes.filter((node) => node.id !== after?.target && Math.abs(node.x - x) < nodeWidth)
-    const freeY = siblings.some((node) => Math.abs(node.y - y) < 92)
+    const freeY = siblings.some((node) => y < node.y + findRoom(node) + 16 && y + 92 > node.y)
       ? Math.max(y, ...siblings.map((node) => node.y + findRoom(node) + 38)) : y
     const item: Workbench.Node = {
       id, kind, title: title ?? w(kind),
@@ -283,6 +304,7 @@ export default function WorkflowEditor(props: {
       ...props.value.scopes, [id]: { nodes: [start, output], edges: [{ source: start.id, target: output.id }] },
     } : props.value.scopes)
     set({ selected: id, marked: [], edge: undefined, menu: false, connecting: undefined, error: "" })
+    props.onInspect()
     requestAnimationFrame(() => reveal(item))
   }
   const menu = (connecting?: { id: string; branch?: string }, target = connecting ? containingScope(connecting.id) : editScope()) => {
@@ -292,20 +314,26 @@ export default function WorkflowEditor(props: {
       menu: true, nodesMenu: true, search: "", error: "" })
     queueMicrotask(() => search?.focus({ preventScroll: true }))
   }
+  const visibleCanvasWidth = () => {
+    const inspector = canvas.closest(".wb-flow-editor")?.querySelector(":scope > .wb-inspector:not([hidden])")
+    if (!inspector) return canvas.clientWidth
+    return Math.max(1, Math.min(canvas.clientWidth, inspector.getBoundingClientRect().left - canvas.getBoundingClientRect().left))
+  }
   const reveal = (node: Workbench.Node) => {
     if (!canvas.isConnected) return
     const box = absoluteBoxes().get(node.id)
     if (!box) return
     const zoom = state.zoom
+    const width = visibleCanvasWidth()
     const margin = 22
     const left = state.viewport.x + box.x * zoom
     const top = state.viewport.y + box.y * zoom
     set("viewport", {
-      x: state.viewport.x + (left < margin ? margin - left : Math.min(0, canvas.clientWidth - margin - left - Math.min(box.width * zoom, canvas.clientWidth - 2 * margin))),
+      x: state.viewport.x + (left < margin ? margin - left : Math.min(0, width - margin - left - Math.min(box.width * zoom, Math.max(1, width - 2 * margin)))),
       y: state.viewport.y + (top < margin ? margin - top : Math.min(0, canvas.clientHeight - margin - top - Math.min(box.height * zoom, canvas.clientHeight - 2 * margin))),
     })
   }
-  const move = (next: number, point: Point = { x: canvas.clientWidth / 2, y: canvas.clientHeight / 2 }) => {
+  const move = (next: number, point: Point = { x: visibleCanvasWidth() / 2, y: canvas.clientHeight / 2 }) => {
     const zoom = Math.max(Math.min(0.25, state.zoom), Math.min(2, next))
     const scale = zoom / state.zoom
     set({ zoom, viewport: { ...state.viewport,
@@ -318,9 +346,10 @@ export default function WorkflowEditor(props: {
     const box = bounds()
     const width = box.right - box.left
     const height = box.bottom - box.top
-    const zoom = Math.max(0.025, Math.min(1, (canvas.clientWidth - 48) / width, (canvas.clientHeight - 80) / height))
+    const available = visibleCanvasWidth()
+    const zoom = Math.max(0.025, Math.min(1, (available - 48) / width, (canvas.clientHeight - 80) / height))
     set({ zoom, viewport: { ...state.viewport,
-      x: (canvas.clientWidth - width * zoom) / 2 - box.left * zoom,
+      x: (available - width * zoom) / 2 - box.left * zoom,
       y: (canvas.clientHeight - height * zoom) / 2 - box.top * zoom,
     } })
   }
@@ -397,17 +426,24 @@ export default function WorkflowEditor(props: {
     onCleanup(() => canvas.removeEventListener("wheel", wheel))
   })
   const arrange = () => {
-    const placed = new Map<string, { level: number; row: number }>()
+    const placed = new Map<string, Point>()
+    let x = 72
     for (let level = 0; level < graph().nodes.length; level++) {
       const ready = graph().nodes.filter((node) => !placed.has(node.id) &&
         graph().edges.every((edge) => edge.target !== node.id || placed.has(edge.source)))
       if (!ready.length) break
-      ready.forEach((node, row) => placed.set(node.id, { level, row }))
+      const boxes = layouts().get(editScope())?.boxes
+      let y = 96
+      for (const node of ready) {
+        placed.set(node.id, { x, y })
+        y += Math.max(300, (boxes?.get(node.id)?.height ?? findRoom(node)) + 40)
+      }
+      x += Math.max(nodeWidth, ...ready.map(node => boxes?.get(node.id)?.width ?? nodeWidth)) + 74
     }
     change({
       ...graph(), nodes: graph().nodes.map((node) => {
         const place = placed.get(node.id)
-        return place ? { ...node, x: 72 + place.level * 312, y: 96 + place.row * 300 } : node
+        return place ? { ...node, ...place } : node
       }),
     })
     requestAnimationFrame(fit)
@@ -440,7 +476,7 @@ export default function WorkflowEditor(props: {
         }
       }
       for (const node of canvas.nodes.filter(node => upstream.has(node.id))) {
-        refs.set(node.id, undefined)
+        refs.set(node.id, node.kind === "image-generation" ? "image" : node.kind === "video-generation" ? "video" : undefined)
         for (const field of node.config?.fields ?? []) {
           refs.set(node.id + "." + field.name, field.type)
           if (node.kind === "start" && index === scopes.length - 1) refs.set("task." + field.name, field.type)
@@ -625,6 +661,8 @@ export default function WorkflowEditor(props: {
       const item = () => node(id)!
       const box = () => layout()?.boxes.get(id)
       const ports = createMemo(() => workflowPorts(item()))
+      const summary = () => summaries().get(id)!
+      const summaryID = createUniqueId()
       return (
         <article class="wb-node" data-node-id={id} data-kind={item().kind} data-selected={selection().has(id)}
           data-inline-loop={!!box()?.child || undefined}
@@ -637,6 +675,7 @@ export default function WorkflowEditor(props: {
               aria-label={`${t("connect")} → ${item().title}`} onClick={() => select(id)} />
           </Show>
           <button class="wb-node-body" type="button" aria-pressed={selection().has(id)} aria-label={item().title}
+            aria-describedby={summary().rows.length ? summaryID : undefined}
             onClick={(event) => {
               if (!hand() && (event.detail === 0 || !dragged)) select(id)
             }}
@@ -661,7 +700,23 @@ export default function WorkflowEditor(props: {
               </span>
               <span>{item().title || w(item().kind)}</span>
             </h3>
-            <Show when={item().description || item().prompt}><p>{item().description || item().prompt}</p></Show>
+            <Show when={summary().rows.length}>
+              <span class="wb-node-summary" id={summaryID}>
+                <Index each={summary().rows}>{row => (
+                  <span class="wb-summary-row" data-kind={row().kind}
+                    title={row().tooltip ?? [row().label, row().value].filter(Boolean).join(" ")}
+                    aria-label={row().tooltip}>
+                    <Show when={row().kind === "field"} fallback={<Show when={row().label}><span class="wb-summary-label">{row().label}</span></Show>}>
+                      <span class="wb-summary-variable" aria-hidden="true">{"{x}"}</span>
+                    </Show>
+                    <span class="wb-summary-value">{row().value}</span>
+                    <Show when={row().required}><span class="wb-summary-hint">{row().required}</span></Show>
+                    <Show when={row().icon}>{icon => <InterfaceIcon name={icon()} size={12} class="wb-summary-type" />}</Show>
+                  </span>
+                )}</Index>
+              </span>
+            </Show>
+            <Show when={summary().description}><p class="wb-summary-description" title={summary().description}>{summary().description}</p></Show>
           </button>
           <Show when={ports().length > 1}>
             <For each={ports()}>{(port, index) =>
@@ -711,10 +766,6 @@ export default function WorkflowEditor(props: {
           </nav>
         </Show>
         <div class="wb-canvas" tabindex={0} aria-label={w("canvas")} data-tool={hand() ? "pan" : "select"} data-panning={!!state.pan} ref={canvas}
-          style={{
-            "background-size": `${Math.max(8, 14 * state.zoom)}px ${Math.max(8, 14 * state.zoom)}px`,
-            "background-position": `${state.viewport.x % Math.max(8, 14 * state.zoom)}px ${state.viewport.y % Math.max(8, 14 * state.zoom)}px`,
-          }}
           onPointerDown={(event) => {
             if (!event.isPrimary && event.pointerType !== "touch") return
             const at = point(event)
@@ -788,25 +839,27 @@ export default function WorkflowEditor(props: {
           }</Show>
         </div>
         <div class="wb-flow-controls">
-          <button class="wb-minimap" title={w("minimap")} aria-label={w("minimap")} onClick={(event) => {
-            if (event.detail === 0) return fit()
-            const box = event.currentTarget.querySelector("svg")?.getBoundingClientRect()
-            if (!box) return
-            const area = minimap()
-            set("viewport", {
-              x: canvas.clientWidth / 2 - (area.left + (event.clientX - box.left) / box.width * (area.right - area.left)) * state.zoom,
-              y: canvas.clientHeight / 2 - (area.top + (event.clientY - box.top) / box.height * (area.bottom - area.top)) * state.zoom,
-            })
-          }}>
-            <svg viewBox={`${minimap().left} ${minimap().top} ${minimap().right - minimap().left} ${minimap().bottom - minimap().top}`} preserveAspectRatio="none" aria-hidden="true">
-              <For each={[...absoluteBoxes().keys()]}>{(id) => {
-                const box = () => absoluteBoxes().get(id)
-                return <rect class="wb-minimap-node" x={box()?.x} y={box()?.y} width={box()?.width} height={box()?.height} rx={10} />
-              }}</For>
-              <rect class="wb-minimap-viewport" x={-state.viewport.x / state.zoom} y={-state.viewport.y / state.zoom}
-                width={state.viewport.width / state.zoom} height={state.viewport.height / state.zoom} />
-            </svg>
-          </button>
+          <div class="wb-minimap-row">
+            <button class="wb-minimap" title={w("minimap")} aria-label={w("minimap")} onClick={(event) => {
+              if (event.detail === 0) return fit()
+              const box = event.currentTarget.querySelector("svg")?.getBoundingClientRect()
+              if (!box) return
+              const area = minimap()
+              set("viewport", {
+                x: visibleCanvasWidth() / 2 - (area.left + (event.clientX - box.left) / box.width * (area.right - area.left)) * state.zoom,
+                y: canvas.clientHeight / 2 - (area.top + (event.clientY - box.top) / box.height * (area.bottom - area.top)) * state.zoom,
+              })
+            }}>
+              <svg viewBox={`${minimap().left} ${minimap().top} ${minimap().right - minimap().left} ${minimap().bottom - minimap().top}`} preserveAspectRatio="none" aria-hidden="true">
+                <For each={[...absoluteBoxes().keys()]}>{(id) => {
+                  const box = () => absoluteBoxes().get(id)
+                  return <rect class="wb-minimap-node" x={box()?.x} y={box()?.y} width={box()?.width} height={box()?.height} rx={10} />
+                }}</For>
+                <rect class="wb-minimap-viewport" x={-state.viewport.x / state.zoom} y={-state.viewport.y / state.zoom}
+                  width={state.viewport.width / state.zoom} height={state.viewport.height / state.zoom} />
+              </svg>
+            </button>
+          </div>
           <div class="wb-toolbar-row">
             <div class="wb-toolgroup">
               <button type="button" title={`${t("zoomOut")} (${workflowShortcutText("zoomOut")})`} aria-label={t("zoomOut")} aria-keyshortcuts={workflowShortcutAria("zoomOut")} onClick={actions.zoomOut}><WorkflowIcon name="zoomOut" /></button>
@@ -884,16 +937,30 @@ export default function WorkflowEditor(props: {
       </div>
       <Show when={selected()}>
         {(item) => (
-          <aside class="wb-inspector" aria-label={t("edit")}>
+          <aside class="wb-inspector" aria-label={t("edit")} hidden={props.inspectorHidden}>
+            <WorkflowPanelResize />
             <header>
               <span class="wb-node-symbol" data-kind={item().kind}><WorkflowIcon name={item().kind} /></span>
-              <h2>{w(item().kind)}</h2>
+              <h2><input aria-label={t("nodeName")} maxLength={100} placeholder={w(item().kind)} value={item().title}
+                disabled={props.disabled} onInput={event => edit({ title: event.currentTarget.value })} /></h2>
+              <Show when={props.returnPanelLabel}>{(label) => (
+                <button class="wb-return-run" type="button" onClick={props.onLeaveInspector}>
+                  <WorkbenchIcon name="back" />{label()}
+                </button>
+              )}</Show>
               <button type="button" title={w("runStep")} aria-label={w("runStep")} disabled={props.disabled}
                 onClick={() => props.runStep(item())}><WorkflowIcon name="play" /></button>
               <button type="button" title={t("cancel")} aria-label={t("cancel")} onClick={() => set("selected", "")}><Icon name="close" /></button>
             </header>
             <fieldset disabled={props.disabled}>
-              <WorkflowNodeConfig node={item()} agents={props.agents} variables={variables()} onChange={edit}
+              <WorkflowNodeConfig node={item()} disabled={props.disabled} directory={props.directory} agents={props.agents} variables={variables()} onChange={edit}
+                startID={graph().nodes.find(candidate => candidate.kind === "start")?.id}
+                variableLabel={reference => {
+                  const [id, ...path] = reference.split(".")
+                  const upstream = id === "task" ? graph().nodes.find(node => node.kind === "start") : node(id)
+                  const label = upstream?.config?.fields?.find(field => field.name === path[0])?.label
+                  return [upstream?.title ?? (id === "task" ? w("start") : id), ...(label ? [label, ...path.slice(1)] : path)].join(" / ")
+                }}
                 iterationOutputs={(props.value.scopes?.[item().id]?.nodes ?? []).flatMap((node) => [
                   node.id, ...(node.config?.fields ?? []).map((field) => node.id + "." + field.name),
                   ...Object.keys(node.kind === "output" ? node.config?.references ?? {} : {}).map((name) => node.id + "." + name),
@@ -905,18 +972,26 @@ export default function WorkflowEditor(props: {
               <Show when={item().kind !== "output"}>
                 <section class="wb-http-next">
                   <h3>{w("nextStep")}</h3>
-                  <For each={graph().edges.filter((edge) => edge.source === item().id)}>
-                    {(edge) => (
-                      <button type="button" class="wb-secondary" onClick={() => set("selected", edge.target)}>
-                        {node(edge.target)?.title} {edge.branch === "error" ? `· ${w("errorPort")}` : ""}
-                      </button>
-                    )}
-                  </For>
-                  <For each={workflowPorts(item())}>{(port) => (
-                    <button type="button" class="wb-secondary" onClick={() => menu({ id: item().id, branch: port.id })}>
-                      <Icon name="plus" /> {t("addNode")}{port.id ? " · " + portText(port) : ""}
-                    </button>
-                  )}</For>
+                  <div class="wb-next-chain">
+                    <span class="wb-next-origin" aria-hidden="true">
+                      <span class="wb-node-symbol" data-kind={item().kind}><WorkflowIcon name={item().kind} /></span>
+                    </span>
+                    <div class="wb-next-rows">
+                      <For each={graph().edges.filter(edge => edge.source === item().id)}>
+                        {edge => <Show when={node(edge.target)}>{target =>
+                          <button type="button" class="wb-next-target" onClick={() => set("selected", edge.target)}>
+                            <span class="wb-node-symbol" data-kind={target().kind}><WorkflowIcon name={target().kind} /></span>
+                            <span>{target().title}{edge.branch === "error" ? " · " + w("errorPort") : ""}</span>
+                          </button>
+                        }</Show>}
+                      </For>
+                      <For each={workflowPorts(item())}>{port => (
+                        <button type="button" class="wb-next-add" onClick={() => menu({ id: item().id, branch: port.id })}>
+                          <Icon name="plus" /> {t("addNode")}{port.id ? " · " + portText(port) : ""}
+                        </button>
+                      )}</For>
+                    </div>
+                  </div>
                 </section>
               </Show>
               <Show when={item().kind !== "start"}>
@@ -941,7 +1016,6 @@ export default function WorkflowEditor(props: {
               <Show when={item().kind !== "start"}>
                 <button type="button" class="wb-remove-node" onClick={() => remove(new Set([item().id]))}>{t("removeNode")}</button>
               </Show>
-              <code class="wb-node-id">{item().id}</code>
             </fieldset>
           </aside>
         )}

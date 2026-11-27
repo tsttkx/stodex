@@ -585,7 +585,7 @@ test("review scrollbar keeps every file name, line count and action in the same 
   const columns = () => rows.evaluateAll(elements => elements.flatMap(el =>
     [".web-review-path strong", '[data-slot="diff-changes-additions"]', '[data-slot="diff-changes-deletions"]',
       'button[aria-label^="Open file in a tab"]', ".web-review-file-menu"].map(selector =>
-      el.querySelector(selector)!.getBoundingClientRect().right - el.getBoundingClientRect().left)))
+      el.querySelector(selector)!.getBoundingClientRect().right)))
   for (const width of [1440, 1180]) {
     await page.setViewportSize({ width, height: 720 })
     await expect.poll(overflow).toBe(false)

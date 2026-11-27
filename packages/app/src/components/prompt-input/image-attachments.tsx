@@ -1,3 +1,4 @@
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { Component, For, Show } from "solid-js"
 import { Icon } from "@stodex-ai/ui/icon"
 import { Tooltip } from "@stodex-ai/ui/tooltip"
@@ -59,9 +60,6 @@ export const PromptImageAttachments: Component<PromptImageAttachmentsProps> = (p
 
 function AttachmentDocumentIcon() {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-      <path d="M13 3H7a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3V10l-7-7Z" />
-      <path d="M13 3v5a2 2 0 0 0 2 2h5" />
-    </svg>
+    <InterfaceIcon name="file-text" />
   )
 }

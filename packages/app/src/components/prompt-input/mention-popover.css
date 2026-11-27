@@ -4,7 +4,7 @@
   max-height: min(390px, calc(100dvh - 240px));
   overflow: hidden;
   border: 1px solid var(--border-weaker-base);
-  border-radius: 20px;
+  border-radius: var(--menu-surface-radius);
   background: var(--v2-background-bg-base, var(--surface-raised-stronger-non-alpha));
   box-shadow:
     0 6px 24px #0000000a,
@@ -43,7 +43,7 @@
   width: 100%;
   min-height: 28px;
   padding: 4px 10px;
-  border-radius: 999px;
+  border-radius: var(--menu-item-radius);
   text-align: start;
   scroll-margin-block: 6px;
   transition: background-color 100ms ease;
@@ -164,7 +164,7 @@
   }
   .prompt-mention-popover {
     max-height: min(320px, calc(100dvh - 230px));
-    border-radius: 14px;
+    border-radius: var(--menu-surface-radius);
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -195,7 +195,7 @@
   width: 100%;
   min-height: 28px;
   padding: 4px 10px;
-  border-radius: 999px;
+  border-radius: var(--menu-item-radius);
   color: var(--text-base);
   font-size: 13px;
   line-height: 20px;

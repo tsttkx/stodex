@@ -147,6 +147,14 @@ export const dict: Record<string, string> = {
   "ui.textField.copied": "Copied",
 
   "ui.imagePreview.alt": "Image preview",
+  "ui.imagePreview.download": "Download image",
+  "ui.imagePreview.previous": "Previous image",
+  "ui.imagePreview.next": "Next image",
+  "ui.imagePreview.zoomOut": "Zoom out",
+  "ui.imagePreview.zoomIn": "Zoom in",
+  "ui.imagePreview.fit": "Fit image to window",
+  "ui.imagePreview.unavailable": "This image could not be loaded.",
+  "ui.imagePreview.downloadFailed": "The image could not be downloaded.",
   "ui.scrollView.ariaLabel": "scrollable content",
 
   "ui.tool.read": "Read",

@@ -17,4 +17,12 @@
     "github-triage": false,
     "github-pr-search": false,
   },
+  "plugin": [
+    [
+      "file:///D:/techCode/packages/desktop/dist/.native-market-tmp/stodex-public-market-l58vavmm/data/stodex/marketplace/plugins/pkg-stodex-video-agent-kit-0ca56ca640ea7e40",
+      {
+        "marketplace": "market:stodex/video-agent-kit"
+      }
+    ]
+  ],
 }

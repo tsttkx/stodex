@@ -1,4 +1,4 @@
-import { useParams } from "@solidjs/router"
+import { useParams, useSearchParams } from "@solidjs/router"
 import { onCleanup } from "solid-js"
 import { useCommand } from "@/context/command"
 import { useLanguage } from "@/context/language"
@@ -18,6 +18,8 @@ export type SettingsDialogTarget = {
 export function useSettingsDialog(defaultValue?: string, target?: () => SettingsDialogTarget) {
   const dialog = useDialog()
   const params = useParams<{ id?: string }>()
+  const platform = usePlatform()
+  const [query, setQuery] = useSearchParams<{ activity?: string; settingsTab?: string }>()
   let run = 0
   let dead = false
 
@@ -29,6 +31,12 @@ export function useSettingsDialog(defaultValue?: string, target?: () => Settings
     const current = ++run
     const captured = target?.()
     const sessionID = captured?.sessionID ?? params.id
+    if (captured && !captured.current()) return
+    if (isWebInterface(platform) && document.getElementById("stodex-web-application-surface")) {
+      dialog.close()
+      setQuery({ activity: "settings", settingsTab: defaultValue }, { scroll: false, replace: !!query.activity })
+      return
+    }
     const capabilityScope = captured && {
       directory: captured.directory,
       client: captured.sdk.createClient({ directory: captured.directory, throwOnError: true }),

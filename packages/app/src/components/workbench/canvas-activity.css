@@ -16,8 +16,15 @@
 .canvas-conversation-card { box-sizing: border-box; min-width: 0; padding-block: 2px; }
 .canvas-card-heading { font-size: var(--web-message-font-size, 13px); line-height: 20px; }
 .canvas-card-heading > svg { width: 15px; height: 15px; flex: none; }
-.canvas-inline-title, .canvas-step-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.canvas-inline-title { min-inline-size: 0; color: var(--canvas-ink); font-weight: 500; }
+.canvas-inline-title, .canvas-step-name {
+  overflow: hidden;
+  color: var(--web-chat-body, var(--text-base));
+  font-family: var(--font-family-sans);
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.canvas-inline-title { min-inline-size: 0; }
 .canvas-inline-status { flex: none; color: var(--canvas-muted); font-size: .92em; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .canvas-inline-status::before { content: "·"; margin-inline-end: 6px; }
 .canvas-card-chevron { display: inline-flex; flex: none; inline-size: 14px; block-size: 14px; color: var(--canvas-muted); }
@@ -35,7 +42,6 @@
 .canvas-inline-detail p { margin: 0; padding-block: 3px; overflow-wrap: anywhere; color: var(--text-weak); }
 .canvas-step-list { list-style: none; margin: 3px 0; padding: 0; max-height: min(240px, 34dvh); overflow: auto; overscroll-behavior: contain; }
 .canvas-step-list li { display: flex; align-items: center; gap: 8px; min-height: 25px; }
-.canvas-step-name { color: var(--text-strong); }
 .canvas-step-list small { flex: none; color: var(--text-weak); font-size: 12px; }
 .canvas-step-mark { display: grid; place-items: center; width: 14px; height: 14px; flex: none; color: var(--text-weak); }
 .canvas-step-mark svg { width: 14px; height: 14px; stroke-width: 2; }

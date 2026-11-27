@@ -10,6 +10,7 @@ import type { DirectorySDK } from "@/context/sdk"
 import { useLanguage } from "@/context/language"
 import { Persist, persisted } from "@/utils/persist"
 import { WebSessionCardIcon } from "./web-session-card-icon"
+import { DisclosurePanel } from "./disclosure-panel"
 import { WebSessionCardSection } from "./web-session-card-section"
 
 export function localPreviewURL(value: string) {
@@ -106,6 +107,37 @@ export function WebSessionOutputs(props: {
     retry: false,
   }))
   const urls = createMemo(() => [...new Set([...saved.urls, ...(detected.isSuccess ? detected.data : [])])])
+  const fileRow = (item: ReturnType<typeof files>[number]) => (
+    <button
+      class="web-session-card-row"
+      data-action="session-card-output-file"
+      data-duplicate-name={duplicates().get(item.name)! > 1 ? "" : undefined}
+      aria-label={duplicates().get(item.name)! > 1 ? item.path : item.name}
+      title={item.path}
+      onClick={() => {
+        void file.preview(
+          item.path,
+          item.data
+            ? {
+                type: "binary",
+                encoding: "base64",
+                mimeType: item.mime,
+                content: item.data.slice(item.data.indexOf(",") + 1),
+              }
+            : undefined,
+        )
+        props.onOpenFile(item.path)
+      }}
+    >
+      <FileIcon node={{ path: item.name, type: "file" }} />
+      <span class="web-source-lines">
+        <span class="web-source-name">{item.name}</span>
+        <Show when={duplicates().get(item.name)! > 1}>
+          <span class="web-source-path">{item.path.slice(0, item.path.lastIndexOf("/")) || "."}</span>
+        </Show>
+      </span>
+    </button>
+  )
   return (
     <WebSessionCardSection
       name="outputs"
@@ -125,39 +157,8 @@ export function WebSessionOutputs(props: {
         />
       }
     >
-      <For each={state.expanded ? files() : files().slice(0, 3)}>
-        {(item) => (
-          <button
-            class="web-session-card-row"
-            data-action="session-card-output-file"
-            data-duplicate-name={duplicates().get(item.name)! > 1 ? "" : undefined}
-            aria-label={duplicates().get(item.name)! > 1 ? item.path : item.name}
-            title={item.path}
-            onClick={() => {
-              void file.preview(
-                item.path,
-                item.data
-                  ? {
-                      type: "binary",
-                      encoding: "base64",
-                      mimeType: item.mime,
-                      content: item.data.slice(item.data.indexOf(",") + 1),
-                    }
-                  : undefined,
-              )
-              props.onOpenFile(item.path)
-            }}
-          >
-            <FileIcon node={{ path: item.name, type: "file" }} />
-            <span class="web-source-lines">
-              <span class="web-source-name">{item.name}</span>
-              <Show when={duplicates().get(item.name)! > 1}>
-                <span class="web-source-path">{item.path.slice(0, item.path.lastIndexOf("/")) || "."}</span>
-              </Show>
-            </span>
-          </button>
-        )}
-      </For>
+      <For each={files().slice(0, 3)}>{fileRow}</For>
+      <DisclosurePanel open={state.expanded}><For each={files().slice(3)}>{fileRow}</For></DisclosurePanel>
       <Show when={files().length > 3}>
         <button
           type="button"
@@ -184,7 +185,7 @@ export function WebSessionOutputs(props: {
           </a>
         )}
       </For>
-      <Show when={props.adding}>
+      <DisclosurePanel open={props.adding}>
         <form
           class="web-session-preview-form"
           onSubmit={(event) => {
@@ -209,7 +210,7 @@ export function WebSessionOutputs(props: {
             <p role="alert">{language.t("web.sessionCard.invalidPreview")}</p>
           </Show>
         </form>
-      </Show>
+      </DisclosurePanel>
     </WebSessionCardSection>
   )
 }

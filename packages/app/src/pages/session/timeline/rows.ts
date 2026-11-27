@@ -27,6 +27,7 @@ export type TimelineRowMap = {
     userMessageID: string
     group: PartGroup
     previousAssistantPart: boolean
+    memoryPaths?: string[]
   }
   Thinking: { userMessageID: string; reasoningHeading?: string }
   Process: { userMessageID: string; groups: PartGroup[]; images?: boolean; previousAssistantPart: boolean }
@@ -42,7 +43,7 @@ export namespace Timeline {
     userMessage: UserMessage,
     getMessageParts: (messageID: string) => Part[],
     assistantMessages: AssistantMessage[],
-    index: number,
+    previousUserMessage: boolean,
     showReasoning: boolean,
     status: SessionStatus["type"],
     isActive: boolean,
@@ -50,44 +51,13 @@ export namespace Timeline {
   ) {
     const rows: TimelineRow.TimelineRow[] = []
 
-    const previousUserMessage = index > 0
     const userParts = getMessageParts(userMessage.id)
     const comments = userParts.flatMap((p) => MessageComment.fromPart(p) ?? [])
     const compaction = userParts.some((p) => p.type === "compaction")
-    const interruptedMessageIndex = assistantMessages.findIndex((m) => m.error?.name === "MessageAbortedError")
-    const interrupted = interruptedMessageIndex !== -1
     const error = assistantMessages.find((m) => m.error && m.error.name !== "MessageAbortedError")?.error
 
-    const assistantPartRefs = assistantMessages.flatMap((message, messageIndex) =>
-      getMessageParts(message.id)
-        .filter((part) => renderable(part, showReasoning))
-        .filter(
-          (part) => !groupProcess || ((!webAgentPart(part) || webAgentActivity(part)) && !isWebCompactionContext(part)),
-        )
-        .map((part) => ({ messageID: message.id, messageIndex, part })),
-    )
-    const imageReads = new Set(
-      groupProcess ? assistantPartRefs.filter(({ part }) => webReadImages(part).length).map(({ part }) => part) : [],
-    )
-    const group = (refs: typeof assistantPartRefs) => groupParts(refs, (part) => imageReads.has(part))
-    const assistantItems =
-      interrupted && !compaction
-        ? [
-            ...group(assistantPartRefs.filter((ref) => ref.messageIndex <= interruptedMessageIndex)).map(
-              (group) => ({
-                type: "part" as const,
-                group,
-              }),
-            ),
-            { type: "interrupted" as const },
-            ...group(assistantPartRefs.filter((ref) => ref.messageIndex > interruptedMessageIndex)).map(
-              (group) => ({
-                type: "part" as const,
-                group,
-              }),
-            ),
-          ]
-        : group(assistantPartRefs).map((group) => ({ type: "part" as const, group }))
+    const content = assistantContentRows(userMessage.id, assistantMessages, getMessageParts, showReasoning, groupProcess, compaction)
+    const assistantPartRefs = content.refs
     const notification = groupProcess ? webTaskNotification(userMessage, userParts) : undefined
     const agentNotice = webAgentNotification(userMessage.id, notification)
     if (previousUserMessage && !notification) rows.push(new TimelineRow.TurnGap({ userMessageID: userMessage.id }))
@@ -116,27 +86,7 @@ export namespace Timeline {
       )
     }
 
-    let assistantGroupIndex = 0
-    assistantItems.forEach((item) => {
-      if (item.type === "interrupted") {
-        rows.push(
-          new TimelineRow.TurnDivider({
-            userMessageID: userMessage.id,
-            label: "interrupted",
-          }),
-        )
-        return
-      }
-
-      rows.push(
-        new TimelineRow.AssistantPart({
-          userMessageID: userMessage.id,
-          group: item.group,
-          previousAssistantPart: assistantGroupIndex > 0,
-        }),
-      )
-      assistantGroupIndex += 1
-    })
+    rows.push(...content.rows)
 
     if (isActive && status === "busy" && (groupProcess || (!error && (!showReasoning || assistantPartRefs.length === 0)))) {
       const latest = groupProcess
@@ -160,7 +110,7 @@ export namespace Timeline {
       // A busy turn may be executing tools or waiting for another provider step.
       // Completed reasoning belongs to the transcript, not its current activity label.
       const heading = groupProcess
-        ? reasoning && (reasoningHeading(reasoning.text) || reasoning.text.trim().split(/\r?\n/)[0] || undefined)
+        ? reasoning && reasoningHeading(reasoning.text)
         : assistantMessages
             .flatMap((message) => getMessageParts(message.id))
             .map((part) => (part.type === "reasoning" && part.text ? reasoningHeading(part.text) : undefined))
@@ -169,20 +119,25 @@ export namespace Timeline {
       const tail = assistantPartRefs.at(-1)
       // Streamed answer text already indicates activity. A new provider step
       // with no visible parts still needs its own waiting indicator.
-      const answering = latest && latest.id === tail?.messageID && tail.part.type === "text" && !tail.part.synthetic
+      const answering = latest && latest.time.completed === undefined && latest.id === tail?.messageID &&
+        tail.part.type === "text" && !tail.part.synthetic
       if (!answering)
         rows.push(new TimelineRow.Thinking({ userMessageID: userMessage.id, reasoningHeading: heading }))
     }
 
     if (isActive && status === "retry") rows.push(new TimelineRow.Retry({ userMessageID: userMessage.id }))
 
+    const seenFiles = new Set<string>()
     const diffs = (
-      userMessage.summary?.diffs ?? (groupProcess ? webTurnDiffs(assistantPartRefs.map((ref) => ref.part), { showPending: true }) : [])
+      userMessage.summary?.diffs?.length ? userMessage.summary.diffs : (groupProcess ? webTurnDiffs(assistantPartRefs.map((ref) => ref.part), { showPending: true }) : [])
     )
       .reduceRight<SummaryDiff[]>((result, diff) => {
         if (!isSummaryDiff(diff)) return result
-        if (result.some((item) => item.file === diff.file)) return result
-        result.push(diff)
+        if (seenFiles.has(diff.file)) return result
+        seenFiles.add(diff.file)
+        // Snapshot the fields here. A store update can change the same diff
+        // object in place; the completed turn cache must see its new revision.
+        result.push({ ...diff })
         return result
       }, [])
       .reverse()
@@ -208,7 +163,7 @@ export namespace Timeline {
     }
 
     if (!groupProcess) return rows
-    const projected = webProcessRows(rows, assistantPartRefs, imageReads)
+    const projected = webProcessRows(rows, assistantPartRefs, content.imageReads)
     const answer = assistantPartRefs.findLast(
       ({ part }) => part.type === "text" && !!part.text.trim() && !isWebMemoryNotification(part),
     )
@@ -223,6 +178,71 @@ export namespace Timeline {
         }),
       )
     return projected
+  }
+
+  export function assistantContentRows(
+    userMessageID: string,
+    assistantMessages: AssistantMessage[],
+    getMessageParts: (messageID: string) => Part[],
+    showReasoning: boolean,
+    groupProcess: boolean,
+    compaction: boolean,
+  ) {
+    const rows: (TimelineRow.AssistantPart | TimelineRow.TurnDivider)[] = []
+    const interruptedMessageIndex = assistantMessages.findIndex((message) => message.error?.name === "MessageAbortedError")
+    const assistantPartRefs = assistantMessages.flatMap((message, messageIndex) =>
+      getMessageParts(message.id)
+        .filter((part) => renderable(part, showReasoning))
+        .filter(
+          (part) => !groupProcess || ((!webAgentPart(part) || webAgentActivity(part)) && !isWebCompactionContext(part)),
+        )
+        .map((part) => ({ messageID: message.id, messageIndex, part })),
+    )
+    const imageReads = new Set(
+      groupProcess ? assistantPartRefs.filter(({ part }) => webReadImages(part).length).map(({ part }) => part) : [],
+    )
+    const group = (refs: typeof assistantPartRefs) => groupParts(refs, (part) => imageReads.has(part))
+    const assistantItems =
+      interruptedMessageIndex !== -1 && !compaction
+        ? [
+            ...group(assistantPartRefs.filter((ref) => ref.messageIndex <= interruptedMessageIndex)).map(
+              (group) => ({
+                type: "part" as const,
+                group,
+              }),
+            ),
+            { type: "interrupted" as const },
+            ...group(assistantPartRefs.filter((ref) => ref.messageIndex > interruptedMessageIndex)).map(
+              (group) => ({
+                type: "part" as const,
+                group,
+              }),
+            ),
+          ]
+        : group(assistantPartRefs).map((group) => ({ type: "part" as const, group }))
+    let assistantGroupIndex = 0
+    assistantItems.forEach((item) => {
+      if (item.type === "interrupted") {
+        rows.push(
+          new TimelineRow.TurnDivider({
+            userMessageID,
+            label: "interrupted",
+          }),
+        )
+        return
+      }
+
+      rows.push(
+        new TimelineRow.AssistantPart({
+          userMessageID,
+          group: item.group,
+          previousAssistantPart: assistantGroupIndex > 0,
+        }),
+      )
+      assistantGroupIndex += 1
+    })
+
+    return { rows, refs: assistantPartRefs, imageReads }
   }
 
   function isSummaryDiff(value: SnapshotFileDiff): value is SummaryDiff {

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { Path } from "@stodex-ai/sdk/v2/client"
-import { webDirectoryAllowsChat, webDirectoryStatus } from "./web-directory-status"
+import { projectHasDirectory, webDirectoryAllowsChat, webDirectoryStatus } from "./web-directory-status"
 
 const path = (directory: string, directoryStatus?: Path["directoryStatus"]): Path => ({
   directory,
@@ -11,6 +11,14 @@ const path = (directory: string, directoryStatus?: Path["directoryStatus"]): Pat
   state: "D:/state",
   config: "D:/config",
   plans: "D:/plans",
+})
+
+test("project matching recognises Windows aliases of either checkout without conflating unrelated directories", () => {
+  const project = { worktree: "D:\\Project", sandboxes: ["D:\\Worktrees\\Task"] }
+  expect(projectHasDirectory(project, "d:/project/")).toBe(true)
+  expect(projectHasDirectory(project, "D:/worktrees/TASK")).toBe(true)
+  expect(projectHasDirectory(project, "E:/project")).toBe(false)
+  expect(projectHasDirectory({ worktree: "/work/Project" }, "/work/project")).toBe(false)
 })
 
 test("known unavailable directory states retain their distinct reason", () => {

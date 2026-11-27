@@ -1,3 +1,4 @@
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import type { ParentProps } from "solid-js"
 import { Root, Portal, Overlay, Content, Title, Description, CloseButton } from "@kobalte/core/dialog"
 import { Show } from "solid-js"
@@ -35,7 +36,7 @@ export function WorkbenchSheet(props: ParentProps<{
           >
             <header>
               <Title as="h2">{props.title}</Title>
-              <CloseButton aria-label={props.closeLabel ?? t("cancel")}>×</CloseButton>
+              <CloseButton aria-label={props.closeLabel ?? t("cancel")}><InterfaceIcon name="x" size={14} /></CloseButton>
             </header>
             <Show when={props.description}>{(text) => <Description class="wb-sheet-description">{text()}</Description>}</Show>
             {props.children}

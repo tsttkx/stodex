@@ -53,6 +53,19 @@ export const markInstanceForReload = (ctx: InstanceContext, next: InstanceStore.
     )
   })
 
+// Resource forms immediately read the live catalog after saving. Run the teardown past the
+// handler boundary, but finish it before that client can issue its follow-up request.
+export const refreshResourcesBeforeResponse = (ctx: InstanceContext, scope: "global" | "project", catalogs: Effect.Effect<void>) =>
+  Effect.gen(function* () {
+    const marked = yield* mark(ctx)
+    const refresh = scope === "global"
+      ? disposeAllInstancesAndEmitGlobalDisposed({ afterConfigChange: true })
+      : marked.store.dispose(ctx)
+    return yield* HttpEffect.appendPreResponseHandler((_request, response) =>
+      Effect.as(Effect.uninterruptible(marked.bridge.run(Effect.andThen(refresh, catalogs))), response),
+    )
+  })
+
 export const disposeMiddleware: HttpMiddleware.HttpMiddleware = (effect) =>
   Effect.gen(function* () {
     const response = yield* effect
@@ -63,7 +76,7 @@ export const disposeMiddleware: HttpMiddleware.HttpMiddleware = (effect) =>
     yield* Effect.uninterruptible(
       marked.bridge.run(
         marked.global
-          ? disposeAllInstancesAndEmitGlobalDisposed({ swallowErrors: true })
+          ? disposeAllInstancesAndEmitGlobalDisposed({ swallowErrors: true, afterConfigChange: true })
           : marked.store.dispose(marked.ctx),
       ),
     ).pipe(Effect.catchCause((cause) => Effect.logWarning("instance disposal failed", { cause })))

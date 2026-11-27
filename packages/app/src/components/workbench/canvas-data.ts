@@ -3,10 +3,11 @@ import { useQuery, useQueryClient } from "@tanstack/solid-query"
 import { createContext, createEffect, createMemo, onCleanup, useContext, type Accessor } from "solid-js"
 import { createStore } from "solid-js/store"
 import type { DirectorySDK } from "@/context/sdk"
+import type { ServerSDK } from "@/context/server-sdk"
 import { Persist, persisted } from "@/utils/persist"
 
-export function canvasItemsKey(sdk: Pick<DirectorySDK, "scope" | "directory">) {
-  return [sdk.scope, sdk.directory, "canvas-workflow-items"] as const
+export function canvasItemsKey(sdk: Pick<DirectorySDK, "scope">) {
+  return [sdk.scope, "canvas-workflow-items"] as const
 }
 
 export async function loadCanvasItems(client: StodexClient, signal: AbortSignal) {
@@ -26,7 +27,7 @@ export async function loadCanvasItems(client: StodexClient, signal: AbortSignal)
 const isUnpublished = (item: WorkbenchSummary) => item.revision !== item.publishedRevision
 const unreadKey = (value: { id: string; revision: string }) => `${value.id}@${value.revision}`
 
-export function createCanvasActivity(sdk: DirectorySDK) {
+export function createCanvasActivity(sdk: DirectorySDK, server: ServerSDK) {
   const cache = useQueryClient()
   const items = useQuery(() => ({
     queryKey: canvasItemsKey(sdk),
@@ -34,10 +35,13 @@ export function createCanvasActivity(sdk: DirectorySDK) {
     staleTime: 10_000,
     retry: false,
   }))
+  // The conversation reads this optional activity while rendering its own messages.
+  // Reading a pending Solid Query resource would suspend the entire transcript.
+  const itemList = createMemo(() => items.isSuccess ? items.data : [])
   const runs = useQuery(() => {
     // The items and runs load independently. Track the first item in the options
     // accessor so an initially empty run list starts polling as soon as it can run.
-    const idleInterval = items.data?.length ? 6000 : false
+    const idleInterval = itemList().length ? 6000 : false
     return {
       queryKey: [sdk.scope, sdk.directory, "canvas-workflow-runs"],
       queryFn: async ({ signal }) =>
@@ -47,33 +51,51 @@ export function createCanvasActivity(sdk: DirectorySDK) {
       retry: false,
     }
   })
-  const [seen, setSeen] = persisted(
+  const [seen, setSeen, , localReady] = persisted(
     Persist.serverWorkspace(sdk.scope, sdk.directory, "canvas-workflow-seen"),
     createStore<{ values: string[] }>({ values: [] }),
   )
+  const [templates, setTemplates, , sharedReady] = persisted(
+    Persist.serverGlobal(sdk.scope, "canvas-template-seen"),
+    createStore<{ values: string[] }>({ values: [] }),
+  )
+  createEffect(() => {
+    if (!localReady() || !sharedReady()) return
+    const previous = seen.values.filter(key => key.includes("@") && !templates.values.includes(key))
+    if (previous.length) setTemplates("values", values => [...values, ...previous])
+  })
+  const templateKeys = createMemo(() => new Set(templates.values))
   const seenKeys = createMemo(() => new Set(seen.values))
   const mark = (key: string) => {
     if (!seenKeys().has(key)) setSeen("values", (keys) => [...keys, key])
   }
-  const drafts = createMemo(() => (items.data ?? []).filter(isUnpublished))
-  const running = createMemo(() => (runs.data ?? []).filter(ongoing))
-  const finished = createMemo(() => (runs.data ?? []).filter((run) => !ongoing(run)))
-  const itemUnread = (item: WorkbenchSummary) => !seenKeys().has(unreadKey(item))
+  const runList = createMemo(() => runs.isSuccess ? runs.data : [])
+  const drafts = createMemo(() => itemList().filter(isUnpublished))
+  const running = createMemo(() => runList().filter(ongoing))
+  const finished = createMemo(() => runList().filter((run) => !ongoing(run)))
+  const itemUnread = (item: WorkbenchSummary) => !templateKeys().has(unreadKey(item)) && !seenKeys().has(unreadKey(item))
   const runUnread = (run: DynamicWorkflowRunProgress) => !ongoing(run) && !seenKeys().has(run.runId)
   const count = createMemo(() => new Set([
     ...drafts().map((item) => item.id),
     ...running().flatMap((run) => run.canvas ? [run.canvas.itemID] : []),
   ]).size)
-  const unread = createMemo(() => (items.data ?? []).some(itemUnread) || finished().some(runUnread))
+  const unread = createMemo(() => itemList().some(itemUnread) || finished().some(runUnread))
 
   createEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined
-    const stop = sdk.event.on("file.watcher.updated", (event) => {
-      if (!event.properties.file.replaceAll("\\", "/").includes("/.stodex/workspace/")) return
+    let localChange = false
+    const stop = server.event.listen((event) => {
+      if (event.details.type !== "file.watcher.updated") return
+      const file = event.details.properties.file.replaceAll("\\", "/")
+      if (!file.includes("/.stodex/workspace/")) return
+      const shared = file.includes("/workbench/.stodex/workspace/items/")
+      if (!shared && event.name !== sdk.directory) return
+      localChange ||= !shared
       clearTimeout(timer)
       timer = setTimeout(() => {
         void cache.invalidateQueries({ queryKey: canvasItemsKey(sdk) })
-        void runs.refetch()
+        if (localChange) void runs.refetch()
+        localChange = false
       }, 120)
     })
     onCleanup(() => {
@@ -87,13 +109,16 @@ export function createCanvasActivity(sdk: DirectorySDK) {
     drafts,
     running,
     finished,
-    items: () => items.data ?? [],
-    runs: () => runs.data ?? [],
+    items: itemList,
+    runs: runList,
     count,
     unread,
     itemUnread,
     runUnread,
-    markItem: (item: WorkbenchSummary) => mark(unreadKey(item)),
+    markItem: (item: WorkbenchSummary) => {
+      const key = unreadKey(item)
+      if (!templateKeys().has(key)) setTemplates("values", values => [...values, key])
+    },
     markRun: (run: DynamicWorkflowRunProgress) => { if (!ongoing(run)) mark(run.runId) },
     loading: () => items.isPending || runs.isPending,
     error: () => items.isError || runs.isError,

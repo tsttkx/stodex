@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test"
 import { writeFile } from "node:fs/promises"
 import type { Workbench } from "@stodex-ai/schema/workbench"
-import { assistantMessage, sessionID, setupTimeline, textPart, userMessage, userText } from "../performance/timeline-stability/fixture"
+import { assistantMessage, messageUpdated, partUpdated, sessionID, setupTimeline, textPart, userMessage, userText } from "../performance/timeline-stability/fixture"
 
 test("conversation workflow notices have a visible disclosure and exclude drafts created from the global page", async ({ page }, info) => {
   const items: Workbench.Item[] = [{
@@ -22,6 +22,17 @@ test("conversation workflow notices have a visible disclosure and exclude drafts
     },
   }]
   const saves: Workbench.Save[] = []
+  const reply = assistantMessage([textPart("prt_canvas_notice_answer", "已建立交付工作流。")])
+  const fixture = await setupTimeline(page, {
+    messages: [
+      userMessage([userText("核对一下交付清单")]),
+      assistantMessage([textPart("prt_before_workflow", "先检查交付清单。")], { id: "msg_before_workflow", created: items[0].createdAt - 100 }),
+      reply,
+    ],
+    locale: "zh",
+    viewport: { width: 1120, height: 800 },
+    settings: { newLayoutDesigns: true },
+  })
   await page.route((url) => url.pathname.startsWith("/web/workbench"), async (route) => {
     const url = new URL(route.request().url())
     if (url.pathname.endsWith("/runs")) return route.fulfill({ json: { runs: [] } })
@@ -49,20 +60,30 @@ test("conversation workflow notices have a visible disclosure and exclude drafts
     })
     return route.fulfill({ json: items.find((entry) => entry.id === url.searchParams.get("id")) })
   })
-  await setupTimeline(page, {
-    messages: [
-      userMessage([userText("核对一下交付清单")]),
-      assistantMessage([textPart("prt_canvas_notice_answer", "已建立交付工作流。")]),
-    ],
-    locale: "zh",
-    viewport: { width: 1120, height: 800 },
-    settings: { newLayoutDesigns: true },
-  })
+  await page.reload()
+  await fixture.transport.waitForConnection()
   const timeline = page.locator('[data-component="session-timeline"]')
   const card = timeline.locator(`[data-canvas-card="${items[0].id}"]`)
   const disclosure = card.locator(".canvas-card-heading")
   const opening = card.getByRole("button", { name: "打开画布", exact: true })
   await expect(disclosure).toBeVisible()
+  const before = timeline.getByText("先检查交付清单。", { exact: true })
+  const after = timeline.getByText("已建立交付工作流。", { exact: true })
+  await expect(before).toBeVisible()
+  await expect(after).toBeVisible()
+  const y = (element: typeof card) => element.evaluate((el) => el.getBoundingClientRect().top)
+  const top = await y(disclosure)
+  expect(await y(before)).toBeLessThan(top)
+  expect(await y(after)).toBeLessThan(top)
+  // Hydration can restore the completion reply to its own notification turn.
+  const notice = userMessage([userText("<task-notification><task-id>run_1</task-id><status>completed</status><summary>工作流已结束</summary></task-notification>")], {
+    id: "msg_workflow_notification_1", created: items[0].createdAt + 100,
+  })
+  await fixture.send(messageUpdated(notice.info))
+  await fixture.send(partUpdated(notice.parts[0]))
+  await fixture.send(messageUpdated({ ...reply.info, parentID: notice.info.id }))
+  await expect(timeline.locator('[data-timeline-key^="assistant-part:msg_workflow_notification_1:"]').getByText("已建立交付工作流。")).toBeVisible()
+  expect(Math.abs(await y(disclosure) - top)).toBeLessThanOrEqual(2)
   await page.mouse.move(0, 0)
   const closed = await disclosure.evaluate((el) => {
     const arrow = el.querySelector(".canvas-card-chevron")!

@@ -3,7 +3,7 @@ import { base64Encode } from "@stodex-ai/core/util/encode"
 import { fixture } from "../smoke/session-timeline.fixture"
 import { assistantMessage, session, textPart, userMessage, userText } from "../performance/timeline-stability/fixture"
 
-const serverA = fixture.serverKey
+const serverA = process.env.PLAYWRIGHT_CANONICAL_SERVER ?? fixture.serverKey
 const serverB = `http://127.0.0.1:${Number(new URL(serverA).port) + 1}`
 const sessionID = "ses_unknown_server_shared"
 const draftID = "draft_unknown_server"
@@ -51,13 +51,13 @@ test("a failed target health check keeps the original link and never adopts defa
   await expect(recovery(page).getByText("Could not connect to server", { exact: true })).toBeVisible()
   await expect(page).toHaveURL(new RegExp(`${href(serverB)}$`))
   await expect(recovery(page).getByLabel("Server address")).toHaveValue(serverB)
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("stodex.global.dat:server") ?? "{}").list)).toEqual(
-    [],
-  )
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("stodex.global.dat:server") ?? "{}").list)).toEqual([
+    serverA,
+  ])
   expect(state.targetReads(serverA)).toEqual([])
   expect(state.targetReads(serverB)).toEqual([])
   await recovery(page).getByLabel("Username (optional)", { exact: true }).press("Escape")
-  await expect(page).toHaveURL(/\/$/)
+  await expect(page).toHaveURL(/(?:\/$|\/new-session(?:\?|$))/)
   await page.goto(href(serverB))
   await expect(recovery(page).getByRole("button", { name: "Add server", exact: true })).toBeVisible()
   expect(state.errors).toEqual([])
@@ -97,7 +97,7 @@ for (const [label, segment] of [
     expect(state.targetReads(serverA)).toEqual([])
     expect(state.targetReads(serverB)).toEqual([])
     await recovery(page).getByRole("link", { name: "Go to home" }).click()
-    await expect(page).toHaveURL(/\/$/)
+    await expect(page).toHaveURL(/(?:\/$|\/new-session(?:\?|$))/)
     expect(state.errors).toEqual([])
   })
 }
@@ -181,16 +181,22 @@ test("explicitly deleting a registered server still removes its draft and persis
     .getByRole("button", { name: "More options", exact: true })
     .click()
   await page.getByRole("menuitem", { name: "Delete", exact: true }).click()
-  await expect(page).toHaveURL(/\/$/)
+  await expect(page).toHaveURL(/\/(?:new-session(?:\?.*)?)?$/)
   await expect
     .poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("stodex.window.browser.dat:tabs") ?? "[]")))
-    .toEqual([])
+    .not.toContainEqual(expect.objectContaining({ server: serverB }))
   await expect
-    .poll(() => page.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith("stodex.draft."))))
-    .toEqual([])
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("stodex.global.dat:server") ?? "{}").list)).toEqual(
-    [],
-  )
+    .poll(() =>
+      page.evaluate(() =>
+        Object.entries(localStorage).some(
+          ([key, value]) => key.startsWith("stodex.draft.") && value.includes("Retained draft removal audit"),
+        ),
+      ),
+    )
+    .toBe(false)
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("stodex.global.dat:server") ?? "{}").list)).toEqual([
+    serverA,
+  ])
   await page.reload()
   await expect(recovery(page)).toHaveCount(0)
   expect(state.errors).toEqual([])
@@ -323,7 +329,11 @@ async function setup(
       if (sessionStorage.getItem("unknown-server-route-initialized")) return
       sessionStorage.setItem("unknown-server-route-initialized", "true")
       localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } }))
-      localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: registered ? [serverB] : [] }))
+      localStorage.setItem(
+        "stodex.global.dat:server",
+        JSON.stringify({ list: registered ? [serverA, serverB] : [serverA] }),
+      )
+      localStorage.setItem("stodex.settings.dat:defaultServerUrl", serverA)
       localStorage.setItem(
         "stodex.window.browser.dat:tabs",
         JSON.stringify(

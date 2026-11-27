@@ -9,6 +9,7 @@ import { ModelV2 } from "@stodex-ai/core/model"
 import { PluginV2 } from "@stodex-ai/core/plugin"
 import { PluginHost } from "@stodex-ai/core/plugin/host"
 import { ProviderV2 } from "@stodex-ai/core/provider"
+import { ConfigMigrateV1 } from "@stodex-ai/core/v1/config/migrate"
 import { LLM } from "@stodex-ai/llm"
 import { LLMClient, RequestExecutor } from "@stodex-ai/llm/route"
 import { SessionRunnerModel } from "@stodex-ai/core/session/runner/model"
@@ -97,6 +98,26 @@ function request(headers: Record<string, string>, variant?: string) {
 const decode = Schema.decodeUnknownSync(Config.Info)
 
 describe("ConfigProviderPlugin.Plugin", () => {
+  it.effect("retains the selected video task for a custom provider after resolving transport defaults", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Catalog.Service
+      const info = Schema.decodeUnknownSync(Config.Info)(ConfigMigrateV1.migrate({
+        provider: {
+          studio: {
+            npm: "@ai-sdk/openai-compatible",
+            options: { baseURL: "https://studio.example/v1", apiKey: "test-key" },
+            models: { "shot-maker": { name: "Shot Maker", compat: { stodexTask: "video" } } },
+          },
+        },
+      }))
+      yield* addPlugin(Config.Service.of({
+        entries: () => Effect.succeed([new Config.Document({ type: "document", info })]),
+      }))
+      const model = (yield* catalog.model.available()).find(row => row.id === "shot-maker")
+      expect(model?.compat?.stodexTask).toBe("video")
+    }),
+  )
+
   for (const apiFormat of ["openai_chat", "openai_responses", "anthropic_messages"] as const) {
     it.effect(`normalizes configured default effort into the ${apiFormat} request without rewriting the model`, () =>
       Effect.gen(function* () {

@@ -24,6 +24,14 @@ function assistant(
   } as unknown as SessionMessage.Assistant
 }
 
+test("only a measured zero survives a provider response without positive token counts", () => {
+  const zero = { input: 0, output: 0, reasoning: 0, read: 0, write: 0 }
+  expect(AgentUsage.isMeasured(assistant("failed", zero))).toBe(false)
+  expect(AgentUsage.isMeasured(assistant("unknown", zero, false))).toBe(false)
+  expect(AgentUsage.isMeasured(assistant("reported", zero, true))).toBe(true)
+  expect(AgentUsage.isMeasured(assistant("legacy", { ...zero, output: 2 }))).toBe(true)
+})
+
 test("agent usage follows Claude Code's latest-input and cumulative-output accounting", () => {
   const usage = AgentUsage.summarize([
     assistant("msg_first", { input: 300, output: 80, reasoning: 20, read: 600, write: 100 }, true),

@@ -7,6 +7,8 @@
 
 # Customizing Stodex
 
+When the user asks in chat to create a personal Stodex plugin, call `publish_plugin` with the finished content. It puts the result in Marketplace → Personal. A skill carries instructions, a prompt is a slash command template accepting `$ARGUMENTS`, and an agent is a delegatable subagent. Use the same stable plugin ID and display metadata to add new resources in a later chat. The installed resource name is `plugin-id:resource-name`. For a code plugin, write the working package in the project and publish its directory with `source`. Report publication after the tool succeeds. Installation is a separate action.
+
 Stodex validates its own config strictly and refuses to start when a field
 is wrong. The shapes below cover the common surface area, but they are a
 **summary, not the source of truth**.

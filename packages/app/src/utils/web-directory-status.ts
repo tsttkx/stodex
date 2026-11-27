@@ -11,7 +11,12 @@ export function webDirectoryAllowsChat(path: Path, directory: string) {
   return status === "available" || status === "missing"
 }
 
-function directoryIdentity(directory: string) {
+export function directoryIdentity(directory: string) {
   const key = pathKey(directory)
   return /^[a-z]:/i.test(key) || key.startsWith("//") ? key.toLowerCase() : key
+}
+
+export function projectHasDirectory(project: { worktree: string; sandboxes?: readonly string[] }, directory: string) {
+  const key = directoryIdentity(directory)
+  return directoryIdentity(project.worktree) === key || !!project.sandboxes?.some((sandbox) => directoryIdentity(sandbox) === key)
 }

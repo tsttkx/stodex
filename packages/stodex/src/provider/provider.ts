@@ -204,6 +204,7 @@ export type DefaultModelError = ModelNotFoundError | NoProvidersError | NoModels
 export type Error = ModelNotFoundError | InitError | NoProvidersError | NoModelsError
 
 export interface Interface {
+  readonly reload: () => Effect.Effect<void>
   readonly list: () => Effect.Effect<Record<ProviderV2.ID, Info>>
   readonly getProvider: (providerID: ProviderV2.ID) => Effect.Effect<Info>
   readonly getModel: (providerID: ProviderV2.ID, modelID: ModelV2.ID) => Effect.Effect<Model, ModelNotFoundError>
@@ -375,6 +376,7 @@ export const node = LayerNode.deferred({
   },
   proxy: (service) =>
     Service.of({
+      reload: () => service.pipe(Effect.flatMap((value) => value.reload())),
       list: () => service.pipe(Effect.flatMap((value) => value.list())),
       getProvider: (id) => service.pipe(Effect.flatMap((value) => value.getProvider(id))),
       getModel: (providerID, modelID) => service.pipe(Effect.flatMap((value) => value.getModel(providerID, modelID))),

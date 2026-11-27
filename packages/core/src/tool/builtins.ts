@@ -10,6 +10,7 @@ import { GrepTool } from "./grep"
 import { QuestionTool } from "./question"
 import { ReadTool } from "./read"
 import { SkillTool } from "./skill"
+import { PublishPluginTool } from "./publish-plugin"
 import { TodoWriteTool } from "./todowrite"
 import { PlanExitTool } from "./plan-exit"
 import { PlanEnterTool } from "./plan-enter"
@@ -34,6 +35,7 @@ import { CronDeleteTool } from "./cron-delete"
 import { CronListTool } from "./cron-list"
 import { GoalTool } from "./goal"
 import { ListAgentsTool } from "./list-agents"
+import { CallModelTool } from "./call-model"
 import { WorktreeTool } from "./worktree"
 
 /**
@@ -62,6 +64,7 @@ export const node = makeLocationNode({
     QuestionTool.node,
     ReadTool.node,
     SkillTool.node,
+    PublishPluginTool.node,
     TodoWriteTool.node,
     PlanExitTool.node,
     PlanEnterTool.node,
@@ -86,6 +89,7 @@ export const node = makeLocationNode({
     CronListTool.node,
     GoalTool.node,
     ListAgentsTool.node,
+    CallModelTool.node,
     WorktreeTool.node,
   ],
 })

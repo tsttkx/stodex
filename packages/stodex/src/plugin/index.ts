@@ -29,6 +29,9 @@ import { parsePluginSpecifier, readPluginId, readV1Plugin, resolvePluginId } fro
 import { registerAdapter } from "@/control-plane/adapters"
 import type { WorkspaceAdapter } from "@/control-plane/types"
 import { RuntimeFlags } from "@/effect/runtime-flags"
+import { Global } from "@stodex-ai/core/global"
+import { personalPluginId } from "@stodex-ai/core/plugin/marketplace"
+import { ConfigPlugin } from "@/config/plugin"
 import { EventV2Bridge } from "@/event-v2-bridge"
 
 type State = {
@@ -180,9 +183,9 @@ const layer = Layer.effect(
           if (init._tag === "Some") hooks.push(init.value)
         }
 
-        const plugins = flags.pure ? [] : (cfg.plugin_origins ?? [])
-        if (flags.pure && cfg.plugin_origins?.length) {
-        }
+        const plugins = flags.pure ? [] : (cfg.plugin_origins ?? []).filter((origin) =>
+          !personalPluginId(Global.make().data, ConfigPlugin.pluginSpecifier(origin.spec)),
+        )
         if (plugins.length) yield* config.waitForDependencies()
 
         const loaded = yield* Effect.promise(() =>

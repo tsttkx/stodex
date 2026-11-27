@@ -47,6 +47,7 @@ async function setup(page: Page, options: { busy?: boolean; fail?: boolean; dela
   )
   await page.addInitScript(
     ({ server, id }) => {
+      localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [server] }))
       if (!localStorage.getItem("settings.v3"))
         localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } }))
       localStorage.setItem(
@@ -69,7 +70,7 @@ async function openSettings(page: Page) {
 test("general switches have accessible names and preserve local choices after reload", async ({ page }) => {
   await setup(page)
   await openSettings(page)
-  for (const control of await page.getByRole("dialog").getByRole("switch").all())
+  for (const control of await page.locator(".settings-v2-dialog, .settings-v2-page").getByRole("switch").all())
     await expect(control).toHaveAccessibleName(/\S/)
   const toggle = page.locator('[data-action="settings-feed-reasoning-summaries"]').getByRole("switch")
   const before = await toggle.isChecked()
@@ -145,8 +146,9 @@ test("busy queue preference survives reload, defers provider admission, and Stee
   await openSettings(page)
   await page.locator('[data-web-setting="busySend"]').getByRole("button").click()
   await page.getByRole("option", { name: "Queue", exact: true }).click()
-  await page.getByRole("dialog", { name: "Settings" }).getByRole("button", { name: "Close", exact: true }).click()
-  await expect(page.getByRole("dialog", { name: "Settings" })).toHaveCount(0)
+  await expect(page.locator('[data-web-setting="busySend"]').getByRole("button")).toBeFocused()
+  await page.keyboard.press("Escape")
+  await expect(page.locator(".settings-v2-page")).toHaveCount(0)
   await page.reload()
   await openSettings(page)
   await expect(page.locator('[data-web-setting="busySend"]').getByRole("button")).toContainText("Queue")
@@ -168,8 +170,9 @@ test("busy queue drains at idle and immediate mode admits a follow-up while busy
   await openSettings(page)
   await page.locator('[data-web-setting="busySend"]').getByRole("button").click()
   await page.getByRole("option", { name: "Queue", exact: true }).click()
-  await page.getByRole("dialog", { name: "Settings" }).getByRole("button", { name: "Close", exact: true }).click()
-  await expect(page.getByRole("dialog", { name: "Settings" })).toHaveCount(0)
+  await expect(page.locator('[data-web-setting="busySend"]').getByRole("button")).toBeFocused()
+  await page.keyboard.press("Escape")
+  await expect(page.locator(".settings-v2-page")).toHaveCount(0)
   const editor = page.locator('[data-component="prompt-input"]')
   await editor.fill("Wait until idle.")
   await editor.press("Enter")
@@ -184,8 +187,9 @@ test("busy queue drains at idle and immediate mode admits a follow-up while busy
   await openSettings(page)
   await page.locator('[data-web-setting="busySend"]').getByRole("button").click()
   await page.getByRole("option", { name: "Inject into current turn", exact: true }).click()
-  await page.getByRole("dialog", { name: "Settings" }).getByRole("button", { name: "Close", exact: true }).click()
-  await expect(page.getByRole("dialog", { name: "Settings" })).toHaveCount(0)
+  await expect(page.locator('[data-web-setting="busySend"]').getByRole("button")).toBeFocused()
+  await page.keyboard.press("Escape")
+  await expect(page.locator(".settings-v2-page")).toHaveCount(0)
   await state.transport.send({
     directory: fixture.directory,
     payload: { type: "session.status", properties: { sessionID: fixture.sourceID, status: { type: "busy" } } },
@@ -197,7 +201,9 @@ test("busy queue drains at idle and immediate mode admits a follow-up while busy
   await expect(page.locator('[data-component="session-followup-dock"]')).toHaveCount(0)
 })
 
-test("default queue steers an attached row once, preserves the active run on error and drains the rest in order", async ({ page }, info) => {
+test("default queue steers an attached row once, preserves the active run on error and drains the rest in order", async ({
+  page,
+}, info) => {
   const state = await setup(page, { busy: true })
   const editor = page.locator('[data-component="prompt-input"]')
   const dock = page.locator('[data-component="session-followup-dock"]')
@@ -208,7 +214,7 @@ test("default queue steers an attached row once, preserves the active run on err
   page.on("request", (request) => {
     if (/\/(interrupt|abort|stop)$/.test(new URL(request.url()).pathname)) interrupts.push(request.url())
   })
-  await page.route(`**/api/session/${fixture.sourceID}/prompt*`, async route => {
+  await page.route(`**/api/session/${fixture.sourceID}/prompt*`, async (route) => {
     requests.push(route.request().postDataJSON())
     if (requests.length === 1) return route.fulfill({ status: 503, json: { message: "Try again" } })
     if (requests.length === 2) await state.gate.promise
@@ -217,10 +223,17 @@ test("default queue steers an attached row once, preserves the active run on err
   for (const text of ["First queued", "Second with screenshot", "Third queued", "Remove me"]) {
     await editor.fill(text)
     if (text.startsWith("Second")) {
-      await page.locator('input[type="file"][multiple]').first().setInputFiles({
-        name: "layout.png", mimeType: "image/png",
-        buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2iV8AAAAASUVORK5CYII=", "base64"),
-      })
+      await page
+        .locator('input[type="file"][multiple]')
+        .first()
+        .setInputFiles({
+          name: "layout.png",
+          mimeType: "image/png",
+          buffer: Buffer.from(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2iV8AAAAASUVORK5CYII=",
+            "base64",
+          ),
+        })
       await expect(page.locator('[data-component="prompt-attachment"]').first()).toBeVisible()
     }
     await editor.press("Enter")
@@ -242,7 +255,10 @@ test("default queue steers an attached row once, preserves the active run on err
   state.gate.resolve()
   await expect(row("Second")).toHaveCount(0)
   expect(requests[1].id).toBe(requests[0].id)
-  expect(requests[1]).toMatchObject({ delivery: "steer", prompt: { text: "Second with screenshot", files: [{ name: "layout.png" }] } })
+  expect(requests[1]).toMatchObject({
+    delivery: "steer",
+    prompt: { text: "Second with screenshot", files: [{ name: "layout.png" }] },
+  })
   await expect(dock.locator(".queue-text")).toHaveText(["First queued", "Third queued"])
   for (const [index, text] of ["First queued", "Third queued"].entries()) {
     await state.transport.send({
@@ -264,7 +280,7 @@ test.describe("Chinese message queue", () => {
     const state = await setup(page, { busy: true })
     const editor = page.locator('[data-component="prompt-input"]')
     const dock = page.locator('[data-component="session-followup-dock"]')
-    const composer = page.locator('form').filter({ has: editor })
+    const composer = page.locator("form").filter({ has: editor })
     const sidebar = (await page.locator(".web-sidebar-actions").boundingBox())!
     const screenshot = await page.screenshot({ clip: { x: sidebar.x, y: sidebar.y, width: 240, height: 240 } })
     const messages = [
@@ -276,7 +292,9 @@ test.describe("Chinese message queue", () => {
     for (const [index, message] of messages.entries()) {
       await editor.fill(message)
       if (index !== 1) {
-        await composer.locator('input[type=file]').setInputFiles({ name: "界面截图.png", mimeType: "image/png", buffer: screenshot })
+        await composer
+          .locator("input[type=file]")
+          .setInputFiles({ name: "界面截图.png", mimeType: "image/png", buffer: screenshot })
         await expect(composer.locator('[data-component="prompt-attachment"]')).toBeVisible()
       }
       await editor.press("Enter")
@@ -286,9 +304,15 @@ test.describe("Chinese message queue", () => {
     const form = (await composer.boundingBox())!
     expect(tray.x - form.x).toBeCloseTo(14, 0)
     expect(form.y - (tray.y + tray.height)).toBeCloseTo(-15, 0)
-    await page.screenshot({ path: info.outputPath("消息队列.png"), clip: {
-      x: form.x - 3, y: tray.y - 5, width: form.width + 6, height: form.y + form.height - tray.y + 10,
-    } })
+    await page.screenshot({
+      path: info.outputPath("消息队列.png"),
+      clip: {
+        x: form.x - 3,
+        y: tray.y - 5,
+        width: form.width + 6,
+        height: form.y + form.height - tray.y + 10,
+      },
+    })
     const attached = dock.getByRole("listitem").filter({ hasText: messages[3]! })
     const more = attached.getByRole("button", { name: "更多选项" })
     await more.click()
@@ -298,9 +322,16 @@ test.describe("Chinese message queue", () => {
     const menuBox = (await menu.boundingBox())!
     expect(menuBox.y).toBeGreaterThanOrEqual(triggerBox.y + triggerBox.height)
     expect(menuBox.x + menuBox.width).toBeCloseTo(triggerBox.x + triggerBox.width, 0)
-    await page.screenshot({ path: info.outputPath("消息队列菜单.png"), animations: "disabled", clip: {
-      x: form.x - 3, y: tray.y - 5, width: form.width + 6, height: form.y + form.height - tray.y + 10,
-    } })
+    await page.screenshot({
+      path: info.outputPath("消息队列菜单.png"),
+      animations: "disabled",
+      clip: {
+        x: form.x - 3,
+        y: tray.y - 5,
+        width: form.width + 6,
+        height: form.y + form.height - tray.y + 10,
+      },
+    })
     await page.keyboard.press("Escape")
     await expect(more).toBeFocused()
     await page.setViewportSize({ width: 420, height: 740 })
@@ -334,7 +365,8 @@ test.describe("Chinese message queue", () => {
     await attached.getByRole("button", { name: "引导", exact: true }).click()
     await expect.poll(() => state.prompts).toHaveLength(2)
     expect(state.prompts[1]).toMatchObject({
-      delivery: "steer", prompt: { text: messages[3] + "，带上附件", files: [{ name: "界面截图.png" }] },
+      delivery: "steer",
+      prompt: { text: messages[3] + "，带上附件", files: [{ name: "界面截图.png" }] },
     })
     await expect(dock.locator(".queue-text")).toHaveText([messages[1]!, messages[2]!, "折叠时追加的消息"])
   })

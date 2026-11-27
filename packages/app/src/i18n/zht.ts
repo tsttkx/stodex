@@ -3,6 +3,11 @@ import { dict as en } from "./en"
 type Keys = keyof typeof en
 
 export const dict = {
+  "web.response.like": "讚",
+  "web.response.dislike": "倒讚",
+  "web.response.share": "分享回覆",
+  "web.response.download": "另存為 Markdown",
+  "web.response.copyLocation": "複製這則回覆的本機連結",
   // Keep new Web labels available until their locale translations are supplied.
   "web.header.archivedChats": "Archived chats",
   "web.header.restoreChat": "Restore chat",
@@ -61,6 +66,14 @@ export const dict = {
   "web.activity.fileSingle": "Inspected a file",
   "web.activity.editSingle": "Edited a file",
   "web.activity.browser": "Used browser",
+  "web.activity.computer": "電腦操控",
+  "web.activity.computer.prepare": "準備電腦操控",
+  "web.activity.computer.windows": "查看視窗列表",
+  "web.activity.computer.inspect": "查看視窗控制項",
+  "web.activity.computer.move": "移動滑鼠",
+  "web.activity.computer.click": "點擊控制項",
+  "web.activity.computer.type": "輸入文字",
+  "web.activity.computer.capture": "擷取視窗",
   "web.activity.separator": ", ",
   "web.activity.agentsStarted": "{{names}} started working",
   "web.subagents.unavailable": "This subagent is unavailable in this session.",
@@ -1122,7 +1135,6 @@ export const dict = {
   "home.sessions.group.today": "今天",
   "home.sessions.group.yesterday": "昨天",
   "home.sessions.group.older": "更早",
-  "home.providerTip": "連接 75 個以上的供應商，使用 Claude、GPT、Gemini 等其他模型",
 
   "session.tab.session": "工作階段",
   "session.tab.review": "審查",

@@ -1,3 +1,4 @@
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { createMemo, createResource, on, onCleanup, onMount, Show, type ParentProps } from "solid-js"
 import { checksum } from "@stodex-ai/core/util/encode"
 import { createStore } from "solid-js/store"
@@ -150,17 +151,7 @@ function WebPageLink(props: { input: FileLinkInput }) {
           </span>
           <a class="external-link" href={props.input.href} target="_blank" rel="noopener noreferrer">
             {language.t("web.link.open")}
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.2"
-              aria-hidden="true"
-            >
-              <path d="M9 2h5v5M14 2 7 9M7 3H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h7a2 2 0 0 0 2-2V9" />
-            </svg>
+            <InterfaceIcon name="external-link" size={14} />
           </a>
         </HoverCard.Content>
       </HoverCard.Portal>
@@ -289,50 +280,7 @@ function WebFileCard(props: {
               when={props.input.code}
               fallback={
                 <>
-                  <svg
-                    width="14"
-                    height="14"
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.1"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                  >
-                    <Show
-                      when={fileExtension(path()) === "pdf"}
-                      fallback={
-                        <Show
-                          when={["zip", "tar", "gz", "7z"].includes(fileExtension(path()))}
-                          fallback={
-                            <path d="M9.5 1.5H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V5L9.5 1.5Zm0 0V5H13" />
-                          }
-                        >
-                          <rect x="2" y="4" width="12" height="10" rx="2" />
-                          <path d="M2 7h12M5 4V2h6v2" />
-                        </Show>
-                      }
-                    >
-                      <path
-                        d="M9.5 1.5H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V5L9.5 1.5Z"
-                        fill="#f0525b"
-                        stroke="#f0525b"
-                      />
-                      <path d="M9.5 1.5V5H13" stroke="#fff" opacity=".8" />
-                      <text
-                        x="8"
-                        y="11.5"
-                        text-anchor="middle"
-                        fill="#fff"
-                        stroke="none"
-                        font-size="4.5"
-                        font-family="Arial, sans-serif"
-                        font-weight="700"
-                      >
-                        PDF
-                      </text>
-                    </Show>
-                  </svg>
+                  <InterfaceIcon name={fileExtension(path()) === "pdf" ? "file-text" : ["zip", "tar", "gz", "7z"].includes(fileExtension(path())) ? "file-archive" : "file"} size={14} />
                   <span>{name()}</span>
                 </>
               }
@@ -356,19 +304,7 @@ function WebFileCard(props: {
       <span class="web-file-card" data-component="web-file-card">
         <button type="button" class="web-file-card-main" onClick={open} title={name()}>
           <span class="web-file-card-icon" aria-hidden="true">
-            <svg
-              width="22"
-              height="22"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.7"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            >
-              <path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z" />
-              <path d="M14 3v5h5M8 12h8M8 16h6" />
-            </svg>
+            <InterfaceIcon name="file-text" size={22} />
           </span>
           <span class="web-file-card-label">
             <span class="web-file-card-name">{name()}</span>
@@ -378,9 +314,7 @@ function WebFileCard(props: {
         <MenuV2 placement="bottom-end" gutter={4}>
           <MenuV2.Trigger class="web-file-card-open" disabled={state.busy}>
             {language.t("web.fileCard.openWith")}
-            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
-              <path d="m4 6 4 4 4-4" />
-            </svg>
+            <InterfaceIcon name="chevron-down" size={12} />
           </MenuV2.Trigger>
           <MenuV2.Portal>
             <MenuV2.Content>

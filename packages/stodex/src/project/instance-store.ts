@@ -6,7 +6,7 @@ import { WorkspaceContext } from "@/control-plane/workspace-context"
 import { InstanceRef } from "@/effect/instance-ref"
 import { disposeInstance as runDisposers } from "@/effect/instance-registry"
 import { FSUtil } from "@stodex-ai/core/fs-util"
-import { Context, Deferred, Duration, Effect, Exit, Layer, Scope } from "effect"
+import { Context, Deferred, Duration, Effect, Exit, Layer, Scope, Semaphore } from "effect"
 import { type InstanceContext } from "./instance-context"
 import type { ProjectV2 } from "@stodex-ai/core/project"
 import { InstanceBootstrap } from "./bootstrap-service"
@@ -26,7 +26,7 @@ export interface Interface {
   readonly reload: (input: LoadInput) => Effect.Effect<InstanceContext>
   readonly dispose: (ctx: InstanceContext) => Effect.Effect<void>
   readonly disposeDirectory: (directory: string) => Effect.Effect<void>
-  readonly disposeAll: () => Effect.Effect<void>
+  readonly disposeAll: (options?: { afterConfigChange?: boolean }) => Effect.Effect<void>
   readonly provide: <A, E, R>(input: LoadInput, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
 }
 
@@ -216,9 +216,12 @@ const layer: Layer.Layer<Service, never, Project.Service | InstanceBootstrap.Ser
       )
     })
 
-    const cachedDisposeAll = yield* Effect.cachedWithTTL(disposeAllOnce(), Duration.zero)
-    const disposeAll = Effect.fn("InstanceStore.disposeAll")(function* () {
-      return yield* cachedDisposeAll
+    const withDisposal = (yield* Semaphore.make(1)).withPermit
+    const pass = withDisposal(disposeAllOnce())
+    const cachedDisposeAll = yield* Effect.cachedWithTTL(pass, Duration.zero)
+    const disposeAll = Effect.fn("InstanceStore.disposeAll")(function* (options?: { afterConfigChange?: boolean }) {
+      // A previous pass may already have visited a project that reopened before this write.
+      return yield* options?.afterConfigChange ? pass : cachedDisposeAll
     })
 
     const provide = <A, E, R>(input: LoadInput, effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>

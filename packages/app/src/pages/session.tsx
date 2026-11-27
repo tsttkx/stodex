@@ -1,4 +1,6 @@
+import { webTaskNotification } from "@/utils/web-task-notification"
 import { WebLoading } from "@/components/web-loading"
+import { WebSessionDetailsPopover } from "@/components/web-session-details-popover"
 import { WebDirectoryUnavailable } from "@/components/web-directory-unavailable"
 import { DiffChanges } from "@stodex-ai/ui/diff-changes"
 import { WebFileLinksProvider } from "@/components/web-file-card"
@@ -7,7 +9,7 @@ import { SessionFileView } from "@/pages/session/file-tabs"
 import { WebSessionLoading } from "@/components/web-session-loading"
 import { webDirectoryAllowsChat, webDirectoryStatus } from "@/utils/web-directory-status"
 import { WebRequestStop } from "@/pages/session/composer/web-request-stop"
-import type { Project, UserMessage, VcsFileDiff } from "@stodex-ai/sdk/v2"
+import type { AssistantMessage, Part, Project, UserMessage, VcsFileDiff } from "@stodex-ai/sdk/v2"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { createQuery, skipToken, useMutation, useQueryClient } from "@tanstack/solid-query"
 import {
@@ -52,7 +54,7 @@ import { NewSessionView, SessionHeader } from "@/components/session"
 import { WebWorkbenchHeader } from "@/components/session/web-workbench-header"
 import { createWebSessionChanges } from "./session/web-session-changes"
 import type { SummaryDiff } from "@/pages/session/timeline/rows"
-import { webTurnDiffs } from "@/pages/session/timeline/web-turn-diffs"
+import { mergeWebDiffs, webTurnDiffs } from "@/pages/session/timeline/web-turn-diffs"
 import { useWebSessionTransport, WebSessionConnectionNotice } from "@/components/web-session-transport"
 import { WebSessionSources } from "@/components/web-session-sources"
 import { WebSubagents } from "@/components/web-subagents"
@@ -63,6 +65,7 @@ import { ErrorPage } from "@/pages/error"
 import { CommentsProvider, useComments } from "@/context/comments"
 import { DirectoryDataProvider } from "@/pages/directory-layout"
 import { useServerSync } from "@/context/server-sync"
+import type { HistoryPageSize } from "@/context/session-v2-history"
 import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
 import { ModelsProvider } from "@/context/models"
@@ -92,8 +95,8 @@ import {
   createSizing,
   shouldShowFileTree,
 } from "@/pages/session/helpers"
-import { MessageTimeline } from "@/pages/session/timeline/message-timeline"
-import { historyLoadDistance, historyPrefetchDistance } from "@/pages/session/message-gesture"
+import { MessageTimeline, type TimelineControls } from "@/pages/session/timeline/message-timeline"
+import { historyLoadDistance, historyPrefetchDistance, scrollHistoryPageSize } from "@/pages/session/message-gesture"
 import { createTimelineModel } from "@/pages/session/timeline/model"
 import { type DiffStyle, SessionReviewTab, type SessionReviewTabProps } from "@/pages/session/review-tab"
 import { useSessionLayout } from "@/pages/session/session-layout"
@@ -118,10 +121,11 @@ import { useSessionHashScroll } from "@/pages/session/use-session-hash-scroll"
 import { Identifier } from "@/utils/id"
 import { diffs as list } from "@/utils/diffs"
 import { Persist, persisted } from "@/utils/persist"
+import { same } from "@/utils/same"
 import { WebResizeHandle } from "@/components/web-resize-handle"
 import { minimumFileToolbarWidth } from "@/components/web-file-toolbar-width"
 import { extractPromptFromParts } from "@/utils/prompt"
-import { formatServerError, isLocalSessionNotFoundError, isSessionNotFoundError } from "@/utils/server-errors"
+import { formatServerError, isConfigInvalidError, isLocalSessionNotFoundError, isSessionNotFoundError } from "@/utils/server-errors"
 import {
   isHttpServerKey,
   legacySessionHref,
@@ -206,7 +210,7 @@ export function SessionRouteErrorBoundary(
     <ErrorBoundary
       fallback={(error, reset) => {
         createEffect(on(() => [props.sessionID, props.serverKey] as const, reset, { defer: true }))
-        return settings.general.newLayoutDesigns() || (isWebInterface(platform) && isTransientError(error)) ? (
+        return settings.general.newLayoutDesigns() || (isWebInterface(platform) && (isTransientError(error) || isConfigInvalidError(error))) ? (
           <SessionRouteFrame padded={props.padded}>
             <SessionPanelFrame newLayout raised={!!props.sessionID}>
               <SessionErrorFallback
@@ -281,6 +285,21 @@ function SessionErrorFallback(props: {
     tabs.removeSessionTab({ server: props.serverKey ?? server.key, sessionId: props.sessionID })
   }
   if (isWebInterface(platform) && isTransientError(props.error)) return <SessionReadRecovery onRetry={props.onRetry} />
+  if (isConfigInvalidError(props.error)) {
+    return (
+      <div data-testid="session-config-error" role="alert" class="flex flex-1 min-h-0 items-center justify-center p-6">
+        <div class="w-full max-w-lg flex flex-col items-start gap-4">
+          <div class="text-16-medium text-text-base">{language.t("common.requestFailed")}</div>
+          <div class="whitespace-pre-wrap break-words text-13-regular text-text-weak">
+            {formatServerError(props.error, language.t)}
+          </div>
+          <ButtonV2 variant="neutral" size="normal" onClick={props.onRetry}>
+            {language.t("web.connection.retry")}
+          </ButtonV2>
+        </div>
+      </div>
+    )
+  }
   if (isCurrentSessionNotFoundError(props.error, props.sessionID)) {
     return (
       <div class="flex-1 min-h-0 overflow-hidden">
@@ -349,24 +368,11 @@ function ResolvedTargetSessionRoute() {
       >
         <SDKProvider directory={targetDirectory}>
           <DirectoryDataProvider directory={targetDirectory} server={serverKey}>
-            <TargetSessionPage />
+            <SessionPage />
           </DirectoryDataProvider>
         </SDKProvider>
       </Show>
     </TargetServerScopedProviders>
-  )
-}
-
-// Owns the workspace-identity remount. Must not include the session ID in the
-// key: SessionPage handles session changes reactively, and remounting here
-// destroys workspace-scoped state (terminal PTYs, file/prompt providers).
-function TargetSessionPage() {
-  const sdk = useSDK()
-  const serverSDK = useServerSDK()
-  return (
-    <Show when={`${serverSDK().scope}\0${sdk().directory}`} keyed>
-      <SessionPage />
-    </Show>
   )
 }
 
@@ -488,6 +494,8 @@ export default function Page() {
 
   const [ui, setUi] = createStore({
     cardChanges: false,
+    cardOpen: false,
+    cardMount: undefined as HTMLDivElement | undefined,
     webReviewOwner: "",
     webReviewMode: undefined as "unstaged" | "staged" | "commit" | undefined,
     webReviewCommit: "",
@@ -606,12 +614,21 @@ export default function Page() {
       },
     ),
   )
+  let detailsTrigger: HTMLButtonElement | undefined
+  createEffect(on(() => [params.id, params.serverKey], () => setUi("cardOpen", false), { defer: true }))
   const size = createSizing()
   const webTerminalTabs = () => isWebInterface(platform) && newSessionDesign() && isDesktop()
-  // PTYs belong to the workspace and remain mounted during a session host handoff.
+  onCleanup(() => layout.setRepositoryReview(ui.webReviewOwner, false))
+  // A repository diff is already bound to this SDK and directory while the
+  // next conversation is resolving its message transport.
+  const reviewDirectoryReady = () => directoryReady() || (
+    !!ui.webReviewMode && ui.webReviewOwner === workspaceKey() &&
+    directoryStatus() === "available" && !transport.failed()
+  )
+  // The desktop panel is local UI. Its data providers handle directory and session availability.
   const desktopReviewOpen = createMemo(
     () =>
-      (directoryReady() || (webTerminalTabs() && terminal.all().length > 0)) &&
+      (isWebInterface(platform) || reviewDirectoryReady()) &&
       isDesktop() &&
       view().reviewPanel.opened(),
   )
@@ -778,7 +795,7 @@ export default function Page() {
   const info = createMemo(() => (params.id ? sync().session.get(params.id) : undefined))
   const isChildSession = createMemo(() => !!info()?.parentID)
   const diffs = createMemo(() => (params.id ? list(sync().data.session_diff[params.id]) : []))
-  const canReview = createMemo(() => (isWebInterface(platform) ? directoryReady() : !!sync().project))
+  const canReview = createMemo(() => (isWebInterface(platform) ? reviewDirectoryReady() : !!sync().project))
   const reviewTab = createMemo(() => isDesktop() && (!isWebInterface(platform) || tabs().showReviewTab()))
   const tabState = createSessionTabs({
     tabs,
@@ -946,14 +963,25 @@ export default function Page() {
     setReviewTurn(undefined)
     view().review.setMode(mode)
   }
+  const latestTurn = createMemo<UserMessage[]>(() => {
+    if (!isWebInterface(platform)) return []
+    const users = timeline.visibleUserMessages()
+    const index = users.findLastIndex(user => !webTaskNotification(user, sync().session.parts(user.id)))
+    return index < 0 ? [] : users.slice(index)
+  }, [], { equals: same })
+  const latestDiffReplies = createMemo<AssistantMessage[]>(() => {
+    const parents = new Set(latestTurn().filter(user => !user.summary?.diffs?.length).map(user => user.id))
+    if (!parents.size) return []
+    return messages().filter((message): message is AssistantMessage => message.role === "assistant" && parents.has(message.parentID))
+  }, [], { equals: same })
   const turnDiffs = createMemo(() => {
-    const last = lastUserMessage()
-    if (last?.summary?.diffs?.length || !isWebInterface(platform)) return list(last?.summary?.diffs)
-    return webTurnDiffs(
-      messages().flatMap((message) =>
-        message.role === "assistant" && message.parentID === last?.id ? sync().session.parts(message.id) : [],
-      ),
-    )
+    if (!isWebInterface(platform)) return list(lastUserMessage()?.summary?.diffs)
+    const turn = latestTurn()
+    const parts = new Map(turn.filter(user => !user.summary?.diffs?.length).map(user => [user.id, [] as Part[]]))
+    for (const reply of latestDiffReplies()) parts.get(reply.parentID)?.push(...sync().session.parts(reply.id))
+    return mergeWebDiffs(turn.flatMap(user =>
+      user.summary?.diffs?.length ? user.summary.diffs : webTurnDiffs(parts.get(user.id) ?? []),
+    ), sdk().directory)
   })
   const nogit = createMemo(() => {
     const project = sync().project
@@ -1221,8 +1249,8 @@ export default function Page() {
   let dockHeight = 0
   let scroller: HTMLDivElement | undefined
   let content: HTMLDivElement | undefined
-  let revealMessage = (_id: string) => {}
-  let scrollToEnd = () => {}
+  let timelineControls: TimelineControls | undefined
+  const scrollToEnd = () => timelineControls?.end()
   let scrollMark = 0
   let messageMark = 0
 
@@ -1665,11 +1693,15 @@ export default function Page() {
       return nogit()
     },
     get webScope() {
-      if (nogit() || ui.webReviewOwner !== params.id) return
+      if (nogit() || ui.webReviewOwner !== workspaceKey()) return
       return { mode: ui.webReviewMode, commit: ui.webReviewCommit }
     },
-    onWebScopeChange: (mode: "unstaged" | "staged" | "commit" | undefined, commit: string) =>
-      setUi({ webReviewOwner: params.id ?? "", webReviewMode: mode, webReviewCommit: commit }),
+    onWebScopeChange: (mode: "unstaged" | "staged" | "commit" | undefined, commit: string) => {
+      batch(() => {
+        layout.setRepositoryReview(workspaceKey(), !!mode)
+        setUi({ webReviewOwner: workspaceKey(), webReviewMode: mode, webReviewCommit: commit })
+      })
+    },
     get mode() {
       return reviewMode()
     },
@@ -1918,9 +1950,11 @@ export default function Page() {
     ),
   )
 
+  const historyViewport = (el: HTMLElement) => timelineControls?.viewport(el)
   const autoScroll = createAutoScroll({
     working: () => true,
     overflowAnchor: "none",
+    scrollRange: (el) => historyViewport?.(el)?.scrollRange,
     // Trackpads can stop just a few pixels above the end. Following from
     // there would pull the reader down on the next row measurement or token.
     bottomThreshold: isWebInterface(platform) ? 1 : undefined,
@@ -1929,6 +1963,7 @@ export default function Page() {
     on(
       () => params.id,
       (id, previous) => {
+        if (isWebInterface(platform) && settings.general.newLayoutDesigns()) return
         if (!id || !previous || id === previous) return
         if (location.hash || store.messageId || ui.pendingMessage) return
         autoScroll.resume()
@@ -1945,8 +1980,9 @@ export default function Page() {
     isWebInterface(platform) && settings.general.newLayoutDesigns() ? 300 : Math.max(400, el.clientHeight)
 
   const updateScrollState = (el: HTMLDivElement) => {
-    const max = el.scrollHeight - el.clientHeight
-    const distance = max - el.scrollTop
+    const viewport = historyViewport?.(el)
+    const max = viewport?.scrollRange ?? (el.scrollHeight - el.clientHeight)
+    const distance = max - (viewport?.offset ?? el.scrollTop)
     const overflow = max > 1
     const bottom = !overflow || distance <= 2
     const jump = overflow && distance > jumpThreshold(el)
@@ -1998,10 +2034,16 @@ export default function Page() {
 
   let fill = () => {}
 
-  const setScrollRef = (el: HTMLDivElement | undefined) => {
-    scroller = el
-    autoScroll.scrollRef(el)
-    if (!el) return
+  const bindViewport = (el: HTMLDivElement, controls: TimelineControls | undefined) => {
+    if (!controls && el !== scroller) return
+    if (controls && (!el.isConnected || (panelRow && !panelRow.contains(el)) || el === scroller)) return
+    timelineControls = controls
+    scroller = controls ? el : undefined
+    content = controls?.content
+    if (controls) lastScrollGesture = 0
+    autoScroll.scrollRef(scroller, controls?.initiallyPaused)
+    autoScroll.contentRef(content)
+    if (!controls) return
     scheduleScrollState(el)
     fill()
   }
@@ -2019,47 +2061,43 @@ export default function Page() {
     },
   )
 
-  let captureHistoryAnchor = () => {}
-  let restoreHistoryAnchor = (_done: boolean) => {}
   const historyRequests = new Set<string>()
   let historyContinuationFrame: number | undefined
-  const loadOlder = async (count?: number) => {
+  const loadOlder = async (count?: HistoryPageSize) => {
     const owner = sessionOwnership.capture()
-    if (historyLoading() || historyRequests.has(owner.key)) return
+    const id = params.id
+    if (!id || historyLoading() || historyRequests.has(owner.key)) return
     historyRequests.add(owner.key)
-    const before = timeline.messages().length
+    const before = sync().session.history.cursor(id)
     try {
       await timeline.history.loadOlder({
         count,
-        before: () => owner.run(captureHistoryAnchor),
-        after: (done) => owner.run(() => restoreHistoryAnchor(done)),
+        before: () => owner.run(() => timelineControls?.capture()),
+        after: (done) => owner.run(() => timelineControls?.restore(done)),
       })
     } finally {
       historyRequests.delete(owner.key)
     }
-    if (!owner.current() || timeline.messages().length <= before) return
-    if (!autoScroll.userScrolled() || !scroller || scroller.scrollTop >= historyLoadDistance || !historyMore()) return
+    // A page containing only hidden records can advance without adding a row.
+    if (!owner.current() || sync().session.history.cursor(id) === before) return
+    // onHistoryScroll checks the current position on the next frame. Reading scrollTop here
+    // synchronously lays out all the newly inserted rows before their sizes are delivered.
+    if (!autoScroll.userScrolled() || !scroller || !historyMore()) return
     if (historyContinuationFrame !== undefined) cancelAnimationFrame(historyContinuationFrame)
     historyContinuationFrame = requestAnimationFrame(() => {
       historyContinuationFrame = undefined
       owner.run(onHistoryScroll)
     })
   }
-  const onHistoryScroll = (manual = false, towardHistory = false) => {
+  const onHistoryScroll = (manual = false, towardHistory = false, top?: number) => {
     const el = scroller
     if (!el || !historyMore()) return
+    if (historyRequests.has(sessionOwnership.key()) || historyLoading() || (!manual && !autoScroll.userScrolled())) return
     const web = isWebInterface(platform)
-    const distance = web && towardHistory && !manual ? historyPrefetchDistance(el.clientHeight) : historyLoadDistance
-    if (
-      historyRequests.has(sessionOwnership.key()) ||
-      historyLoading() ||
-      (!manual && !autoScroll.userScrolled()) ||
-      el.scrollTop >= distance
-    )
-      return
-    // Keep the page small while the reader is moving. Any caller loading
-    // history for a jump or a command still uses its existing page size.
-    void loadOlder(web ? 16 : undefined)
+    const viewport = historyViewport?.(el)
+    const distance = web && towardHistory && !manual ? historyPrefetchDistance(viewport?.height ?? el.clientHeight) : historyLoadDistance
+    if ((top ?? viewport?.offset ?? el.scrollTop) >= distance) return
+    void loadOlder(web && params.id ? scrollHistoryPageSize(sync().session.history.cursor(params.id), viewport) : undefined)
   }
 
   onCleanup(() => {
@@ -2073,17 +2111,32 @@ export default function Page() {
       fillFrame = undefined
 
       if (!params.id || !messagesReady()) return
-      if (autoScroll.userScrolled() || historyLoading()) return
+      if (historyLoading()) return
 
       const el = scroller
-      if (!el || !el.clientHeight) return
-      const historySpace = Number(el.closest<HTMLElement>("[data-history-space]")?.dataset.historySpace ?? 0)
+      if (!el) return
+      const viewport = historyViewport?.(el)
+      const height = viewport?.height ?? el.clientHeight
+      if (!height) return
       const web = isWebInterface(platform)
       // A complete last reply can fill the screen while leaving the first
       // upward wheel step at an unloaded boundary. Warm one screen above it.
-      if (el.scrollHeight - historySpace > el.clientHeight * (web ? 2 : 1) + 1) return
+      const contentHeight = viewport?.contentHeight ?? el.scrollHeight - Number(el.closest<HTMLElement>("[data-history-space]")?.dataset.historySpace ?? 0)
+      // A wheel gesture can precede the first history response. If there is no
+      // scrollable content yet, it cannot trigger a subsequent scroll event.
+      const underfilled = contentHeight <= height + 1
+      // A reopen can start at an automatic receipt. Resolve its owning request
+      // after first paint before presenting a file count or offering an undo.
+      if (web && historyMore() && visibleUserMessages().length && visibleUserMessages().every(
+        message => webTaskNotification(message, sync().session.parts(message.id)),
+      )) {
+        void loadOlder(16)
+        return
+      }
+      if (autoScroll.userScrolled() && !(web && underfilled)) return
+      if (contentHeight > height * (web ? 2 : 1) + 1) return
       if (!historyMore()) return
-      void loadOlder(web ? 8 : undefined)
+      void loadOlder(web ? (underfilled ? "previous-turn" : 8) : undefined)
     })
   }
 
@@ -2098,8 +2151,8 @@ export default function Page() {
           autoScroll.userScrolled(),
           visibleUserMessages().length,
         ] as const,
-      ([id, ready, more, loading, scrolled]) => {
-        if (!id || !ready || loading || scrolled) return
+      ([id, ready, more, loading]) => {
+        if (!id || !ready || loading) return
         if (!more) return
         fill()
       },
@@ -2444,10 +2497,17 @@ export default function Page() {
     sessionKey,
     sessionID: () => params.id,
     messagesReady,
+    get viewportRestoresPosition() { return isWebInterface(platform) && settings.general.newLayoutDesigns() },
     visibleUserMessages,
     historyMore,
     historyLoading,
-    loadMore: (sessionID) => sync().session.history.loadMore(sessionID),
+    // An explicit jump can span hundreds of stored records. Read a larger
+    // projected page here; wheel prefetch and mixed legacy pages stay bounded.
+    loadMore: (sessionID) => {
+      if (sessionID !== params.id) return Promise.resolve()
+      const cursor = new URLSearchParams(sync().session.history.cursor(sessionID))
+      return loadOlder(cursor.has("projected") && !cursor.has("legacy") ? 128 : 48)
+    },
     onLoadError: fail,
     currentMessageId: () => store.messageId,
     pendingMessage: () => ui.pendingMessage,
@@ -2462,7 +2522,7 @@ export default function Page() {
     },
     scroller: () => scroller,
     anchor,
-    revealMessage: (id) => revealMessage(id),
+    revealMessage: (id) => timelineControls?.reveal(id) ?? false,
     scheduleScrollState,
     consumePendingMessage: layout.pendingMessage.consume,
   })
@@ -2591,7 +2651,7 @@ export default function Page() {
                     title={language.t("session.tab.changes")}
                     onClick={() =>
                       batch(() => {
-                        setUi({ webReviewOwner: params.id ?? "", webReviewMode: undefined, webReviewCommit: "" })
+                        setUi({ webReviewOwner: workspaceKey(), webReviewMode: undefined, webReviewCommit: "" })
                         reviewV2State.setFilter("")
                         selectReviewMode("turn")
                         tabs().setActive("review")
@@ -2679,7 +2739,13 @@ export default function Page() {
 
   const sessionErrorFallback = (error: unknown, reset: () => void) => {
     createEffect(on(sessionKey, reset, { defer: true }))
-    return <SessionErrorFallback error={error} sessionID={params.id} onRetry={reset} />
+    const retry = () => {
+      if (!isConfigInvalidError(error)) return reset()
+      // The timeline resource lives above this boundary. Resetting the view alone
+      // would immediately throw its old error again after the file is corrected.
+      void Promise.allSettled([timeline.refetch(), serverSync().retryDirectory(sdk().directory)]).then(reset)
+    }
+    return <SessionErrorFallback error={error} sessionID={params.id} onRetry={retry} />
   }
 
   const sessionPanelContent = () => (
@@ -2743,8 +2809,10 @@ export default function Page() {
                 </Show>
               }
             >
-              {(_id) => (
+              {(id) => (
                 <MessageTimeline
+                  sessionID={id}
+                  hasMessageTarget={() => !!(location.hash || ui.pendingMessage)}
                   canvasItems={canvasItems}
                   renderCanvas={(id, open, change) => (
                     <Show when={canvasEntries().get(id)}>
@@ -2760,10 +2828,10 @@ export default function Page() {
                   onOpenReview={(path, turn) => {
                     if (turn && isWebInterface(platform)) {
                       batch(() => {
-                        setUi({ webReviewOwner: params.id ?? "", webReviewMode: undefined, webReviewCommit: "" })
+                        setUi({ webReviewOwner: workspaceKey(), webReviewMode: undefined, webReviewCommit: "" })
                         reviewV2State.setFilter("")
                         setReviewTurn(
-                          turn.messageID === lastUserMessage()?.id ? undefined : { ...turn, sessionID: params.id! },
+                          turn.messageID === latestTurn()[0]?.id ? undefined : { ...turn, sessionID: params.id! },
                         )
                         view().review.setMode("turn")
                         tabs().setActive("review")
@@ -2792,7 +2860,7 @@ export default function Page() {
                     lastScrollGesture = 0
                     autoScroll.pause(true)
                   }}
-                  setScrollRef={setScrollRef}
+                  bindViewport={bindViewport}
                   onScheduleScrollState={scheduleScrollState}
                   onAutoScrollHandleScroll={autoScroll.handleScroll}
                   onMarkScrollGesture={markScrollGesture}
@@ -2804,30 +2872,13 @@ export default function Page() {
                     !location.hash && !store.messageId && !ui.pendingMessage && !autoScroll.userScrolled()
                   }
                   centered={centered()}
-                  setContentRef={(el) => {
-                    content = el
-                    autoScroll.contentRef(el)
-
-                    const root = scroller
-                    if (root) scheduleScrollState(root)
-                  }}
                   userMessages={visibleUserMessages()}
                   promptLabel={line}
                   onSelectPrompt={(id) => {
                     autoScroll.pause(true)
                     selectPrompt(id)
                   }}
-                  setHistoryAnchor={(handlers) => {
-                    captureHistoryAnchor = handlers.capture
-                    restoreHistoryAnchor = handlers.restore
-                  }}
                   anchor={anchor}
-                  setRevealMessage={(fn) => {
-                    revealMessage = fn
-                  }}
-                  setScrollToEnd={(fn) => {
-                    scrollToEnd = fn
-                  }}
                 />
               )}
             </Show>
@@ -2888,7 +2939,27 @@ export default function Page() {
       onOpen={openWebFile}
     >
       <SessionRouteFrame>
-        <SessionHeader />
+        <SessionHeader>
+          <WebSessionDetailsPopover draft={!params.id} open={ui.cardOpen}
+            triggerRef={(button) => { detailsTrigger = button }}
+            onOpenChange={(open) => setUi("cardOpen", open)}>
+            <div class="web-session-card-slot" ref={(element) => {
+              setUi("cardMount", element)
+              onCleanup(() => { if (ui.cardMount === element) setUi("cardMount", undefined) })
+            }} />
+            <div class="web-session-card web-session-card-fallback">
+              <header><span>{sdk().directory.split(/[\\/]/).filter(Boolean).at(-1)}</span></header>
+              <Show when={params.id} fallback={<p class="web-header-empty">{language.t("web.header.empty")}</p>}>
+                <Show when={transport.ready()} fallback={<WebSessionConnectionNotice />}>
+                  <p class="web-header-empty">
+                    {directoryUnavailable() && directoryStatus() !== "missing"
+                      ? language.t("web.directory.unavailable.title") : <WebLoading />}
+                  </p>
+                </Show>
+              </Show>
+            </div>
+          </WebSessionDetailsPopover>
+        </SessionHeader>
         <Show when={webWorkbench()}>
           <WebWorkbenchHeader
             tabsRef={(element) => setUi("workbenchTabs", element)}
@@ -3078,8 +3149,12 @@ export default function Page() {
               </div>
             </Show>
           </Show>
-          <Show when={isWebInterface(platform) && directoryReady() && params.id}>
+          <Show when={isWebInterface(platform) && chatReady() && params.id}>
             <WebSubagents
+              cardMount={ui.cardMount}
+              cardOpen={ui.cardOpen}
+              closeCard={() => setUi("cardOpen", false)}
+              focusCard={() => detailsTrigger?.focus({ preventScroll: true })}
               requestedAgent={agentRequest()?.owner === sessionOwnership.key() ? agentRequest() : undefined}
               onAgentRequestHandled={() => setAgentRequest(undefined)}
               sdk={sdk()}
@@ -3110,7 +3185,7 @@ export default function Page() {
               onOpenReview={() => {
                 setUi("subagentsOpen", false)
                 if (!isDesktop()) setStore("mobileTab", "changes")
-                setUi({ webReviewOwner: params.id ?? "", webReviewMode: undefined, webReviewCommit: "" })
+                setUi({ webReviewOwner: workspaceKey(), webReviewMode: undefined, webReviewCommit: "" })
                 reviewV2State.setFilter("")
                 view().review.setMode(cardMode())
                 tabs().setActive("review")

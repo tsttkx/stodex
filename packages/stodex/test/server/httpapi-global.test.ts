@@ -8,7 +8,7 @@ import { Context, Effect, Layer, Option } from "effect"
 import { HttpBody, HttpClient, HttpClientRequest, HttpRouter } from "effect/unstable/http"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import { Auth } from "../../src/auth"
-import { Config } from "../../src/config/config"
+import { globalSettingsLayer } from "./httpapi-layer"
 import { Installation } from "../../src/installation"
 import { MoveSession } from "@stodex-ai/core/control-plane/move-session"
 import { ServerAuth } from "../../src/server/auth"
@@ -51,7 +51,7 @@ const apiLayer = HttpRouter.serve(
 ).pipe(
   Layer.provideMerge(NodeHttpServer.layerTest),
   Layer.provide(Layer.mock(Auth.Service)({})),
-  Layer.provide(Layer.mock(Config.Service)({})),
+  Layer.provide(globalSettingsLayer),
   Layer.provide(Layer.mock(MoveSession.Service)({})),
   Layer.provide(
     Layer.mock(Installation.Service)({

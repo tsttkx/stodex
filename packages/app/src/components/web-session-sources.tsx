@@ -27,6 +27,7 @@ export function createWebSources(props: SourceContext, all: () => boolean, visib
     enabled: all,
   })
   const messages = () => (visible() ? (props.sync.session.data.message[props.sessionID] ?? []) : [])
+  const saved = () => all() && archive.isSuccess ? archive.data : undefined
   const files = createMemo(() => {
     const seen = new Set<string>()
     return [
@@ -35,7 +36,7 @@ export function createWebSources(props: SourceContext, all: () => boolean, visib
         .filter((m) => m.role === "user")
         .flatMap((m) => props.sync.session.parts(m.id))
         .filter((p): p is FilePart => p.type === "file"),
-      ...(archive.data?.sources ?? []),
+      ...(saved()?.sources ?? []),
     ].filter((s) => {
       if (seen.has(s.url)) return false
       seen.add(s.url)
@@ -50,12 +51,12 @@ export function createWebSources(props: SourceContext, all: () => boolean, visib
       props.sdk.directory,
     )
     const files = new Map<string, (typeof recent.files)[number]>()
-    for (const file of [...recent.files, ...(archive.data?.outputs ?? [])]) {
+    for (const file of [...recent.files, ...(saved()?.outputs ?? [])]) {
       if (!files.has(file.path)) files.set(file.path, file)
     }
     return {
       files: [...files.values()],
-      tools: [...new Set([...recent.tools, ...(archive.data?.tools ?? [])])],
+      tools: [...new Set([...recent.tools, ...(saved()?.tools ?? [])])],
     }
   })
   return { files, deliverables, archive }
@@ -131,7 +132,7 @@ export function WebSourceRow(props: { item: Source; detailed?: boolean; onOpenFi
         aria-label={name()}
         title={path() || name()}
         onClick={() =>
-          image() ? dialog.show(() => <ImagePreview src={props.item.url} alt={name()} />) : props.onOpenFile(path()!)
+          image() ? dialog.push(() => <ImagePreview src={props.item.url} alt={name()} />) : props.onOpenFile(path()!)
         }
       >
         {content()}

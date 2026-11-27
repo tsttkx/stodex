@@ -115,6 +115,8 @@ async function setup(
 async function open(page: Page) {
   await page.locator(".web-rail").getByRole("button", { name: "Settings", exact: true }).click()
   await page.getByRole("tab", { name: "Skills", exact: true }).click()
+  await page.getByRole("button", { name: "More actions", exact: true }).click()
+  await page.getByRole("menuitem", { name: "Manage skill modes" }).click()
   const panel = page.locator('[data-component="web-skills-manager"]')
   await expect(panel).toBeVisible()
   await expect(panel.locator("[data-skill-name]").first()).toBeVisible()

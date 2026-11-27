@@ -1,3 +1,4 @@
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { For, Show, createEffect, onCleanup, onMount } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Icon } from "@stodex-ai/ui/icon"
@@ -148,9 +149,7 @@ export function LibraryMarkdownToolbar(props: {
           return <button type="button" title={label} aria-label={label} aria-pressed={!!state.style?.[format]}
             onPointerDown={(e) => e.preventDefault()} onClick={() => format === "link" ? set({ link: true, url: state.style?.link ?? "", error: "" }) : apply(format)}>
             {format === "bold" ? <b>B</b> : format === "italic" ? <i>I</i> :
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true">
-                <path d="m10 13.5 4-4m-5 1-2 2a3.9 3.9 0 0 0 5.5 5.5l2-2m.5-2.5 2-2A3.9 3.9 0 0 0 11.5 5l-2 2" />
-              </svg>}
+              <InterfaceIcon name="link" />}
           </button>
         }}</For>
         <MenuV2 placement="bottom-start" gutter={4} modal={false} open={state.menu} onOpenChange={(menu) => set("menu", menu)}>

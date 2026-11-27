@@ -1,4 +1,4 @@
-import { onMount } from "solid-js"
+import { onMount, Show } from "solid-js"
 import { IconButton } from "@stodex-ai/ui/icon-button"
 import { useLanguage } from "@/context/language"
 import { WebSubagentIcon } from "./web-subagent-icon"
@@ -10,6 +10,7 @@ export function WebSubagentHeading(props: {
   description?: string
   model?: string
   variant?: string
+  status?: string
   onBack: () => void
 }) {
   const language = useLanguage()
@@ -27,6 +28,7 @@ export function WebSubagentHeading(props: {
       />
       <WebSubagentIcon seed={props.seed} />
       <strong title={props.description}>{props.name}</strong>
+      <Show when={props.status}>{status => <span role="status">{status()}</span>}</Show>
       <span>{[props.model, props.variant].filter(Boolean).join(" · ")}</span>
     </header>
   )

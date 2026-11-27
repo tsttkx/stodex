@@ -1,3 +1,4 @@
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { WebLoading } from "@/components/web-loading"
 import { webDirectoryStatus } from "@/utils/web-directory-status"
 import {
@@ -78,17 +79,18 @@ export type TitlebarUpdate = {
   install: () => void
 }
 
-export function useTitlebarRightMount(id = "stodex-titlebar-right") {
-  const [mount, setMount] = createSignal<HTMLElement | null>(null)
-  onMount(() => {
-    const update = () => setMount(document.getElementById(id))
-    update()
-    // Session-owned portal slots may mount after their consumers, or be replaced on layout changes.
-    const observer = new MutationObserver(update)
-    observer.observe(document.querySelector("header[data-slot]") ?? document.body, { childList: true, subtree: true })
-    onCleanup(() => observer.disconnect())
+const [titlebarSlots, setTitlebarSlot] = createStore<Record<string, HTMLElement | undefined>>({})
+
+export function registerTitlebarSlot(element: HTMLElement) {
+  const id = element.id
+  setTitlebarSlot(id, element)
+  onCleanup(() => {
+    if (titlebarSlots[id] === element) setTitlebarSlot(id, undefined)
   })
-  return mount
+}
+
+export function useTitlebarRightMount(id = "stodex-titlebar-right") {
+  return () => titlebarSlots[id]
 }
 
 export function Titlebar(props: {
@@ -792,7 +794,7 @@ export function Titlebar(props: {
                 <div class="flex-1" />
                 <TitlebarV2Right state={v2RightState()} />
                 <Show when={props.navigation}>
-                  <div id="stodex-workbench-header" />
+                  <div id="stodex-workbench-header" ref={registerTitlebarSlot} />
                 </Show>
                 <Show when={windows() && !electronWindows()}>
                   <div data-tauri-decorum-tb class="flex flex-row" />
@@ -948,7 +950,7 @@ export function Titlebar(props: {
               data-tauri-drag-region
               onMouseDown={drag}
             >
-              <div id="stodex-titlebar-right" class="flex items-center gap-1 shrink-0 justify-end" />
+              <div id="stodex-titlebar-right" ref={registerTitlebarSlot} class="flex items-center gap-1 shrink-0 justify-end" />
               <Show when={windows()}>
                 {!tauriApi() && <div class="shrink-0" style={{ width: windowsControlsWidth() }} />}
                 <div data-tauri-decorum-tb class="flex flex-row" />
@@ -980,7 +982,7 @@ function TitlebarV2Right(props: { state: TitlebarV2RightState }) {
       <Show when={props.state.update.visible}>
         <TitlebarUpdateIconButton state={props.state.update} />
       </Show>
-      <div id="stodex-titlebar-right" class="flex shrink-0 items-center justify-end gap-0" />
+      <div id="stodex-titlebar-right" ref={registerTitlebarSlot} class="flex shrink-0 items-center justify-end gap-0" />
     </div>
   )
 }
@@ -1004,9 +1006,7 @@ function TitlebarUpdateIconButton(props: { state: TitlebarUpdatePillState }) {
             when={!props.state.installing}
             fallback={<span data-slot="titlebar-update-loader" aria-hidden="true" />}
           >
-            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-              <path d="M7 11V3M3.5 7.63128L7 11L10.5 7.63128" stroke="currentColor" />
-            </svg>
+            <InterfaceIcon name="arrow-down" size={14} />
           </Show>
         </span>
       </button>

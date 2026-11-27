@@ -1,3 +1,4 @@
+import { DisclosurePanel } from "@/components/disclosure-panel"
 import { createEffect, createUniqueId, Show, type JSX, type ParentProps } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Icon } from "@stodex-ai/ui/icon"
@@ -32,9 +33,9 @@ export function WebSessionCardSection(
           </button>
           {props.actions}
         </div>
-        <div id={id} hidden={!state.expanded} class="web-session-card-section-body">
-          {props.children}
-        </div>
+        <DisclosurePanel id={id} open={state.expanded}>
+          <div class="web-session-card-section-body">{props.children}</div>
+        </DisclosurePanel>
       </section>
     </Show>
   )

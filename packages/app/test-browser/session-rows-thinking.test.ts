@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { plugin } from "bun"
-import { createRoot } from "solid-js"
+import { createRoot, createSignal } from "solid-js"
 import { createStore } from "solid-js/store"
 import type { AssistantMessage, Part, ReasoningPart, UserMessage } from "@stodex-ai/sdk/v2"
 import { reuseTimelineRows } from "../src/pages/session/timeline/row-reconciliation"
@@ -53,7 +53,7 @@ test("Web response actions finish the whole turn after trailing tools and change
     summary: { diffs: [{ file: "src/a.ts", before: "", after: "const a = 1", additions: 1, deletions: 0 }] },
   }
   const project = (web: boolean, status: "busy" | "idle") =>
-    Timeline.constructMessageRows(request, (id) => (id === "final" ? parts : []), [message], 0, true, status, true, web)
+    Timeline.constructMessageRows(request, (id) => (id === "final" ? parts : []), [message], false, true, status, true, web)
   expect(project(true, "idle").map((row) => row._tag)).toEqual([
     "UserMessage",
     "AssistantPart",
@@ -62,7 +62,10 @@ test("Web response actions finish the whole turn after trailing tools and change
     "Footer",
   ])
   expect(project(true, "idle").at(-1)).toMatchObject({ messageID: "final", partID: "text" })
-  expect(project(true, "busy").some((row) => row._tag === "Footer")).toBe(false)
+  // Reserve the footer's height during streaming; only a settled footer has controls.
+  expect(project(true, "busy").filter(row => row._tag === "Footer")).toEqual([
+    expect.objectContaining({ messageID: "final", partID: "text", pending: true }),
+  ])
   expect(project(false, "idle").some((row) => row._tag === "Footer")).toBe(false)
 })
 
@@ -87,6 +90,51 @@ const assistant = (id: string, created: number, completed?: number): AssistantMe
   path: { cwd: "/project", root: "/project" },
   cost: 0,
   tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+})
+
+test("prepending history only rebuilds the turn that gains a leading gap", () => {
+  createRoot(dispose => {
+    const old = { ...user, id: "older" }
+    const stable = { ...user, id: "already-visible" }
+    const [users, setUsers] = createSignal([user, stable])
+    const replies = [{ ...assistant("archive-reply", 3, 4), parentID: stable.id }]
+    let reads = 0
+    const projection = createTimelineProjection({
+      messages: () => [...users(), ...replies], userMessages: users,
+      parts: id => {
+        if (id !== replies[0].id) return []
+        reads++
+        return [{ type: "text", sessionID: "session", messageID: id, id: "text", text: "A settled response." }]
+      },
+      status: () => ({ type: "idle" }), showReasoningSummaries: () => false, groupProcess: () => true,
+    })
+    const previous = projection.rowByKey().get("footer:" + stable.id)
+    expect(previous).toBeDefined()
+    expect(reads).toBeGreaterThan(0)
+    reads = 0
+    setUsers([old, user, stable])
+    expect(projection.rowByKey().get("turn-gap:" + user.id)).toBeDefined()
+    expect(projection.rowByKey().get("footer:" + stable.id)).toBe(previous)
+    expect(reads).toBe(0)
+    dispose()
+  })
+})
+
+test("a revised stored diff updates the turn card without replacing its source message", () => {
+  createRoot(dispose => {
+    const [state, setState] = createStore({
+      users: [{ ...user, summary: { diffs: [{ file: "a.ts", patch: "original", additions: 1, deletions: 0 }] } }],
+    })
+    const projection = createTimelineProjection({
+      messages: () => state.users, userMessages: () => state.users, parts: () => [],
+      status: () => ({ type: "idle" }), showReasoningSummaries: () => false, groupProcess: () => true,
+    })
+    const card = () => projection.rows().find(row => row._tag === "DiffSummary")
+    expect(card()?.diffs[0]).toMatchObject({ additions: 1, patch: "original" })
+    setState("users", 0, "summary", "diffs", 0, { additions: 3, patch: "revised" })
+    expect(card()?.diffs[0]).toMatchObject({ additions: 3, patch: "revised" })
+    dispose()
+  })
 })
 
 test("a background notification continuation keeps one footer and correct row indexes", () => {
@@ -166,7 +214,7 @@ function rows(
     user,
     (id) => parts.filter((part) => part.messageID === id),
     messages,
-    0,
+    false,
     input.show ?? false,
     input.status ?? "busy",
     input.active ?? true,

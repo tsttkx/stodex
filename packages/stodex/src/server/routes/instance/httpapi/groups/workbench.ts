@@ -1,5 +1,5 @@
 import { Schema } from "effect"
-import { HttpApi, HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/unstable/httpapi"
+import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/unstable/httpapi"
 import { ModelV2 } from "@stodex-ai/core/model"
 import { ProviderV2 } from "@stodex-ai/core/provider"
 import { Workbench } from "@stodex-ai/schema/workbench"
@@ -22,6 +22,17 @@ export class WorkbenchError extends Schema.ErrorClass<WorkbenchError>("Workbench
 export const WorkbenchApi = HttpApi.make("workbench").add(
   HttpApiGroup.make("workbench")
     .add(
+      HttpApiEndpoint.post("importMedia", "/web/workbench/media", {
+        query: Schema.Struct({ ...WorkspaceRoutingQueryFields, name: Schema.String }),
+        payload: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+        success: Workbench.MediaReference,
+        error: WorkbenchError,
+      }).annotateMerge(OpenApi.annotations({ identifier: "workbench.importMedia", summary: "Import a workflow image or video" })),
+      HttpApiEndpoint.post("previewMedia", "/web/workbench/media/preview", {
+        query: Schema.Struct({ ...WorkspaceRoutingQueryFields, path: Schema.String, name: optional(Schema.String) }),
+        success: Schema.Struct({ url: Schema.String }),
+        error: WorkbenchError,
+      }).annotateMerge(OpenApi.annotations({ identifier: "workbench.previewMedia", summary: "Create a short-lived preview for one project artifact" })),
       HttpApiEndpoint.get("list", "/web/workbench", {
         query: Schema.Struct({
           ...WorkspaceRoutingQueryFields,
@@ -164,6 +175,7 @@ export const WorkbenchApi = HttpApi.make("workbench").add(
         query: Schema.Struct({
           ...WorkspaceRoutingQueryFields,
           id: optional(Workbench.ID),
+          scope: optional(Schema.Literal("workflow")),
           runId: optional(Schema.String),
           snapshot: optional(Schema.Literal("true")),
         }),
@@ -175,7 +187,7 @@ export const WorkbenchApi = HttpApi.make("workbench").add(
       }).annotateMerge(
         OpenApi.annotations({
           identifier: "workbench.runs",
-          summary: "List visual runs or read a visual run in the current project directory",
+          summary: "List visual runs in this project or across registered projects for one workflow",
         }),
       ),
       HttpApiEndpoint.post("stop", "/web/workbench/workflow/stop", {
@@ -193,4 +205,10 @@ export const WorkbenchApi = HttpApi.make("workbench").add(
     .middleware(InstanceContextMiddleware)
     .middleware(WorkspaceRoutingMiddleware)
     .middleware(Authorization),
+  HttpApiGroup.make("workbench-media-preview").add(
+    HttpApiEndpoint.get("play", "/web/workbench/media/play", {
+      query: Schema.Struct({ ticket: Schema.String, download: optional(Schema.Literal("1")) }),
+      success: HttpApiSchema.StreamUint8Array(),
+    }).annotateMerge(OpenApi.annotations({ identifier: "workbenchMedia.play", summary: "Stream the media artifact authorized by a preview ticket" })),
+  ),
 )

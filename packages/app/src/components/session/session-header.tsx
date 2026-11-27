@@ -10,7 +10,7 @@ import { Spinner } from "@stodex-ai/ui/spinner"
 import { showToast } from "@/utils/toast"
 import { Tooltip, TooltipKeybind } from "@stodex-ai/ui/tooltip"
 import { getFilename } from "@stodex-ai/core/util/path"
-import { createEffect, createMemo, createSignal, For, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, onMount, Show, type ParentProps } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createMediaQuery } from "@solid-primitives/media"
 import { Portal } from "solid-js/web"
@@ -140,7 +140,7 @@ const showRequestError = (language: ReturnType<typeof useLanguage>, err: unknown
   })
 }
 
-export function SessionHeader() {
+export function SessionHeader(props: ParentProps) {
   const layout = useLayout()
   const command = useCommand()
   const server = useServer()
@@ -351,7 +351,7 @@ export function SessionHeader() {
         )}
       </Show>
       <Show when={isWebInterface(platform)}>
-        <WebSessionHeader />
+        <WebSessionHeader>{props.children}</WebSessionHeader>
       </Show>
       <Show when={!isWebInterface(platform) && rightMount()}>
         {(mount) => (

@@ -20,6 +20,11 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@stodex/v2/MCPTools") {}
 
+/** Ends when this query completes or is interrupted, including the gaps between its tool calls. */
+export const QuerySignal = Context.Reference<AbortSignal | undefined>("@stodex/v2/MCPTools/QuerySignal", {
+  defaultValue: () => undefined,
+})
+
 export const emptyLayer = Layer.succeed(Service, Service.of({ list: () => Effect.succeed(new Map()) }))
 
 export const node = makeLocationNode({ service: Service, layer: emptyLayer, deps: [] })

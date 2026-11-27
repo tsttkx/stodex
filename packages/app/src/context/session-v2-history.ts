@@ -1,16 +1,21 @@
 import type { Message, Session, SessionMessage, StodexClient } from "@stodex-ai/sdk/v2/client"
 import { adaptSessionMessages, isHiddenWorkflowInput } from "./session-v2-messages"
 
+export type HistoryPageSize = number | "previous-turn"
+
 export async function loadSessionV2Page(
   client: StodexClient,
   session: Session,
   limit: number,
   before?: string,
   signal?: AbortSignal,
-  view: "transcript" | "prompt-index" = "transcript",
+  view: "transcript" | "prompt-index" | "previous-turn" = "transcript",
 ) {
   signal?.throwIfAborted()
   const cursors = new URLSearchParams(before)
+  const previousTurn = view === "previous-turn" && cursors.has("projected") && !cursors.has("legacy")
+  // A part-level revert needs the original block order to find its exact cutoff.
+  const preview = view === "prompt-index" && !session.revert?.partID ? { assistantContent: "text" as const } : {}
   const [legacy, projected] = await Promise.all([
     before && !cursors.has("legacy")
       ? undefined
@@ -24,10 +29,11 @@ export async function loadSessionV2Page(
           client,
           {
             sessionID: session.id,
+            ...preview,
             limit: Math.min(limit, 200),
-            // Fetch the latest turn through its prompt in one bounded page for
-            // root and child sessions. Older hosts still use the small limit.
-            ...(!before && limit <= 2 ? { promptLimit: 32 } : {}),
+            // A short viewport needs the adjoining turn, including its prompt,
+            // before it needs a batch of unrelated tool results.
+            ...(previousTurn || (!before && limit <= 2) ? { promptLimit: 32 } : {}),
             ...(cursors.get("projected") ? { cursor: cursors.get("projected")! } : { order: "desc" as const }),
           },
           signal,
@@ -38,7 +44,7 @@ export async function loadSessionV2Page(
   const seen = new Set<string>(cursors.has("projected") ? [cursors.get("projected")!] : [])
   // A turn can span several provider messages. Include its preceding prompt so
   // the existing Web turn projection never invents a parent from another turn.
-  while (next && (messages.length < limit || needsPromptParent(messages))) {
+  while (next && ((!previousTurn && messages.length < limit) || needsPromptParent(messages))) {
     signal?.throwIfAborted()
     if (seen.has(next)) throw new Error("Session history cursor did not advance.")
     seen.add(next)
@@ -46,9 +52,10 @@ export async function loadSessionV2Page(
       client,
       {
         sessionID: session.id,
+        ...preview,
         cursor: next,
-        limit: messages.length < limit ? Math.min(limit - messages.length, 200) : 1,
-        ...(messages.length >= limit ? { promptLimit: 32 } : {}),
+        limit: previousTurn ? limit : messages.length < limit ? Math.min(limit - messages.length, 200) : 1,
+        ...(previousTurn || messages.length >= limit ? { promptLimit: 32 } : {}),
       },
       signal,
     )

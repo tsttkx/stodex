@@ -21,6 +21,7 @@ export const DynamicWorkflowAgentProgress = Schema.Struct({
 
 export const DynamicWorkflowRunProgress = Schema.Struct({
   runId: Schema.String,
+  runDirectory: Schema.optional(Schema.String),
   hostSessionID: Schema.optional(Schema.String),
   workflowName: Schema.String,
   canvas: Schema.optional(Workbench.RunOrigin),

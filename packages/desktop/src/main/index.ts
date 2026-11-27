@@ -8,7 +8,7 @@ import { getCACertificates, setDefaultCACertificates } from "node:tls"
 import type { Event, WebContents } from "electron"
 import { app } from "electron"
 
-import { Deferred, Effect, Fiber } from "effect"
+import { Cause, Deferred, Effect, Fiber } from "effect"
 import contextMenu from "electron-context-menu"
 
 import type { ServerReadyData } from "../preload/types"
@@ -42,6 +42,8 @@ import { createWslServersController } from "./wsl/servers"
 import { registerWslIpcHandlers } from "./wsl/ipc"
 import { spawnWslSidecar } from "./wsl/sidecar"
 import { migrate } from "./migrate"
+import { cancelMaterialsMove, localData, moveMaterials, pendingMaterialsMove } from "./material-storage"
+import { getStore } from "./store"
 import { cleanupStoreFiles } from "./store-cleanup"
 
 const APP_NAMES: Record<string, string> = {
@@ -359,6 +361,19 @@ const main = Effect.gen(function* () {
   const loadingTask = yield* Effect.gen(function* () {
     logger.log("sidecar connection started", { url })
     yield* Effect.promise(() => preferAppEnv(app.getPath("userData")))
+
+    yield* Effect.promise(async () => {
+      const data = localData()
+      const move = await pendingMaterialsMove(data)
+      if (!move) return
+      await moveMaterials(data, move)
+      await cancelMaterialsMove(data)
+      getStore().delete("materialsMoveError")
+    }).pipe(Effect.catchCause(cause => Effect.sync(() => {
+      const message = Cause.pretty(cause)
+      getStore().set("materialsMoveError", message)
+      logger.error("personal materials migration failed", message)
+    })))
 
     ensureLoopbackNoProxy()
     useEnvProxy()

@@ -120,7 +120,15 @@ test("agents hand off a canvas and its recorded output through a Windows convers
   }).catch((error) => { provider.close(); throw error })
   const page = await app.firstWindow()
   try {
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1500, 920))
+    await app.evaluate(({ BrowserWindow, screen }) => {
+      const window = BrowserWindow.getAllWindows()[0]
+      const area = screen.getDisplayMatching(window.getBounds()).workArea
+      window.setBounds({ x: area.x, y: area.y, width: Math.min(1500, area.width), height: Math.min(920, area.height) })
+      window.webContents.setBackgroundThrottling(false)
+      window.show()
+      window.focus()
+      window.webContents.focus()
+    })
     await expect(page.locator('[data-component="web-layout"]')).toBeVisible()
     const server = await page.evaluate(() => window.api.awaitInitialization())
     const headers = { authorization: "Basic " + Buffer.from(server.username + ":" + server.password).toString("base64"), "x-stodex-directory": directory }
@@ -133,7 +141,14 @@ test("agents hand off a canvas and its recorded output through a Windows convers
     ])
     await page.reload()
     await expect(page.locator('[data-component="session-conversation"]')).toBeVisible()
-    const list = async () => (await (await request.get(server.url + "/web/workbench", { headers })).json() as WorkbenchListing).items
+    const initialized = await request.post(server.url + "/web/workbench/library/initialize", { headers, data: {} })
+    expect(initialized.ok()).toBe(true)
+    const personalLibrary = (await initialized.json()).directory
+    const list = async (kind: "workflow" | "page" | "experience") =>
+      (await (await request.get(server.url + "/web/workbench", {
+        headers: kind === "page" ? { ...headers, "x-stodex-directory": personalLibrary } : headers,
+        params: { kind },
+      })).json() as WorkbenchListing).items
     const send = async (text: string) => {
       const editor = page.locator('[data-component="prompt-input"][contenteditable="true"]')
       const submit = page.locator('[data-action="prompt-submit"]:visible')
@@ -180,16 +195,24 @@ test("agents hand off a canvas and its recorded output through a Windows convers
     const childPanel = page.locator(".web-subagent-detail")
     await expect(childPanel.locator(".web-subagent-work-toggle")).toContainText("思考中")
     const childFrames = await childPanel.evaluateHandle((root, answer) => {
-      const frames: { prompt: number | null; timing: number | null; answer: number | null; scroll: number }[] = []
+      const frames: { prompt: number | null; timing: number | null; answer: number | null; scroll: number; rows?: unknown }[] = []
       let id = 0
       const sample = () => {
         const y = (element: Element | null | undefined) => element ? element.getBoundingClientRect().top : null
         const viewport = root.querySelector(".web-workflow-transcript")
-        frames.push({
+        const frame = {
           prompt: y(root.querySelector('article[data-message-role="user"] [data-component="text-part"]')),
           timing: y(root.querySelector(".web-subagent-work-toggle")),
           answer: y([...root.querySelectorAll(".web-subagent-prose")].find(el => el.textContent?.includes(answer))),
           scroll: viewport?.scrollTop ?? 0,
+        }
+        frames.push(frame.answer === frames.at(-1)?.answer ? frame : {
+          ...frame,
+          rows: [...root.querySelectorAll("article[data-message-id]")].map(article => ({
+            id: article.getAttribute("data-message-id"), top: y(article), height: article.getBoundingClientRect().height,
+            parent: article.parentElement?.getAttribute("style"),
+            children: [...article.children].map(el => [el.className, el.getBoundingClientRect().height, el.outerHTML.slice(0, 700)]),
+          })),
         })
         id = requestAnimationFrame(sample)
       }
@@ -208,10 +231,10 @@ test("agents hand off a canvas and its recorded output through a Windows convers
     await expect(timeline.locator('[data-slot="session-turn-thinking"]')).toHaveCount(1)
     await expect(timeline.locator(".web-turn-timing:visible")).toHaveCount(0)
     continuationGate.resolve()
-    await expect.poll(async () => (await list()).map((item) => item.title), { timeout: 55_000 }).toContain(graph.title)
-    const canvas = (await list()).find((item) => item.title === graph.title)!
+    await expect.poll(async () => (await list("workflow")).map((item) => item.title), { timeout: 55_000 }).toContain(graph.title)
+    const canvas = (await list("workflow")).find((item) => item.title === graph.title)!
     expect(canvas.sourceSessionID).toBe(session.id)
-    expect((await list()).find((item) => item.title === "周报素材")?.sourceSessionID).toBe(session.id)
+    expect((await list("page")).find((item) => item.title === "周报素材")?.sourceSessionID).toBe(session.id)
     await expect(page.locator(`[data-canvas-card="${canvas.id}"]`)).toBeVisible()
     await expect(childPanel.locator(".web-subagent-work-toggle")).toContainText(/用时/)
     await expect(childPanel.locator('[data-component="text-shimmer"][aria-label="思考中"]')).toHaveCount(0)
@@ -263,7 +286,21 @@ test("agents hand off a canvas and its recorded output through a Windows convers
     await expect.poll(async () => {
       return (await runs())[0]?.status
     }, { timeout: 45_000 }).toBe("completed")
-    await expect(timeline.getByText("周报已生成，两项交付已复核。", { exact: true })).toBeVisible()
+    const reply = timeline.getByText("周报已生成，两项交付已复核。", { exact: true })
+    await expect(reply).toBeVisible()
+    const actions = timeline.locator(".web-response-footer").last()
+    await actions.getByRole("button").first().hover()
+    await expect(actions.locator(".web-response-actions")).toHaveCSS("opacity", "1")
+    const bodyBounds = (await reply.boundingBox())!
+    const actionBounds = (await actions.locator(".web-response-actions").boundingBox())!
+    const x = Math.max(0, Math.floor(Math.min(bodyBounds.x, actionBounds.x)) - 12)
+    const y = Math.max(0, Math.floor(bodyBounds.y) - 12)
+    const actionImage = await app.evaluate(async ({ BrowserWindow }, bounds) => {
+      const window = BrowserWindow.getAllWindows()[0]
+      return (await window.webContents.capturePage(bounds)).toPNG().toString("base64")
+    }, { x, y, width: 440, height: Math.ceil(actionBounds.y + actionBounds.height + 10 - y) })
+    expect(actionImage.length).toBeGreaterThan(0)
+    await writeFile(info.outputPath("workflow-reply-actions.png"), Buffer.from(actionImage, "base64"))
     const history = await activityFrames.evaluate(stop => stop())
     await writeFile(info.outputPath("workflow-tool-frames.json"), JSON.stringify(history))
     const shown = history.filter(frame => frame.requested)
@@ -296,6 +333,10 @@ test("agents hand off a canvas and its recorded output through a Windows convers
         const tabs = document.querySelector(".web-workbench-tabs")!
         const rect = heading.getBoundingClientRect()
         return {
+          viewport: innerWidth,
+          navigation: document.querySelector(".web-navigation")!.getBoundingClientRect().width,
+          horizontalScroll: [document.scrollingElement, document.querySelector("#root"), document.querySelector(".web-main"), tabs]
+            .map(el => el?.scrollLeft),
           x: rect.x, y: rect.y, body: body.getBoundingClientRect().x, agent: agent.getBoundingClientRect().x,
           input: composer.getBoundingClientRect().x, inputWidth: composer.getBoundingClientRect().width,
           split: timeline.getBoundingClientRect().right,
@@ -358,21 +399,24 @@ test("agents hand off a canvas and its recorded output through a Windows convers
       { name: "canvas_workflow_save_result", input: { runId, title: "复核方法", destination: { kind: "experience", when: "整理周报", steps: ["核对事项数量", "发布后检查结果"] } } },
     ])
     await send(deliver)
-    await expect.poll(async () => (await list()).find((i) => i.title === "复核方法")?.status, { timeout: 45_000 }).toBe("draft")
-    const result = (await list()).find((item) => item.title === "周报交付")!
+    await expect.poll(async () => (await list("experience")).find((i) => i.title === "复核方法")?.status, { timeout: 45_000 }).toBe("draft")
+    const result = (await list("page")).find((item) => item.title === "周报交付")!
     expect(result.sourceSessionID).toBe(session.id)
     await page.locator('[data-action="activity-library"]').click()
     const library = page.locator('.wb-page[data-page="library"]')
-    await library.getByRole("heading", { name: "周报交付", exact: true }).click()
+    await library.locator(".wb-main").getByRole("button", { name: "周报交付", exact: true }).click()
     await expect(library.locator(".wb-library-editor")).toContainText("已复核 2 项")
-    await library.getByRole("button", { name: "查看来源运行" }).click()
+    await library.locator(".wb-page-title-menu").click()
+    await page.getByRole("menuitem", { name: "查看来源运行" }).click()
     const log = page.locator(".wb-log-drawer")
     await expect(log).toContainText("已复核 2 项")
     await page.screenshot({ path: info.outputPath("canvas-handoff.png"), animations: "disabled" })
     expect(calls).toContain("canvas_workflow_create")
   } catch (error) {
-    await writeFile(info.outputPath("client-state.txt"), await page.locator("body").innerText())
-    await page.screenshot({ path: info.outputPath("client-state.png") })
+    if (!page.isClosed()) {
+      await writeFile(info.outputPath("client-state.txt"), await page.locator("body").innerText({ timeout: 2000 })).catch(() => {})
+      await page.screenshot({ path: info.outputPath("client-state.png"), timeout: 3000 }).catch(() => {})
+    }
     throw error
   } finally {
     childGate.resolve()

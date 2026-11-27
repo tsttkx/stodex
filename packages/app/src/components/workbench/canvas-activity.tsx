@@ -1,3 +1,5 @@
+import { DisclosurePanel } from "@/components/disclosure-panel"
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { createMemo, createSignal, createUniqueId, For, lazy, Show, Suspense } from "solid-js"
 import type { DynamicWorkflowRunProgress, WorkbenchSummary } from "@stodex-ai/sdk/v2"
 import { useLanguage } from "@/context/language"
@@ -60,17 +62,13 @@ function progress(run: Run) {
   return { steps, active, position: settled + (active ? 1 : 0), total: run.canvas?.steps?.length }
 }
 
+const runGlyphs = {
+  running: "circle-play", completed: "circle-check", failed: "circle-alert", killed: "circle-stop",
+} as const
+
 function RunStatusIcon(props: { run: Run }) {
   return (
-    <svg class="canvas-run-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.55"
-      stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <circle cx="10" cy="10" r="7.5" />
-      <Show when={props.run.status === "running" && !props.run.paused}><path d="M8.3 7.3q0-.55.5-.25l4.1 2.6q.55.35 0 .7l-4.1 2.6q-.5.3-.5-.25Z" fill="currentColor" stroke="none" /></Show>
-      <Show when={props.run.status === "running" && props.run.paused}><path d="M8 7.4v5.2m4-5.2v5.2" /></Show>
-      <Show when={props.run.status === "completed"}><path d="m6.6 10.1 2.25 2.25 4.55-4.7" /></Show>
-      <Show when={props.run.status === "failed"}><path d="M10 6.7v3.9m0 2.5h.01" /></Show>
-      <Show when={props.run.status === "killed"}><rect x="7.6" y="7.6" width="4.8" height="4.8" rx=".65" fill="currentColor" stroke="none" /></Show>
-    </svg>
+    <InterfaceIcon name={props.run.status === "running" && props.run.paused ? "circle-pause" : runGlyphs[props.run.status as keyof typeof runGlyphs] ?? "circle"} class="canvas-run-icon" />
   )
 }
 
@@ -213,7 +211,7 @@ export function CanvasWorkflowPanel(props: {
                     <Show when={props.close}><button type="button" class="canvas-close" aria-label={language.t("common.close")} onClick={() => props.close?.()}><WebSessionCardIcon kind="tab-close" /></button></Show>
                   </Show>
                 </div>
-                <div id={groupID} hidden={!open()}>
+                <DisclosurePanel id={groupID} open={open()}>
                   <For each={keys()}>{(key) => {
                     const row = () => byKey().get(key)
                     const item = () => { const entry = row(); return entry && "item" in entry ? entry.item : undefined }
@@ -237,7 +235,7 @@ export function CanvasWorkflowPanel(props: {
                       <Show when={item() ? props.activity.itemUnread(item()!) : run() && props.activity.runUnread(run()!)}><i class="canvas-unread" role="img" aria-label={t("canvasUnread")} /></Show>
                     </button>
                   }}</For>
-                </div>
+                </DisclosurePanel>
               </section>
             </Show>
           }}</For>

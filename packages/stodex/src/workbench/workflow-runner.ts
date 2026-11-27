@@ -15,6 +15,7 @@ export async function executeGraph(
     agent: (prompt: string, options: Record<string, unknown>) => Promise<unknown>
     code: (source: string, inputs: Record<string, unknown>, language?: string) => unknown
     http: (key: string, request: Workbench.HttpRequest) => Promise<unknown>
+    media?: (key: string, request: Record<string, unknown>) => Promise<unknown>
     phase: (name: string) => void
     delay: (ms: number) => Promise<void>
     log: (message: string) => void
@@ -99,13 +100,20 @@ export async function executeGraph(
     for (const field of schema) {
       const actual = get(resolved, field.name)
       if (actual === undefined && !field.required) continue
-      if (fieldType(actual) !== field.type) throw new Error(`${label} "${field.name}" must be ${field.type}`)
+      const media = field.type === "image" || field.type === "video"
+      if (media ? !isMedia(actual, field.type) : fieldType(actual) !== field.type)
+        throw new Error(`${label} "${field.name}" must be ${field.type}`)
       if (field.maxLength !== undefined && typeof actual === "string" && actual.length > field.maxLength)
         throw new Error(`${field.name} exceeds its limit of ${field.maxLength} characters`)
       if (field.widget === "select" && (typeof actual !== "string" || !field.options?.includes(actual)))
         throw new Error(`${field.name} must be one of the configured options`)
     }
     return resolved
+  }
+  function isMedia(value: unknown, kind: "image" | "video") {
+    const mime = get(value, "mime")
+    return get(value, "kind") === kind && typeof mime === "string" && mime.startsWith(kind + "/") &&
+      typeof get(value, "path") === "string" && !!get(value, "path") && typeof get(value, "name") === "string"
   }
   const outputSchema = (properties: Record<string, unknown>, required = Object.keys(properties)) => ({
     type: "object", properties, required, additionalProperties: false,
@@ -267,8 +275,20 @@ export async function executeGraph(
         return { value: config.fields?.length ? fields(context.task, config.fields) : context.task }
       }
       case "output": {
-        record(config.references ? inputs : previous)
-        return { value: config.references ? inputs : previous }
+        const value = config.references ? inputs : previous
+        record(value)
+        return { value: config.fields?.length ? fields(value, config.fields, "Output") : value }
+      }
+      case "image-generation":
+      case "video-generation": {
+        if (!host.media) throw new Error("Media generation requires a visual workflow launch")
+        const reference = config.input ? input() : undefined
+        if (config.input && !isMedia(reference, "image")) throw new Error("Select an image from a preceding node")
+        const request = { kind: node.kind === "image-generation" ? "image" : "video", model: config.model, title: node.title,
+          prompt: prompt(), ...(reference ? { reference } : {}), ...(config.size ? { size: config.size } : {}),
+          ...(config.seconds ? { seconds: config.seconds } : {}) }
+        record(request)
+        return { value: await host.media(address, request) }
       }
       case "agent": return { value: await model(withContext()) }
       case "llm": {

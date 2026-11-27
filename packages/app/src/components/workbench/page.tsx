@@ -3,7 +3,7 @@ import { WebApplicationLoading } from "../web-application-loading"
 import { batch, createEffect, createMemo, createSignal, createUniqueId, For, lazy, on, onCleanup, onMount, Show, Suspense, untrack, useContext } from "solid-js"
 import { WorkbenchContentReady, WorkbenchPresentation, type WorkbenchPage } from "./presentation"
 import { createStore, unwrap } from "solid-js/store"
-import { useInfiniteQuery, useQueries, useQuery, useQueryClient } from "@tanstack/solid-query"
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/solid-query"
 import { useBeforeLeave, useParams, useNavigate, useSearchParams } from "@solidjs/router"
 import { base64Encode } from "@stodex-ai/core/util/encode"
 import { getFilename } from "@stodex-ai/core/util/path"
@@ -17,7 +17,6 @@ import { SDKProvider, useSDK } from "@/context/sdk"
 import { useGlobal } from "@/context/global"
 import { useServerSync } from "@/context/server-sync"
 import { useServerSDK } from "@/context/server-sdk"
-import { useSync } from "@/context/sync"
 import { useTabs } from "@/context/tabs"
 import { ServerConnection } from "@/context/server"
 import { useLanguage } from "@/context/language"
@@ -96,13 +95,13 @@ const editable = (item: Workbench.Item): Workbench.Save => ({
 })
 
 export default function WorkbenchPage(props: { page: WorkbenchPage; active?: boolean; onClose: () => void; hostDirectory?: () => string | undefined; hostSessionID?: () => string | undefined }) {
-  const currentSDK = props.page === "library" ? undefined : useSDK()
+  const sync = useServerSync()
   const server = useServerSDK()
   const global = useGlobal()
   const cache = useQueryClient()
   const t = useWorkbenchText()
   const language = useLanguage()
-  const hostDirectory = () => props.hostDirectory?.() || currentSDK?.().directory
+  const hostDirectory = () => props.hostDirectory?.()
   const [query] = useSearchParams<{ workbenchDirectory?: string }>()
   const projects = createMemo(() => {
     const context = global.ensureServerCtx(server().server)
@@ -159,9 +158,8 @@ export default function WorkbenchPage(props: { page: WorkbenchPage; active?: boo
     })
     void migrate(sdk, directory)
   })
-  const owner = createMemo<string | undefined>((previous) => props.active === false ? previous : props.page === "workflows"
-    ? projects().find((directory) => base64Encode(directory) === query.workbenchDirectory) ?? currentSDK?.().directory
-    : props.page === "library" ? library.data : currentSDK?.().directory)
+  const owner = createMemo<string | undefined>((previous) => props.active === false ? previous : props.page === "library"
+    ? library.data : sync().data.path.home)
   return (
     <Show when={owner()} keyed fallback={props.page === "library" ? (
       <Show when={library.isError} fallback={<WebApplicationLoading library />}>
@@ -169,16 +167,16 @@ export default function WorkbenchPage(props: { page: WorkbenchPage; active?: boo
           <button class="wb-secondary" onClick={() => void library.refetch()}>{t("retry")}</button></div></div>
       </Show>
     ) : undefined}>
-      {(directory) => <SDKProvider directory={() => props.page === "library" ? hostDirectory() ?? directory : directory}>
+      {(directory) => <SDKProvider directory={() => hostDirectory() ?? directory}>
         <PromptProvider>
           <SDKProvider directory={directory}>
-          <ModelsProvider directory={() => props.page === "library" ? hostDirectory() ?? directory : directory}>
+          <ModelsProvider directory={() => hostDirectory() ?? directory}>
           <FileProvider>
             <WorkbenchContent {...props} projects={projects} hostDirectory={hostDirectory} legacyProjects={() => props.page === "library"
-              ? projects().filter((project) => migration[historyDirectoryKey(project)] === "done") : []}
+              ? projects().filter((project) => migration[historyDirectoryKey(project)] === "done") : projects()}
               legacyPending={() => {
                 const project = legacyDirectory()
-                return !!project && !["done", "failed"].includes(migration[historyDirectoryKey(project)] ?? "pending")
+                return props.page === "library" && !!project && !["done", "failed"].includes(migration[historyDirectoryKey(project)] ?? "pending")
               }} />
           </FileProvider>
           </ModelsProvider>
@@ -203,14 +201,12 @@ function WorkbenchContent(props: {
   const sync = useServerSync()()
   const serverSDK = useServerSDK()()
   const server = serverSDK.server
-  const directorySync = useSync()()
   const params = useParams()
   const [query, setQuery] = useSearchParams<{ workbenchItem?: string; workbenchTable?: string; workbenchDirectory?: string; workbenchCreate?: string; draftId?: string }>()
   const cache = useQueryClient()
   const canvasActivity = useCanvasActivity()
   const presentation = useContext(WorkbenchPresentation)
-  const hostSession = () => props.page === "library" ? props.hostSessionID?.() :
-    historyDirectoryKey(sdk.directory) === historyDirectoryKey(props.hostDirectory() ?? "") ? params.id : undefined
+  const hostSession = () => props.hostSessionID?.()
   const prompt = usePrompt()
   const tabs = useTabs()
   const navigate = useNavigate()
@@ -224,7 +220,7 @@ function WorkbenchContent(props: {
   const draftSaves = new Map<string, Promise<Workbench.Item | undefined>>()
   const referenceLoads = new Map<string, AbortController>()
   const [drafts, write, , ready] = persisted(
-    props.page === "library" ? Persist.serverGlobal(sdk.scope, "personal-library-drafts") : Persist.serverWorkspace(sdk.scope, sdk.directory, "workbench-drafts"),
+    Persist.serverGlobal(sdk.scope, props.page === "library" ? "personal-library-drafts" : `personal-${props.page}-drafts`),
     createStore<DraftState>(emptyDrafts()),
   )
   const mergeDrafts = (directory: string, legacy: DraftState) => {
@@ -233,11 +229,13 @@ function WorkbenchContent(props: {
     for (const [key, item] of Object.entries(legacy.items)) {
       if (!item || item.base === JSON.stringify(item.value) || drafts.items[key]) continue
       const kind = item.value.data.kind
-      if (kind === "page" || isContainer(kind)) write("items", key, structuredClone(unwrap(item)))
+      if (props.page === "library" ? kind === "page" || isContainer(kind) : belongs(kind)) write("items", key, structuredClone(unwrap(item)))
     }
-    const known = new Set(drafts.recent.flatMap((item) => item.id ? [item.id] : []))
-    write("recent", [...drafts.recent, ...legacy.recent.filter((item) => item.id && !known.has(item.id)).map((item) => ({ ...item }))].slice(0, 24))
-    write("favorites", [...new Set([...drafts.favorites, ...legacy.favorites])])
+    if (props.page === "library") {
+      const known = new Set(drafts.recent.flatMap((item) => item.id ? [item.id] : []))
+      write("recent", [...drafts.recent, ...legacy.recent.filter((item) => item.id && !known.has(item.id)).map((item) => ({ ...item }))].slice(0, 24))
+      write("favorites", [...new Set([...drafts.favorites, ...legacy.favorites])])
+    }
     write("imported", [...drafts.imported, project])
   }
   const [state, set] = createStore({
@@ -248,6 +246,7 @@ function WorkbenchContent(props: {
     saving: false,
     creatingWorkbook: false,
     loading: false,
+    openingWorkflow: "",
     error: "",
     importing: "",
     using: false,
@@ -295,13 +294,13 @@ function WorkbenchContent(props: {
   let referencePhotoInput: HTMLInputElement | undefined
   let searchInput: HTMLInputElement | undefined
   let templates: HTMLDivElement | undefined
-  const workbenchListKey = [sdk.scope, sdk.directory, "web-workbench"]
+  const workbenchListKey = props.page === "experience" ? [sdk.scope, "personal-experiences"] : [sdk.scope, sdk.directory, "web-workbench"]
   const list = useInfiniteQuery(() => ({
     queryKey: workbenchListKey,
     enabled: props.active !== false && props.page !== "workflows",
     initialPageParam: undefined as string | undefined,
     queryFn: async ({ pageParam, signal }) =>
-      (await sdk.client.workbench.list({ cursor: pageParam }, { signal, throwOnError: true })).data,
+      (await sdk.client.workbench.list({ cursor: pageParam, kind: props.page === "experience" ? "experience" : undefined }, { signal, throwOnError: true })).data,
     getNextPageParam: (page) => page.cursor,
     staleTime: 30_000,
     retry: false,
@@ -332,15 +331,12 @@ function WorkbenchContent(props: {
     staleTime: 0,
     retry: false,
   }))
-  const projectWorkflows = useQueries(() => ({
-    queries: props.page !== "workflows" ? [] : props.projects().map((directory) => ({
-      queryKey: canvasItemsKey({ scope: sdk.scope, directory }),
-      enabled: props.active !== false,
-      queryFn: ({ signal }: { signal: AbortSignal }) => loadCanvasItems(serverSDK.createClient({ directory }), signal),
-      select: (items: Awaited<ReturnType<typeof loadCanvasItems>>) => items.map((item) => ({ ...item, directory })),
-      staleTime: 10_000,
-      retry: false,
-    })),
+  const workflows = useQuery(() => ({
+    queryKey: canvasItemsKey(sdk),
+    enabled: props.active !== false && props.page === "workflows",
+    queryFn: ({ signal }) => loadCanvasItems(sdk.client, signal),
+    staleTime: 10_000,
+    retry: false,
   }))
   const draft = () => drafts.items[state.selected]
   const value = () => draft()?.value
@@ -372,19 +368,16 @@ function WorkbenchContent(props: {
         : kind === "experience"
   const refreshList = () => {
     if (props.page === "workflows") {
-      void cache.invalidateQueries({ queryKey: [sdk.scope], predicate: (query) => query.queryKey[2] === "canvas-workflow-items" })
+      void cache.invalidateQueries({ queryKey: canvasItemsKey(sdk) })
       return
     }
     if (props.page === "library") void spaceListing.refetch()
     return list.refetch()
   }
-  const listPending = () => props.page === "workflows" ? projectWorkflows.some((project) => project.isPending) : list.isLoading
-  const workflowErrors = () => projectWorkflows.flatMap((project, index) =>
-    project.isError ? [{ directory: props.projects()[index], error: project.error }] : [],
-  )
-  const listError = () => props.page === "workflows" ? projectWorkflows.find((project) => project.isError)?.error : list.error
+  const listPending = () => props.page === "workflows" ? workflows.isPending : list.isLoading
+  const listError = () => props.page === "workflows" ? workflows.error : list.error
   const stored = () => props.page === "workflows"
-    ? projectWorkflows.flatMap((project) => project.data ?? []).sort((left, right) => right.updatedAt - left.updatedAt)
+    ? (workflows.isPending ? [] : workflows.data ?? []).map(item => ({ ...item, directory: sdk.directory })).sort((a, b) => b.updatedAt - a.updatedAt)
     : (list.isPending ? [] : list.data?.pages.flatMap((page) => page.items) ?? []).map((item) => ({ ...item, directory: sdk.directory }))
   const spaces = createMemo(() => (spaceListing.isSuccess ? spaceListing.data : stored()).filter((item) => item.kind === "space"))
   const librarySummaries = createMemo(() => props.page === "library"
@@ -441,11 +434,11 @@ function WorkbenchContent(props: {
     return [
       ...local,
       ...saved
-        .filter((item) => belongs(item.kind) && (item.directory !== sdk.directory || !ids.has(item.id)))
+        .filter((item) => belongs(item.kind) && !ids.has(item.id))
         .map((item) => ({ ...item, local: false })),
     ]
       .filter((item) =>
-        `${item.title} ${item.description} ${"path" in item ? item.path : ""} ${props.page === "workflows" ? item.directory : ""}`
+        `${item.title} ${item.description} ${"path" in item ? item.path : ""}`
           .toLocaleLowerCase()
           .includes(state.query.trim().toLocaleLowerCase()),
       )
@@ -527,6 +520,14 @@ function WorkbenchContent(props: {
     write("items", key, "value", { ...unwrap(item), ...next })
     if (props.page === "library" && item.data.kind === "page") pageAutosave(key).schedule()
   }
+  const workflowDetail = (id: string, revision?: string) => ({
+    queryKey: [sdk.scope, "canvas-workflow-detail", id, revision ?? ""],
+    staleTime: revision ? 10_000 : 0,
+    gcTime: 60_000,
+    retry: false,
+    queryFn: async ({ signal }: { signal: AbortSignal }) =>
+      decodeItem((await sdk.client.workbench.read({ id }, { signal, throwOnError: true })).data),
+  })
   const open = async (item: { id: string; local?: boolean; revision?: string }, reload = false) => {
     if (props.active === false) return
     if (!reload && !state.loading && value()?.id === item.id) return
@@ -538,33 +539,46 @@ function WorkbenchContent(props: {
       workbenchTable: query.workbenchItem === item.id ? query.workbenchTable : undefined,
     }, { replace: true, scroll: false })
     const activity = props.page === "workflows" ? canvasActivity() : undefined
-    if (activity?.sdk.directory === sdk.directory) {
+    if (activity?.sdk.scope === sdk.scope) {
       const summary = activity.items().find((entry) => entry.id === item.id)
       if (summary) activity.markItem(summary)
     }
     set({ error: "", using: false, importing: "", remoteChange: false, preview: undefined })
-    const cached = Object.entries(drafts.items).find(([key, draft]) => key === item.id || draft?.value.id === item.id)
+    const cachedKey = drafts.items[item.id] ? item.id : Object.keys(drafts.items).find(key => drafts.items[key]?.value.id === item.id)
+    const cached = cachedKey ? drafts.items[cachedKey] : undefined
+    const studio = props.page === "workflows" ? WorkflowStudio.preload() : undefined
+    const revision = item.revision ?? (props.page === "workflows"
+      ? cache.getQueryData<Awaited<ReturnType<typeof loadCanvasItems>>>(canvasItemsKey(sdk))?.find(entry => entry.id === item.id)?.revision
+      : undefined)
     if (
       !reload &&
-      cached?.[1] &&
-      belongs(cached[1].value.data.kind) &&
+      cached && cachedKey &&
+      belongs(cached.value.data.kind) &&
       (item.local || (props.page === "library" && item.revision === undefined) ||
-        cached[1].base !== JSON.stringify(cached[1].value) ||
-        cached[1].value.expectedRevision === item.revision)
+        cached.base !== JSON.stringify(cached.value) ||
+        cached.value.expectedRevision === revision)
     ) {
-      set({ selected: cached[0], loading: false })
+      if (studio) {
+        const loaded = await studio.then(() => true, (error: unknown) => {
+          if (navigationCurrent(request)) set("error", formatServerError(error, language.t))
+          return false
+        })
+        if (!loaded || !navigationCurrent(request)) return
+      }
+      set({ selected: cachedKey, loading: false, openingWorkflow: "" })
       selectRoute()
-      if (props.page === "library" && cached[1].value.id) {
-        const item = cached[1].value
+      if (props.page === "library" && cached.value.id) {
+        const item = cached.value
         recordRecent({ id: item.id!, title: item.title, path: item.data.kind === "file" ? item.data.path : undefined })
         void refresh(false)
       }
       return
     }
-    set("loading", true)
-    await sdk.client.workbench.read({ id: item.id }, { signal: controller.signal, throwOnError: true })
-      .then(({ data }) => decodeItem(data)).then(
-      (loaded) => {
+    set({ loading: true, openingWorkflow: studio ? item.id : "" })
+    const detail = studio ? cache.fetchQuery({ ...workflowDetail(item.id, revision), ...(reload ? { staleTime: 0 } : {}) })
+      : sdk.client.workbench.read({ id: item.id }, { signal: controller.signal, throwOnError: true }).then(({ data }) => decodeItem(data))
+    await Promise.all([detail, studio]).then(
+      ([loaded]) => {
         if (!navigationCurrent(request)) return
         const next = editable(loaded)
         if (!belongs(next.data.kind)) return
@@ -572,8 +586,8 @@ function WorkbenchContent(props: {
           showLibraryContainer(loaded.id)
           return
         }
-        write("items", cached?.[0] ?? item.id, { value: next, base: JSON.stringify(next), updatedAt: loaded.updatedAt, sourceRun: loaded.sourceRun })
-        set("selected", cached?.[0] ?? item.id)
+        write("items", cachedKey ?? item.id, { value: next, base: JSON.stringify(next), updatedAt: loaded.updatedAt, sourceRun: loaded.sourceRun })
+        set("selected", cachedKey ?? item.id)
         selectRoute()
         if (props.page === "library") {
           recordRecent({ id: item.id, title: next.title, path: next.data.kind === "file" ? next.data.path : undefined })
@@ -583,7 +597,7 @@ function WorkbenchContent(props: {
         if (navigationCurrent(request)) set("error", formatServerError(error, language.t))
       },
     )
-    if (navigationCurrent(request)) set("loading", false)
+    if (navigationCurrent(request)) set({ loading: false, openingWorkflow: "" })
   }
   const create = async (
     data: Workbench.Data,
@@ -704,7 +718,7 @@ function WorkbenchContent(props: {
     const timer = setTimeout(() => void save(), 1100)
     onCleanup(() => clearTimeout(timer))
   })
-  const chatDirectory = () => props.page === "library" ? props.hostDirectory() ?? sdk.directory : sdk.directory
+  const chatDirectory = () => props.hostDirectory() ?? sdk.directory
   const chatTarget = (fresh = false) => {
     const intent = ++lifetime.chat
     const request = lifetime.request
@@ -786,7 +800,7 @@ function WorkbenchContent(props: {
       void newChat(target, `根据真实会话内容提炼一条有来源的工作经验，先保存为 draft。\n${instructions}\n${saved ? `先用 workspace_read 读取共享项目 ID ${saved.id}。` : ""}通过 workspace_write 保存；更新前读取最新版本。保留适用场景、具体做法、例外和真实来源。\n${recentConversation()}`)
       return
     }
-    void newChat(target, `请协作制作用于本项目的画布工作流。\n${instructions}\n${saved ? `用 canvas_workflow_get 读取 ${saved.id}，修改后用 canvas_workflow_update 传入最新 expectedRevision。` : "用 canvas_workflow_create 保存新的工作流。"}保存前用 canvas_workflow_validate 检查。可将画布或资料 ID 交给协作智能体复核。节点可用 workspace_read 读取项目资料与经验。完成后报告画布 ID 和实际改动。`)
+    void newChat(target, `请协作制作可以跨项目复用的画布工作流。\n${instructions}\n${saved ? `用 canvas_workflow_get 读取 ${saved.id}，修改后用 canvas_workflow_update 传入最新 expectedRevision。` : "用 canvas_workflow_create 保存新的工作流。"}保存前用 canvas_workflow_validate 检查。可将画布或资料 ID 交给协作智能体复核。节点可用 workspace_read 读取项目资料与经验。完成后报告画布 ID 和实际改动。`)
   }
   const recentConversation = () => {
     const id = hostSession()
@@ -1446,7 +1460,8 @@ function WorkbenchContent(props: {
       const matches = /^[a-z]:\/|^\/\//i.test(folder)
         ? path.toLowerCase().startsWith(folder.toLowerCase())
         : path.startsWith(folder)
-      if (matches && path.endsWith(".json")) schedule()
+      const shared = props.page !== "library" && path.endsWith(".json") && path.includes("/workbench/.stodex/workspace/items/")
+      if (shared || (matches && path.endsWith(".json"))) schedule()
     })
     schedule()
     const beforeUnload = (event: BeforeUnloadEvent) => {
@@ -1539,11 +1554,7 @@ function WorkbenchContent(props: {
         <Show when={includeList && listError()}>
           <details>
             <summary>{t("details")}</summary>
-            <Show when={props.page === "workflows"} fallback={<p>{formatServerError(listError(), language.t)}</p>}>
-              <For each={workflowErrors()}>{(project) => (
-                <p><strong>{project.directory}</strong><br />{formatServerError(project.error, language.t)}</p>
-              )}</For>
-            </Show>
+            <p>{formatServerError(listError(), language.t)}</p>
           </details>
         </Show>
         <Show when={state.error && value()?.id}>
@@ -1856,7 +1867,7 @@ function WorkbenchContent(props: {
         </Show>
         {spaceToolbar()}
         <Show when={state.error && (value() || state.preview)}>{errorNotice(false)}</Show>
-        <Show when={ready() && (!state.loading || props.page === "library")} fallback={<WebLoading fill />}>
+        <Show when={props.page === "workflows" ? ready() || stored().length > 0 : ready() && (!state.loading || props.page === "library")} fallback={<WebLoading fill />}>
           <WorkbenchContentReady page={props.page} />
           <Show when={libraryFile()} fallback={
           <Show
@@ -1865,11 +1876,6 @@ function WorkbenchContent(props: {
               <div class="wb-column" data-space={!!activeSpace() || undefined} data-catalog={catalog()}>
                 <Show when={props.page === "library" && state.category === "trash"} fallback={
                 <>
-                <Show when={props.page !== "library"}>
-                  <div class="wb-eyebrow">
-                    {props.page === "workflows" ? t("allProjects") : `${t("project")} · ${sdk.directory.split(/[\\/]/).filter(Boolean).at(-1)}`}
-                  </div>
-                </Show>
                 <header class="wb-heading">
                   <div>
                     <Show when={folder() && !activeSpace()}>
@@ -2085,10 +2091,12 @@ function WorkbenchContent(props: {
                     <button class="selected">{title()}</button>
                     <button onClick={() => chatEdit("")}>{t("graphEdit")}</button>
                   </Show>
-                  {librarySearch()}
-                  <button class="wb-refresh" title={t("refresh")} onClick={refreshList}>
-                    ↻
-                  </button>
+                  <div class="wb-filter-tools">
+                    {librarySearch()}
+                    <button type="button" class="wb-refresh" aria-label={t("refresh")} title={t("refresh")} onClick={refreshList}>
+                      <WorkbenchIcon name="refresh" size={16} />
+                    </button>
+                  </div>
                 </div>
                 </Show>
                 {errorNotice(true)}
@@ -2156,10 +2164,13 @@ function WorkbenchContent(props: {
                     <div class="wb-items" data-kind={props.page} data-space={!!activeSpace() || undefined}>
                       <For each={items()}>
                         {(item) => (
-                          <button class="wb-item" data-item-id={item.id} data-project-directory={item.directory} onClick={() => {
+                          <button class="wb-item" data-item-id={item.id}
+                            aria-busy={state.loading && state.openingWorkflow === item.id || undefined}
+                            onPointerEnter={props.page === "workflows" ? () => void WorkflowStudio.preload().catch(() => {}) : undefined}
+                            onFocus={props.page === "workflows" ? () => void WorkflowStudio.preload().catch(() => {}) : undefined}
+                            onClick={() => {
                             if (props.page === "library") return openLibraryEntry(item)
-                            if (item.directory === sdk.directory) return void open(item)
-                            setQuery({ workbenchItem: item.id, workbenchDirectory: base64Encode(item.directory) }, { replace: true, scroll: false })
+                            void open(item)
                           }}>
                             <Show when={props.page === "library"}>
                               <div class="wb-thumbnail">
@@ -2211,15 +2222,16 @@ function WorkbenchContent(props: {
                                             : item.kind === "space" ? t("spaces")
                                               : (item.path?.split(".").at(-1)?.toUpperCase() ?? t("files"))}
                                 </span>
-                                <span title={props.page === "workflows" ? item.directory : undefined}>
-                                  {props.page === "workflows" ? item.directory.split(/[\\/]/).filter(Boolean).at(-1) ?? item.directory
-                                    : item.local
+                                <Show when={props.page !== "workflows"} fallback={
+                                  <Show when={state.loading && state.openingWorkflow === item.id}><span role="status">{t("loading")}</span></Show>
+                                }><span>
+                                  {item.local
                                     ? t("unsaved")
                                     : new Intl.DateTimeFormat(language.intl(), {
                                         month: "short",
                                         day: "numeric",
                                       }).format(item.updatedAt)}
-                                </span>
+                                </span></Show>
                               </footer>
                             </div>
                           </button>
@@ -2396,8 +2408,9 @@ function WorkbenchContent(props: {
                         busy={state.busy}
                         saving={state.saving}
                         savedAt={draft()?.updatedAt}
+                        runDirectory={chatDirectory()}
                         sessionID={hostSession()}
-                        agents={directorySync.data.agent.filter((agent) =>
+                        agents={sync.child(chatDirectory())[0].agent.filter((agent) =>
                           !agent.hidden && agent.mode !== "primary" &&
                           !["statusline-setup", "coordinator", "intake", "architect", "scheduler", "worker", "reviewer"].includes(agent.name),
                         )}

@@ -1,3 +1,4 @@
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { TextShimmer } from "@stodex-ai/ui/text-shimmer"
 import { useLanguage } from "@/context/language"
 
@@ -13,19 +14,7 @@ export function WebTurnThinking(props: { text?: string }) {
 export function WebTurnError(props: { text: string }) {
   return (
     <div class="web-turn-error error-card" role="alert">
-      <svg
-        width="16"
-        height="16"
-        viewBox="0 0 16 16"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.4"
-        aria-hidden="true"
-      >
-        <circle cx="8" cy="8" r="6.4" />
-        <path d="M8 4.6v4" />
-        <circle cx="8" cy="11" r=".7" fill="currentColor" stroke="none" />
-      </svg>
+      <InterfaceIcon name="circle-alert" />
       <span>{props.text}</span>
     </div>
   )
@@ -46,13 +35,7 @@ export function WebJumpToLatest(props: { disabled?: boolean; onClick: () => void
       }}
       onClick={props.onClick}
     >
-      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <path
-          d="M12.3333 8.66665L8 13L3.66667 8.66665M8 12.6667V2.83332"
-          stroke="currentColor"
-          stroke-linecap="square"
-        />
-      </svg>
+      <InterfaceIcon name="arrow-down" />
     </button>
   )
 }

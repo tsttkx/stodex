@@ -215,9 +215,9 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
                   tab.worktree === draft.worktree,
               )
             : undefined
-        if (existing) {
+        if (existing?.type === "draft") {
           navigateTab(existing)
-          return
+          return existing.draftID
         }
         const draftID = uuid()
         void startTransition(() => {
@@ -234,6 +234,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
             replace: options?.replace,
           })
         })
+        return draftID
       },
       updateDraft(draftID: string, draft: Partial<Omit<DraftTab, "type" | "draftID">>) {
         void startTransition(() => {

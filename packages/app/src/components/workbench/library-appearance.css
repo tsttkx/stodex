@@ -65,7 +65,7 @@ body:has(.wb-page:is([data-page="library"], [data-page="workflows"])) .wb-sheet-
   :is(.wb-slide-rail, .wb-history-panel, .wb-page-slash-menu, .wb-page-mention, .wb-page-proposal) {
     background: var(--wb-paper);
     border: 1px solid var(--wb-line);
-    border-radius: 16px;
+    border-radius: var(--menu-surface-radius);
     box-shadow: var(--wb-floating-shadow);
   }
   :is(.wb-inline-tools, .wb-page-title-menu, .wb-selection-tools, .wb-slide-format, .wb-image-block-actions) {
@@ -78,7 +78,7 @@ body:has(.wb-page:is([data-page="library"], [data-page="workflows"])) .wb-sheet-
     border-radius: 9px;
   }
   .wb-pane-switch:is(:hover, [aria-expanded="true"]) { background: var(--wb-selected); }
-  .wb-page-slash-option, .wb-page-mention .prompt-mention-option { border-radius: 9px; }
+  .wb-page-slash-option, .wb-page-mention .prompt-mention-option { border-radius: var(--menu-item-radius); }
   .wb-page-slash-option[data-active], .wb-page-mention .prompt-mention-option[data-active] { background: var(--wb-selected); }
   .wb-page-slash-label, .wb-page-slash-hint { color: var(--wb-muted); }
   .wb-library-toolbar {
@@ -98,7 +98,7 @@ body:has(.wb-page:is([data-page="library"], [data-page="workflows"])) .wb-sheet-
   color: var(--wb-ink);
   background: var(--wb-paper);
   border: 1px solid var(--wb-line);
-  border-radius: 16px;
+  border-radius: var(--menu-surface-radius);
   padding: 5px 7px;
   box-shadow: var(--wb-floating-shadow);
   max-height: min(70dvh, var(--kb-popper-content-available-height, 70dvh));
@@ -110,7 +110,7 @@ body:has(.wb-page:is([data-page="library"], [data-page="workflows"])) .wb-sheet-
     --menu-v2-hover: var(--wb-selected);
     min-height: 32px;
     height: auto;
-    border-radius: 8px;
+    border-radius: var(--menu-item-radius);
     padding-inline: 5px;
     cursor: pointer;
   }
@@ -153,43 +153,10 @@ body:has(.wb-page:is([data-page="library"], [data-page="workflows"])) .wb-sheet-
 :is(.wb-picker-dialog, .wb-tab-picker) .prompt-mention-option {
   min-height: 32px;
   gap: 9px;
-  border-radius: 8px;
+  border-radius: var(--menu-item-radius);
 }
 :is(.wb-picker-dialog, .wb-tab-picker) .prompt-mention-option[data-active] {
   background: light-dark(#efefef, #353535);
-}
-
-/* Chromium keeps keyboard navigation and exposes these as native comboboxes. */
-@supports (appearance: base-select) {
-  :is(.wb-page[data-page="library"], body:has(.wb-page[data-page="library"]) .wb-sheet-layer) select,
-  :is(.wb-page[data-page="library"], body:has(.wb-page[data-page="library"]) .wb-sheet-layer) select::picker(select) {
-    appearance: base-select;
-  }
-  :is(.wb-page[data-page="library"], body:has(.wb-page[data-page="library"]) .wb-sheet-layer) select {
-    align-items: center;
-    gap: 8px;
-    &::picker-icon { font-size: 11px; color: var(--wb-muted); }
-    &::picker(select) {
-      margin-block: 4px;
-      max-height: min(50dvh, 320px);
-      padding: 5px;
-      border: 1px solid var(--wb-line);
-      border-radius: 14px;
-      background: var(--wb-paper);
-      color: var(--wb-ink);
-      box-shadow: var(--wb-floating-shadow);
-    }
-    option {
-      min-height: 31px;
-      padding: 5px 8px;
-      border-radius: 8px;
-      font-size: 13px;
-      white-space: normal;
-      overflow-wrap: anywhere;
-    }
-    option:is(:hover, :focus-visible, :checked) { background: var(--wb-selected); }
-    option::checkmark { order: 1; margin-inline-start: auto; }
-  }
 }
 
 .wb-md-formatbar {
@@ -228,7 +195,7 @@ body:has(.wb-page:is([data-page="library"], [data-page="workflows"])) .wb-sheet-
   width: 200px;
   max-width: calc(100vw - 16px);
   padding: 4px;
-  border-radius: 14px;
+  border-radius: var(--menu-surface-radius);
 }
 .web-file-actions-menu.wb-md-style-menu [data-component="menu-v2-item"] {
   --menu-v2-accent: var(--wb-ink);

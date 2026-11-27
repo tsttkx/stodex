@@ -2,10 +2,13 @@ import { describe, expect } from "bun:test"
 import { LayerNode } from "@stodex-ai/core/effect/layer-node"
 import { FSUtil } from "@stodex-ai/core/fs-util"
 import { Global } from "@stodex-ai/core/global"
+import { ConfigUserFile } from "@stodex-ai/core/config/user-file"
 import { Effect, Layer } from "effect"
+import { applyEdits, modify } from "jsonc-parser"
 import path from "path"
 import { resetDatabase } from "../fixture/db"
 import { TestInstance } from "../fixture/fixture"
+import { GlobalBus, type GlobalEvent } from "../../src/bus/global"
 import { markPluginDependenciesReady } from "../fixture/plugin"
 import { testEffect } from "../lib/effect"
 import { httpApiLayer, request } from "./httpapi-layer"
@@ -254,6 +257,62 @@ function setEnvScoped(key: string, value: string) {
 }
 
 describe("provider HttpApi", () => {
+  it.instance("hot reloads saved model settings in both warm catalogs without disposing sessions", Effect.gen(function* () {
+    const directory = (yield* TestInstance).directory
+    const id = "hot-provider-test"
+    const headers = { "x-stodex-directory": directory, "content-type": "application/json" }
+    const legacy = () => request("/provider", { headers }).pipe(
+      Effect.flatMap(response => response.json), Effect.map(body => providerByID(body, "all", id)),
+    )
+    const native = (owner = directory) => request(`/api/provider/${id}?directory=${encodeURIComponent(owner)}`, {
+      headers: { ...headers, "x-stodex-directory": owner },
+    }).pipe(Effect.map(response => response.status))
+    const write = (models: unknown[]) => request("/global/config", {
+      method: "PATCH", headers, body: JSON.stringify({ models }),
+    }).pipe(Effect.map(response => response.status))
+    const response = yield* request("/global/config", { headers })
+    const settings = yield* response.json
+    const previous = isRecord(settings) && Array.isArray(settings.models) ? settings.models : []
+    const disposals: string[] = []
+    const watch = (event: GlobalEvent) => {
+      if (event.payload.type === "global.disposed" || event.payload.type === "server.instance.disposed") disposals.push(event.payload.type)
+    }
+    yield* Effect.acquireRelease(Effect.sync(() => GlobalBus.on("event", watch)), () => Effect.sync(() => GlobalBus.off("event", watch)))
+    yield* Effect.addFinalizer(() => write(previous).pipe(Effect.ignore))
+    expect(yield* native()).toBe(404)
+    expect(yield* legacy()).toBeUndefined()
+    const fs = yield* FSUtil.Service
+    const broken = path.join(directory, "project-with-unreadable-config")
+    yield* fs.ensureDir(path.join(broken, ".stodex"))
+    expect(yield* native(broken)).toBe(404)
+    // An existing catalog remains usable if the next reload cannot read its project config.
+    const invalidFile = path.join(broken, ".stodex", "stodex.jsonc")
+    yield* fs.ensureDir(invalidFile)
+    const next = [...previous, {
+      providerName: id, catalogProvider: "openai", model: "hot-test-model", apiFormat: "openai_chat",
+      baseUrl: "http://127.0.0.1:1/v1", apiKey: "test-only",
+    }]
+    expect(yield* write(next)).toBe(200)
+    expect(yield* native()).toBe(200)
+    expect(yield* legacy()).toBeDefined()
+    expect(yield* native(broken)).toBe(404)
+    yield* fs.rename(invalidFile, path.join(broken, "restored-config-placeholder"))
+    expect(yield* write(next)).toBe(200)
+    expect(yield* native(broken)).toBe(200)
+    expect(yield* write(previous)).toBe(200)
+    expect(yield* native()).toBe(404)
+    expect(yield* legacy()).toBeUndefined()
+    // A second worker saves to the same profile without calling this handler.
+    const file = yield* ConfigUserFile.select(fs, Global.make().config, "stodex.jsonc")
+    const text = yield* fs.readFileString(file)
+    yield* fs.writeFileString(file, applyEdits(text, modify(text, ["models"], next, {})))
+    const started = Date.now()
+    while ((yield* native()) !== 200 && Date.now() - started < 10_000) yield* Effect.sleep("100 millis")
+    expect(yield* native()).toBe(200)
+    expect(yield* legacy()).toBeDefined()
+    expect(disposals).toEqual([])
+  }), projectOptions, 60_000)
+
   it.instance(
     "returns public v2 provider not found errors",
     Effect.gen(function* () {

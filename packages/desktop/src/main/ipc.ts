@@ -9,6 +9,8 @@ import type { FatalRendererError, ServerReadyData, TitlebarTheme } from "../prel
 import { runDesktopMenuAction } from "./desktop-menu-actions"
 import { assertAttachmentBudget, createPickedFileAuthorizations } from "./attachment-picker"
 import { getStore, removeStoreFileIfEmpty } from "./store"
+import { personalMaterialsRoot } from "@stodex-ai/core/personal-materials"
+import { cancelMaterialsMove, localData, pendingMaterialsMove, scheduleMaterialsMove } from "./material-storage"
 import { getPinchZoomEnabled, getWindowID, isTrustedRendererEvent, setPinchZoomEnabled, setTitlebar } from "./windows"
 import type { UpdaterController } from "./updater-controller"
 import { createUpdaterSubscriptions } from "./updater-subscriptions"
@@ -44,6 +46,27 @@ type Deps = {
 export function registerIpcHandlers(deps: Deps) {
   const updaterSubscriptions = createUpdaterSubscriptions()
   app.once("will-quit", updaterSubscriptions.clear)
+
+  ipcMain.handle("materials-storage", async (event, action: "status" | "choose" | "cancel", title?: string) => {
+    if (!isTrustedRendererEvent(event)) throw new Error("Untrusted settings window")
+    await deps.awaitInitialization()
+    const data = localData()
+    if (action === "choose") {
+      const owner = BrowserWindow.fromWebContents(event.sender)
+      if (!owner) throw new Error("Missing settings window")
+      const chosen = await dialog.showOpenDialog(owner, { title, properties: ["openDirectory", "createDirectory"] })
+      if (!chosen.canceled && chosen.filePaths[0]) {
+        await scheduleMaterialsMove(data, chosen.filePaths[0])
+        getStore().delete("materialsMoveError")
+      }
+    }
+    if (action === "cancel") {
+      await cancelMaterialsMove(data)
+      getStore().delete("materialsMoveError")
+    }
+    return { directory: personalMaterialsRoot(data), pending: (await pendingMaterialsMove(data))?.target,
+      error: getStore().get("materialsMoveError") }
+  })
 
   ipcMain.handle("kill-sidecar", () => deps.killSidecar())
   ipcMain.handle("await-initialization", () => deps.awaitInitialization())

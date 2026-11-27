@@ -1,3 +1,4 @@
+import { openBackgroundSessions } from "../utils/background-tasks"
 import { expect, test, type Page } from "@playwright/test"
 import type { SessionMessage, SessionV2Info } from "@stodex-ai/sdk/v2/client"
 import { base64Encode } from "@stodex-ai/core/util/encode"
@@ -353,7 +354,7 @@ test("a custom period filters both usage charts and preserves the recorded model
   await expect(stats.getByText("No usage recorded in this period", { exact: true })).toHaveCount(2)
 })
 
-test("the task rail keeps server background sessions distinct from conversation tasks", async ({ page }) => {
+test("the tasks command keeps server background sessions distinct from conversation tasks", async ({ page }) => {
   await setup(page)
   let stopped = false
   const shell = `/api/session/${sessionID}/shell`
@@ -397,13 +398,25 @@ test("the task rail keeps server background sessions distinct from conversation 
             createdAt: Date.now() - 62000,
             updatedAt: Date.now(),
           },
+          {
+            sessionID: "ses_completed_index",
+            title: "Previous index",
+            directory: "/example",
+            status: "completed",
+            createdAt: Date.now() - 180000,
+            updatedAt: Date.now() - 60000,
+          },
         ],
       },
     }),
   )
-  await page.locator('[data-action="activity-tasks"]').click()
+  await openBackgroundSessions(page)
   const tasks = page.locator(".activity-page")
   await expect(tasks.getByText("Index an example")).toBeVisible()
+  await expect(tasks.locator(".activity-task-meta")).toHaveCount(2)
+  const statusEdges = await tasks.locator(".activity-task-meta").evaluateAll(items =>
+    items.map(item => item.getBoundingClientRect().right))
+  expect(statusEdges[0]).toBeCloseTo(statusEdges[1], 0)
   await tasks.getByRole("searchbox").fill("absent")
   await expect(tasks.getByText("Index an example")).toHaveCount(0)
   await tasks.getByRole("searchbox").fill("")

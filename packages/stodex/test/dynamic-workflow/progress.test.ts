@@ -28,3 +28,42 @@ test("whole-run cancellation retains the latest actual child after restart", () 
   bus.emit({ type: "run_done", runId: "run", status: "killed" })
   expect(store.get("run")?.agents[0]).toMatchObject({ status: "done", resultKind: "stopped", tokenCount: 17, toolCount: 3, sessionId: "ses_second", model: "test/second" })
 })
+
+test("each canvas node counts distinct model calls once across retries, replay, and iteration addresses", () => {
+  const bus = createDynamicWorkflowProgressBus()
+  const store = createDynamicWorkflowProgressStore(bus)
+  const runId = "canvas"
+  const first = "root/loop/0/n_model"
+  const second = "root/loop/1/n_model"
+  const start = () => {
+    bus.emit({ type: "run_started", runId, workflowName: "studio-lesson", meta: null })
+    for (const address of [first, second]) bus.emit({ type: "log", runId,
+      message: "studio-node " + JSON.stringify({ node: "n_model", title: "Review", kind: "llm",
+        scope: "loop", address, status: "running" }) })
+  }
+  const finish = (agentId: number, traceAddress: string, tokenCount?: number) =>
+    bus.emit({ type: "agent_done", runId, agentId, traceAddress, result: {
+      kind: "dead", reason: "runagent-threw", ...(tokenCount !== undefined ? { tokenCount } : {}),
+    } })
+  const counts = () => store.get(runId)?.nodeTrace?.map(step => step.tokenCount)
+  start()
+  finish(0, first, 8)
+  finish(0, first, 8)
+  finish(1, first, 12)
+  finish(1, first, 13)
+  finish(2, second)
+  expect(counts()).toEqual([21, undefined])
+  finish(2, second, 0)
+  expect(counts()).toEqual([21, 0])
+  start()
+  finish(0, first, 8)
+  finish(1, first, 13)
+  finish(2, second, 0)
+  expect(counts()).toEqual([21, 0])
+
+  const resumed = createDynamicWorkflowProgressStore(createDynamicWorkflowProgressBus())
+  resumed.hydrate(structuredClone(store.get(runId)!))
+  resumed.apply({ type: "agent_done", runId, agentId: 1, traceAddress: first,
+    result: { kind: "dead", reason: "runagent-threw", tokenCount: 13 } })
+  expect(resumed.get(runId)?.nodeTrace?.[0]?.tokenCount).toBe(21)
+})

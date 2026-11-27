@@ -1,4 +1,6 @@
-import { createMemo, createUniqueId, Match, onCleanup, Show, Switch } from "solid-js"
+import { DisclosurePanel } from "@/components/disclosure-panel"
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
+import { createMemo, createUniqueId, onCleanup, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Icon } from "@stodex-ai/ui/icon"
 import { IconButtonV2 } from "@stodex-ai/ui/v2/icon-button-v2"
@@ -12,6 +14,11 @@ import { formatWorkflowNotification } from "@stodex-ai/schema/workflow-notificat
 import { webAgentNotice } from "@/utils/web-activity"
 import { WebSubagentIcon } from "./web-subagent-icon"
 import { WebAgentActivityLine } from "./web-agent-activity-line"
+
+const notificationGlyphs = {
+  completed: "circle-check", failed: "circle-x", stopped: "circle-stop", killed: "circle-stop",
+  cancelled: "circle-stop", paused: "circle-pause", running: "clock", pending: "clock",
+} as const
 
 export function WebTaskNotification(props: {
   notification: NonNullable<ReturnType<typeof webTaskNotification>>
@@ -88,6 +95,7 @@ export function WebTaskNotification(props: {
       data-component="web-task-notification"
       data-status={props.notification.status}
       data-agent={!!agent()}
+      data-workflow={extractTag(props.notification.text, "task-type") === "local_workflow" ? "" : undefined}
       data-shell={shell() ? "" : undefined}
       data-timeline-part-id={props.notification.partID}
     >
@@ -98,18 +106,7 @@ export function WebTaskNotification(props: {
             <div data-slot="notification-heading">
               <span data-slot="notification-status" aria-hidden="true">
                 <Show when={agent()} fallback={
-                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor"
-                    stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" data-notification-status-icon>
-                    <circle cx="8" cy="8" r="6" />
-                    <Switch fallback={<path d="M8 4.5v4M8 11h.01" />}>
-                      <Match when={props.notification.status === "completed"}><path d="m4.5 8 2.3 2.3 4.7-4.7" /></Match>
-                      <Match when={props.notification.status === "failed"}><path d="m5.8 5.8 4.4 4.4m0-4.4-4.4 4.4" /></Match>
-                      <Match when={["killed", "cancelled", "stopped", "paused"].includes(props.notification.status)}>
-                        <rect x="5.5" y="5.5" width="5" height="5" rx=".4" />
-                      </Match>
-                      <Match when={["running", "pending"].includes(props.notification.status)}><path d="M8 4.5V8l2.5 1.5" /></Match>
-                    </Switch>
-                  </svg>
+                  <InterfaceIcon name={notificationGlyphs[props.notification.status as keyof typeof notificationGlyphs] ?? "circle-alert"} size={14} data-notification-status-icon />
                 }>
                   {(agent) => <WebSubagentIcon seed={agent().name} />}
                 </Show>
@@ -153,15 +150,15 @@ export function WebTaskNotification(props: {
                 }}
               />
             </div>
-            <div id={detailID} data-slot="notification-detail" hidden={!state.expanded}>
-              <Show when={state.expanded}>
+            <DisclosurePanel id={detailID} open={state.expanded}>
+              <div data-slot="notification-detail">
                 <Show when={markdown()} fallback={<pre data-scrollable>{detail()}</pre>}>
                   <div data-scrollable data-slot="notification-markdown">
                     <Markdown text={formatted()} />
                   </div>
                 </Show>
-              </Show>
-            </div>
+              </div>
+            </DisclosurePanel>
           </>
         }
       >

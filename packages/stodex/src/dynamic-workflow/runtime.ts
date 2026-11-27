@@ -22,6 +22,7 @@ import type { Session } from "@/session/session"
 import type { TaskTool } from "@/tool/task"
 import type { Tool } from "@/tool/tool"
 import type { Workbench } from "@stodex-ai/schema/workbench"
+import type { WorkflowMediaTool } from "@/workbench/workflow-generation"
 import type { DynamicWorkflowProgressBus, DynamicWorkflowRunProgress } from "./progress"
 import { getDynamicWorkflowState, listDynamicWorkflowNames } from "./state"
 import {
@@ -45,7 +46,7 @@ type WorkflowTask = {
     output: string
     error?: string
     errorReason?: "worktree-failed" | "runagent-threw"
-    usage?: { outputTokens: number; tokenCount: number; toolCount: number; model?: string; sessionId?: string }
+    usage?: { outputTokens: number; tokenCount?: number; toolCount: number; model?: string; sessionId?: string }
   }>
 }
 
@@ -57,6 +58,8 @@ export type DynamicWorkflowHost = {
   interactive: boolean
   canvasConversationID?: string
   authorizeHttp?: (request: { runId: string; method: string; url: string }, signal: AbortSignal) => Promise<void>
+  callMedia?: WorkflowMediaTool
+  readMedia?: (file: Workbench.MediaReference, remaining: number, signal: AbortSignal) => Promise<string>
   publishUpdated: (runId: string) => void
   notifyFinished: (run: DynamicWorkflowRunProgress, message: string) => void
 }
@@ -298,6 +301,12 @@ function makeDynamicWorkflowRuntime(directory: string): DynamicWorkflowRuntime {
         resume: input.resumeFromRunId !== undefined,
         scriptChanged: input.resumeFromRunId !== undefined && previousSourceHash !== prepared.sourceHash,
         http,
+        media: host.callMedia && authorizeHttp
+          ? (await import("@/workbench/workflow-generation")).makeWorkflowGeneration({
+              project: directory, directory: path.join(dynamicWorkflowRunsDirectory(directory), registered.runId),
+              runId: registered.runId, call: host.callMedia,
+            })
+          : undefined,
       })
         .then((result) => completeRun(ports, registered.runId, result))
         .catch((error) => {
@@ -420,10 +429,10 @@ function controlledAdapter(
         } catch (error) {
           if (context.signal.aborted) {
             // Restart clears the visible child before its replacement exists; cancellation retains the last actual child.
-            if (Object.keys(metadata).length > 0)
+            if (metadata.tokenCount !== undefined)
               context.onProgress?.({
                 ...metadata,
-                tokenCount: metadata.tokenCount ?? usage.tokenCount,
+                tokenCount: metadata.tokenCount,
                 toolCount: metadata.toolCount ?? usage.toolCount,
               })
             throw new WorkflowAbortedError(usage.outputTokens, metadata)
@@ -455,7 +464,7 @@ function controlledAdapter(
             ...metadata,
           }
         }
-        const latest = { tokenCount: 0, toolCount: 0 }
+        const latest: { tokenCount?: number; toolCount: number } = { toolCount: 0 }
         let result: AgentRunResult
         try {
           result = await adapter.run(
@@ -489,12 +498,16 @@ function controlledAdapter(
           }
         }
         usage.outputTokens += result.kind === "skipped" ? 0 : (result.usage?.outputTokens ?? 0)
-        usage.tokenCount += latest.tokenCount
-        usage.toolCount += latest.toolCount
+        const measured = (result.kind === "skipped" ? undefined : result.tokenCount) ?? latest.tokenCount
+        if (measured !== undefined) {
+          usage.tokenCount += measured
+          metadata.tokenCount = usage.tokenCount
+        }
+        usage.toolCount += (result.kind === "skipped" ? undefined : result.toolCount) ?? latest.toolCount
         if (result.kind !== "skipped")
           Object.assign(metadata, agentMetadata({
             ...result,
-            tokenCount: usage.tokenCount || result.tokenCount,
+            tokenCount: metadata.tokenCount,
             toolCount: usage.toolCount || result.toolCount,
           }))
         const action = binding?.controls.actions.get(context.agentId)
@@ -576,7 +589,7 @@ function makeStodexAdapter(): AgentAdapter {
                 dynamicWorkflowInteractive: host.interactive,
                 dynamicWorkflowModel: params.model,
                 dynamicWorkflowSystem: params.systemPrompt,
-                dynamicWorkflowImages: params.images ? workflowImages(params.images) : undefined,
+                dynamicWorkflowImages: params.images ? await workflowImages(params.images, host.readMedia, controller.signal) : undefined,
                 dynamicWorkflowSampling: params.sampling,
                 dynamicWorkflowIsolation: params.isolation,
                 dynamicWorkflowMaxTokens: params.maxTokens,
@@ -588,7 +601,8 @@ function makeStodexAdapter(): AgentAdapter {
         .then(
           async (taskResult) => {
             if (taskResult.usage) {
-              context.onProgress?.(taskResult.usage)
+              if (taskResult.usage.tokenCount !== undefined)
+                context.onProgress?.({ ...taskResult.usage, tokenCount: taskResult.usage.tokenCount })
               if (taskResult.error)
                 return {
                   kind: "dead" as const,
@@ -622,9 +636,9 @@ function makeStodexAdapter(): AgentAdapter {
             const tokenCount = last?.info.role === "assistant"
               ? last.info.tokens.input + last.info.tokens.output + last.info.tokens.reasoning +
                 last.info.tokens.cache.read + last.info.tokens.cache.write
-              : 0
+              : undefined
             const model = last?.info.role === "assistant" ? `${last.info.providerID}/${last.info.modelID}` : undefined
-            context.onProgress?.({ tokenCount, toolCount: tools.length, model, sessionId })
+            if (tokenCount !== undefined) context.onProgress?.({ tokenCount, toolCount: tools.length, model, sessionId })
             return agentResult(params, taskText(taskResult.output), {
               outputTokens,
               tokenCount,
@@ -656,7 +670,7 @@ function makeStodexAdapter(): AgentAdapter {
 async function agentResult(
   params: AgentRunParams,
   text: string,
-  usage: { outputTokens: number; tokenCount: number; toolCount: number; model?: string; sessionId?: string },
+  usage: { outputTokens: number; tokenCount?: number; toolCount: number; model?: string; sessionId?: string },
 ): Promise<AgentRunResult> {
   const metadata = { usage: { outputTokens: usage.outputTokens }, ...agentMetadata(usage) }
   if (text.trim().length === 0) {
@@ -771,17 +785,28 @@ function hash(value: string) {
   return new Bun.CryptoHasher("sha256").update(value).digest("hex")
 }
 
-function workflowImages(images: unknown) {
+async function workflowImages(images: unknown, read: DynamicWorkflowHost["readMedia"], signal: AbortSignal) {
   if (!Array.isArray(images) || images.length > 10) throw new Error("Select up to ten image files")
-  let size = 0
-  return images.map((file: unknown) => {
+  const { Workbench } = await import("@stodex-ai/schema/workbench")
+  const files = []
+  let remaining = 25_000_000
+  for (const file of images as unknown[]) {
+    if (Schema.is(Workbench.MediaReference)(file)) {
+      if (!read) throw new Error("Project media references require a visual workflow launch")
+      const data = await read(file, remaining, signal)
+      remaining -= Buffer.byteLength(data, "base64")
+      files.push({ mime: file.mime, uri: "data:" + file.mime + ";base64," + data, name: file.name })
+      continue
+    }
     if (!file || typeof file !== "object" || !("mime" in file) || typeof file.mime !== "string" ||
       !/^image\/(png|jpeg|webp|gif)$/.test(file.mime) || !("base64" in file) || typeof file.base64 !== "string" ||
-      !file.base64.length || (size += file.base64.length) > 16_000_000 || !/^[a-zA-Z0-9+/]+={0,2}$/.test(file.base64))
+      !file.base64.length || file.base64.length > 16_000_000 || (remaining -= Buffer.byteLength(file.base64, "base64")) < 0 ||
+      !/^[a-zA-Z0-9+/]+={0,2}$/.test(file.base64))
       throw new Error("Vision requires PNG, JPEG, WebP or GIF file data")
-    return { mime: file.mime, uri: "data:" + file.mime + ";base64," + file.base64,
-      name: "name" in file && typeof file.name === "string" ? file.name : undefined }
-  })
+    files.push({ mime: file.mime, uri: "data:" + file.mime + ";base64," + file.base64,
+      name: "name" in file && typeof file.name === "string" ? file.name : undefined })
+  }
+  return files
 }
 
 async function readSourceHash(directory: string, runId: string) {

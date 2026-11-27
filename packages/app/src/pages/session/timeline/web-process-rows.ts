@@ -95,16 +95,13 @@ export function webProcessRows(
     pending = undefined
   }
   rows.forEach((row) => {
-    if (
-      row._tag === "AssistantPart" &&
-      row.group.type === "part" &&
-      obsolete.has(partTextKey({ messageID: row.group.ref.messageID, id: row.group.ref.partID }))
-    )
-      return
+    const key = row._tag === "AssistantPart" && row.group.type === "part"
+      ? partTextKey({ messageID: row.group.ref.messageID, id: row.group.ref.partID })
+      : undefined
+    if (key !== undefined && obsolete.has(key)) return
     if (
       row._tag !== "AssistantPart" ||
-      (row.group.type === "part" &&
-        !ids.has(partTextKey({ messageID: row.group.ref.messageID, id: row.group.ref.partID })))
+      (key !== undefined && !ids.has(key))
     ) {
       flush()
       const previous = result.at(-1)
@@ -122,7 +119,9 @@ export function webProcessRows(
         if (!previous.images && !(firstKey && agents.has(firstKey)) && !(single?.type === "tool" && webToolFiles(single).length))
           return
       }
-      result.push(row)
+      result.push(row._tag === "AssistantPart" && memory && key === memory.anchor
+        ? new TimelineRow.AssistantPart({ ...row, memoryPaths: memory.paths })
+        : row)
       return
     }
     // Keep a rejected or failed launch individually expandable.

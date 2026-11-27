@@ -10,7 +10,7 @@ import { MoveSession } from "@stodex-ai/core/control-plane/move-session"
 import { AbsolutePath } from "@stodex-ai/core/schema"
 import { SessionV2 } from "@stodex-ai/core/session"
 import { Auth } from "../../src/auth"
-import { Config } from "../../src/config/config"
+import { globalSettingsLayer } from "./httpapi-layer"
 import { Installation } from "../../src/installation"
 import { ServerAuth } from "../../src/server/auth"
 import { RootHttpApi } from "../../src/server/routes/instance/httpapi/api"
@@ -58,7 +58,7 @@ const apiLayer = HttpRouter.serve(
 ).pipe(
   Layer.provideMerge(NodeHttpServer.layerTest),
   Layer.provide(Layer.mock(Auth.Service)({})),
-  Layer.provide(Layer.mock(Config.Service)({})),
+  Layer.provide(globalSettingsLayer),
   Layer.provide(Layer.mock(Installation.Service)({})),
   Layer.provide(
     Layer.mock(MoveSession.Service)({

@@ -31,6 +31,7 @@ import { WebFetchTool } from "./webfetch"
 import { WriteTool } from "./write"
 import { InvalidTool } from "./invalid"
 import { SkillTool } from "./skill"
+import { PublishPluginTool } from "./publish-plugin"
 import { LocalMemoryRecallTool } from "./local-memory-recall"
 import { WorkspaceReadTool, WorkspaceWriteTool } from "./workbench"
 import { Tool } from "./tool"
@@ -119,6 +120,7 @@ export const make = Effect.gen(function* () {
   const coordinatorContextFetch = yield* CoordinatorContextFetchTool
   const coordinatorPlanning = yield* CoordinatorPlanningTool
   const skilltool = yield* SkillTool
+  const publishPlugin = yield* PublishPluginTool
   const localMemoryRecall = yield* LocalMemoryRecallTool
   const workspaceRead = yield* WorkspaceReadTool
   const workspaceWrite = yield* WorkspaceWriteTool
@@ -228,6 +230,7 @@ export const make = Effect.gen(function* () {
         todo: Tool.init(todo),
         search: Tool.init(websearch),
         skill: Tool.init(skilltool),
+        publishPlugin: Tool.init(publishPlugin),
         localMemoryRecall: Tool.init(localMemoryRecall),
         workspaceRead: Tool.init(workspaceRead),
         workspaceWrite: Tool.init(workspaceWrite),
@@ -266,6 +269,7 @@ export const make = Effect.gen(function* () {
           tool.todo,
           tool.search,
           tool.skill,
+          tool.publishPlugin,
           tool.localMemoryRecall,
           tool.workspaceRead,
           tool.workspaceWrite,

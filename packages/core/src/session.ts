@@ -9,7 +9,7 @@ import { ListAnchor } from "@stodex-ai/schema/session"
 import { SessionContext } from "@stodex-ai/schema/session-context"
 import { Permission } from "@stodex-ai/schema/permission"
 import type { QuerySource } from "@stodex-ai/llm"
-import { and, asc, desc, eq, gt, like, lt, or, sql, type SQL } from "drizzle-orm"
+import { and, asc, desc, eq, getTableColumns, gt, like, lt, or, sql, type SQL } from "drizzle-orm"
 import { ProjectV2 } from "./project"
 import { WorkspaceV2 } from "./workspace"
 import { ModelV2 } from "./model"
@@ -202,6 +202,7 @@ export interface Interface {
     sessionID: SessionSchema.ID
     limit?: number
     order?: "asc" | "desc"
+    assistantContent?: "text"
     boundary?: "prompt"
     cursor?: {
       id: SessionMessage.ID
@@ -650,12 +651,31 @@ ${input.question}`,
         const withinPrompt =
           end &&
           (order === "asc" ? sql`${SessionMessageTable.seq} <= (${end})` : sql`${SessionMessageTable.seq} >= (${end})`)
-        const query = db.select().from(SessionMessageTable).where(and(where, withinPrompt)).orderBy(sort)
+        // Prompt navigation reads text excerpts. Discard tool payloads before they
+        // cross the database boundary or enter the schema decoder and HTTP encoder.
+        const data = SessionMessageTable.data
+        const query = db.select({
+          ...getTableColumns(SessionMessageTable),
+          data: input.assistantContent === "text"
+            ? sql`case when ${SessionMessageTable.type} = 'assistant' and json_type(${data}, '$.content') = 'array'
+                then json_set(${data}, '$.content', (
+                  select json_group_array(json(part.value)) from json_each(${data}, '$.content') as part
+                  where json_extract(part.value, '$.type') = 'text'
+                )) else ${data} end`.mapWith(data)
+            : data,
+        }).from(SessionMessageTable).where(and(where, withinPrompt)).orderBy(sort)
         const rows = yield* (input.limit === undefined ? query.all() : query.limit(input.limit).all()).pipe(
           Effect.orDie,
         )
         return yield* Effect.forEach(direction === "previous" ? rows.toReversed() : rows, (row) =>
-          decode(row).pipe(Effect.flatMap((message) => liveMessage(input.sessionID, message))),
+          Effect.gen(function* () {
+            const stored = yield* decode(row)
+            const current = yield* liveMessage(input.sessionID, stored)
+            // A live or just-completed reply can supersede the projected database row.
+            if (input.assistantContent === "text" && current !== stored && current.type === "assistant")
+              return { ...current, content: current.content.filter((part) => part.type === "text") }
+            return current
+          }),
         )
       }),
       message: Effect.fn("V2Session.message")(function* (input) {

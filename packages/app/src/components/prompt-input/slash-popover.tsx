@@ -1,3 +1,4 @@
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { Component, createEffect, For, Match, onCleanup, onMount, Show, Switch } from "solid-js"
 import { createStore } from "solid-js/store"
 import { FileIcon, preloadFileIcons } from "@stodex-ai/ui/file-icon"
@@ -138,18 +139,7 @@ export const PromptPopover: Component<PromptPopoverProps> = (props) => {
                             <span class="prompt-mention-type">
                               {props.t(isDirectory ? "prompt.mention.folder" : "prompt.mention.file")}
                             </span>
-                            <svg
-                              class="prompt-mention-enter"
-                              viewBox="0 0 16 16"
-                              width="14"
-                              height="14"
-                              fill="none"
-                              stroke="currentColor"
-                              stroke-width="1.3"
-                              aria-hidden="true"
-                            >
-                              <path d="M12 3v5a1 1 0 0 1-1 1H3m3-3L3 9l3 3" />
-                            </svg>
+                            <InterfaceIcon name="corner-down-left" size={14} class="prompt-mention-enter" />
                           </button>
                         )
                       }}

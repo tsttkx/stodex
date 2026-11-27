@@ -5636,24 +5636,35 @@ export type MessagesListInput = {
   readonly limit?: {
     readonly limit?: number | undefined
     readonly order?: "asc" | "desc" | undefined
+    readonly assistantContent?: "text" | undefined
     readonly promptLimit?: number | undefined
     readonly cursor?: string | undefined
   }["limit"]
   readonly order?: {
     readonly limit?: number | undefined
     readonly order?: "asc" | "desc" | undefined
+    readonly assistantContent?: "text" | undefined
     readonly promptLimit?: number | undefined
     readonly cursor?: string | undefined
   }["order"]
+  readonly assistantContent?: {
+    readonly limit?: number | undefined
+    readonly order?: "asc" | "desc" | undefined
+    readonly assistantContent?: "text" | undefined
+    readonly promptLimit?: number | undefined
+    readonly cursor?: string | undefined
+  }["assistantContent"]
   readonly promptLimit?: {
     readonly limit?: number | undefined
     readonly order?: "asc" | "desc" | undefined
+    readonly assistantContent?: "text" | undefined
     readonly promptLimit?: number | undefined
     readonly cursor?: string | undefined
   }["promptLimit"]
   readonly cursor?: {
     readonly limit?: number | undefined
     readonly order?: "asc" | "desc" | undefined
+    readonly assistantContent?: "text" | undefined
     readonly promptLimit?: number | undefined
     readonly cursor?: string | undefined
   }["cursor"]
@@ -7722,8 +7733,21 @@ export type SkillsUpdateModeInput = {
   readonly location?: {
     readonly location?: { readonly directory?: string | undefined; readonly workspace?: string | undefined } | undefined
   }["location"]
-  readonly name: { readonly name: string; readonly mode: "on" | "name-only" | "user-only" | "off" }["name"]
-  readonly mode: { readonly name: string; readonly mode: "on" | "name-only" | "user-only" | "off" }["mode"]
+  readonly name: {
+    readonly name: string
+    readonly mode: "on" | "name-only" | "user-only" | "off"
+    readonly scope?: "project" | "global" | undefined
+  }["name"]
+  readonly mode: {
+    readonly name: string
+    readonly mode: "on" | "name-only" | "user-only" | "off"
+    readonly scope?: "project" | "global" | undefined
+  }["mode"]
+  readonly scope?: {
+    readonly name: string
+    readonly mode: "on" | "name-only" | "user-only" | "off"
+    readonly scope?: "project" | "global" | undefined
+  }["scope"]
 }
 
 export type SkillsUpdateModeOutput = {

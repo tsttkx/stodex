@@ -18,6 +18,7 @@ import { WebSubagentIcon } from "./web-subagent-icon"
 import { WebSubagentMessage, WebSubagentTurnState } from "./web-subagent-message"
 import { scrollWheelOwner } from "@stodex-ai/ui/scroll-view"
 import { WebJumpToLatest } from "./web-turn-state"
+import { childProcessGroups } from "@/pages/session/timeline/child-process"
 import { childImageGroups } from "@/pages/session/timeline/web-tool-files"
 import { getRelativeTime } from "@/utils/time"
 import { formatContextTokens } from "@/utils/web-context-format"
@@ -995,11 +996,12 @@ export function DialogWebWorkflows(props: {
                             scrollHistory={!!props.onClose}
                             renderMessage={
                               props.onClose
-                                ? (message, imageGroups) => {
+                                ? (message, imageGroups, processGroups) => {
                                     const key = `${id}:${message.role === "assistant" ? message.parentID : message.id}`
                                     return (
                                       <WebSubagentMessage
                                         imageGroups={imageGroups()}
+                                        processGroups={processGroups()}
                                         message={message}
                                         messages={transcript()}
                                         sync={sync}
@@ -1125,21 +1127,19 @@ export function WorkflowTranscript(props: {
   scrollHistory?: boolean
   onLoad: () => void
   onError: (sessionID: string, error: unknown) => void
-  renderMessage?: (message: Message, imageGroups: () => ReturnType<typeof childImageGroups>) => JSX.Element
+  renderMessage?: (message: Message, imageGroups: () => ReturnType<typeof childImageGroups>, processGroups: () => ReturnType<typeof childProcessGroups>) => JSX.Element
 }) {
   const language = useLanguage()
-  const imageGroups = createMemo(() =>
-    childImageGroups(
-      props.renderMessage ? props.messages : [],
-      (message) =>
-        visibleRevertParts(
-          props.sync.session.parts(message.id),
-          message.id,
-          props.sync.session.data.info[props.sessionID]?.revert,
-        ),
-      props.sync.session.data.part_text_accum_delta,
-    ),
+  const visibleParts = (message: Message) => visibleRevertParts(
+    props.sync.session.parts(message.id), message.id, props.sync.session.data.info[props.sessionID]?.revert,
   )
+  const processGroups = createMemo(() => childProcessGroups(
+    props.renderMessage ? props.messages : [], visibleParts, props.sync.session.data.part_text_accum_delta,
+  ))
+  const imageGroups = createMemo(() => childImageGroups(
+    props.renderMessage ? props.messages.filter(message => message.role === "user") : [],
+    visibleParts, props.sync.session.data.part_text_accum_delta,
+  ))
   const lifetime = { alive: true }
   onCleanup(() => {
     lifetime.alive = false
@@ -1385,7 +1385,7 @@ export function WorkflowTranscript(props: {
                           </>
                         }
                       >
-                        {(render) => render()(message(), imageGroups)}
+                        {(render) => render()(message(), imageGroups, processGroups)}
                       </Show>
                     </article>
                   )}

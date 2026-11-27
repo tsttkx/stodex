@@ -4,6 +4,7 @@ import path from "path"
 import { parse as parseJsonc } from "jsonc-parser"
 import { Filesystem } from "@/util/filesystem"
 import { createPlugTask, type PlugCtx, type PlugDeps } from "../../src/cli/cmd/plug"
+import { patchPluginConfig } from "../../src/plugin/install"
 import { tmpdir } from "../fixture/fixture"
 
 function deps(global: string, target: string | Error): PlugDeps {
@@ -109,6 +110,23 @@ async function read(file: string) {
 }
 
 describe("plugin.install.task", () => {
+  test("replaces a marketplace revision in its original slot with its options intact", async () => {
+    await using tmp = await tmpdir()
+    const marketplace = "market:stodex/video-agent-kit"
+    const file = path.join(tmp.path, "stodex.json")
+    const config = { plugin: [["file:///old-revision", { marketplace, example: true }], "file:///other"] }
+    await Bun.write(file, JSON.stringify(config))
+    const input = {
+      ...ctx(tmp.path), global: true, config: tmp.path, marketplace, spec: "file:///next-revision",
+      targets: [{ kind: "server" as const, opts: { marketplace } }],
+    }
+    expect((await patchPluginConfig(input)).ok).toBe(true)
+    expect((await patchPluginConfig(input)).ok).toBe(true)
+    expect(await Bun.file(file).json()).toEqual({
+      plugin: [["file:///next-revision", { marketplace, example: true }], "file:///other"],
+    })
+  })
+
   test("writes both server and tui config entries", async () => {
     await using tmp = await tmpdir()
     const target = await plugin(tmp.path, ["server", "tui"])

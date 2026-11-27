@@ -1,6 +1,7 @@
 import { Effect, Option, Queue, Schema } from "effect"
 import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { BrowserAction } from "@stodex-ai/schema/sidebar-browser"
+import { Global } from "@stodex-ai/core/global"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import { CorsConfig } from "@stodex-ai/server/cors"
 import { NativeDirectoryPicker } from "@/server/native-directory-picker"
@@ -46,11 +47,13 @@ export const nativeHandlers = HttpApiBuilder.group(RootHttpApi, "native", (handl
           if (!origin || !URL.canParse(origin) || new URL(origin).host !== request.headers.host)
             return HttpServerResponse.empty({ status: 403 })
           if (request.headers.upgrade?.toLowerCase() !== "websocket") return HttpServerResponse.empty({ status: 426 })
+          const { openSidebarBrowser, sidebarBrowserEnabled } = yield* Effect.promise(() => import("@/server/sidebar-browser"))
+          const profile = Global.make().data
+          if (!(yield* Effect.promise(() => sidebarBrowserEnabled(profile)))) return HttpServerResponse.empty({ status: 403 })
           const socket = yield* request.upgrade.pipe(Effect.orDie)
           const write = yield* socket.writer
           const out = yield* Queue.unbounded<string | null>()
           let frame: Uint8Array | undefined
-          const { openSidebarBrowser } = yield* Effect.promise(() => import("@/server/sidebar-browser"))
           const tab = yield* Effect.acquireRelease(
             Effect.tryPromise({
               try: () =>
@@ -62,7 +65,7 @@ export const nativeHandlers = HttpApiBuilder.group(RootHttpApi, "native", (handl
                   // Coalesce paints without dropping navigation or clipboard events.
                   if (!frame) Queue.offerUnsafe(out, null)
                   frame = data
-                }),
+                }, profile),
               catch: (error) => new NativePickerUnavailable({ message: String(error) }),
             }),
             (tab) => Effect.promise(() => tab.close()),

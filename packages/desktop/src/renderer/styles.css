@@ -54,35 +54,49 @@
   align-items: center;
   gap: calc(6px / var(--native-titlebar-zoom));
   height: 100%;
+  container: desktop-caption / inline-size;
   margin-inline-start: env(titlebar-area-x, 0px);
   width: env(titlebar-area-width, calc(100% - 138px));
   padding-inline: calc(6px / var(--native-titlebar-zoom));
-  font:
-    calc(13px / var(--native-titlebar-zoom)) / 1 "Segoe UI",
-    -apple-system,
-    BlinkMacSystemFont,
-    "PingFang SC",
-    "Microsoft YaHei",
-    sans-serif;
+  font: 400 calc(14px / var(--native-titlebar-zoom)) / 1.4 var(--font-family-sans);
 }
 .desktop-titlebar[data-os="macos"] .desktop-titlebar-caption {
   padding-inline-start: calc(80px / var(--native-titlebar-zoom));
   width: 100%;
   margin: 0;
 }
+#stodex-desktop-toolbar {
+  min-width: 0;
+  max-width: 100%;
+}
 .desktop-toolbar {
   display: flex;
   align-items: center;
-  gap: calc(4px / var(--native-titlebar-zoom));
+  gap: calc(6px / var(--native-titlebar-zoom));
+  padding-inline-start: calc(6px / var(--native-titlebar-zoom));
   height: var(--native-titlebar-height);
   color: light-dark(#858585, #a0a0a6);
   -webkit-app-region: no-drag;
 }
 .desktop-toolbar-menus {
+  position: relative;
+  min-width: 0;
+  margin-inline-start: calc(6px / var(--native-titlebar-zoom));
+}
+.desktop-toolbar-menu-list {
   display: flex;
+  width: max-content;
   align-items: center;
   gap: calc(2px / var(--native-titlebar-zoom));
-  margin-inline-start: calc(6px / var(--native-titlebar-zoom));
+}
+.desktop-toolbar-menu-list[inert] {
+  visibility: hidden;
+}
+.desktop-toolbar-overflow {
+  position: absolute;
+  inset-inline-start: 0;
+  top: 50%;
+  transform: translateY(-50%);
 }
 .desktop-toolbar-icon,
 .desktop-toolbar-menu-trigger {
@@ -102,15 +116,34 @@
   width: calc(15px / var(--native-titlebar-zoom));
   height: calc(15px / var(--native-titlebar-zoom));
 }
+.desktop-toolbar-icon:has([data-desktop-sidebar-icon]) {
+  width: calc(32px / var(--native-titlebar-zoom));
+  height: calc(32px / var(--native-titlebar-zoom));
+  border-radius: 50%;
+  background: light-dark(#f0f0f1, #29292c);
+}
 .desktop-toolbar-icon [data-desktop-sidebar-icon] {
-  width: calc(13px / var(--native-titlebar-zoom));
-  height: calc(13px / var(--native-titlebar-zoom));
+  width: calc(16px / var(--native-titlebar-zoom));
+  height: calc(16px / var(--native-titlebar-zoom));
 }
 .desktop-toolbar-icon:disabled {
   opacity: 0.35;
 }
 .desktop-toolbar-menu-trigger {
+  flex: none;
+  white-space: nowrap;
   padding-inline: calc(10px / var(--native-titlebar-zoom));
+}
+@container desktop-caption (max-width: 24em) {
+  .desktop-toolbar, .desktop-toolbar-menu-list { gap: 0; }
+  .desktop-toolbar { padding-inline-start: 0; }
+  .desktop-toolbar-icon { width: calc(24px / var(--native-titlebar-zoom)); }
+  .desktop-toolbar-icon:has([data-desktop-sidebar-icon]) {
+    width: calc(24px / var(--native-titlebar-zoom));
+    height: calc(24px / var(--native-titlebar-zoom));
+  }
+  .desktop-toolbar-menus { margin-inline-start: calc(2px / var(--native-titlebar-zoom)); }
+  .desktop-toolbar-menu-trigger { padding-inline: calc(4px / var(--native-titlebar-zoom)); }
 }
 :is(.desktop-toolbar-icon, .desktop-toolbar-menu-trigger):is(:hover:not(:disabled), [data-expanded]) {
   background: light-dark(#ebebed, #303033);
@@ -120,18 +153,33 @@
   outline: 2px solid var(--border-focus);
   outline-offset: -2px;
 }
-.desktop-toolbar-menu[data-component="dropdown-menu-content"] {
+.desktop-toolbar-menu:is([data-component="dropdown-menu-content"], [data-component="dropdown-menu-sub-content"]) {
   min-width: calc(220px / var(--native-titlebar-zoom));
   max-width: calc(100vw - 24px);
   max-height: min(var(--kb-menu-content-available-height, 100dvh), calc(100dvh - var(--native-titlebar-height) - 16px));
   overflow-y: auto;
   padding: calc(5px / var(--native-titlebar-zoom));
-  border-radius: calc(9px / var(--native-titlebar-zoom));
+  border-radius: calc(var(--menu-surface-radius) / var(--native-titlebar-zoom));
   background: light-dark(#f8f8f9, #27272a);
   box-shadow:
     0 4px 16px #0002,
     0 1px 5px #0002;
   -webkit-app-region: no-drag;
+  scrollbar-width: thin;
+  scrollbar-color: light-dark(#cbccd0, #606268) transparent;
+  @supports selector(::-webkit-scrollbar) {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+    &::-webkit-scrollbar { width: 10px; }
+    &::-webkit-scrollbar-button { display: none; height: 0; }
+    &::-webkit-scrollbar-track { background: transparent; }
+    &::-webkit-scrollbar-thumb {
+      border: 3px solid transparent;
+      border-radius: 999px;
+      background: light-dark(#cbccd0, #606268) padding-box;
+    }
+    &::-webkit-scrollbar-thumb:hover, &::-webkit-scrollbar-thumb:active { background-color: light-dark(#bec0c5, #76787e); }
+  }
 }
 .desktop-toolbar-menu[data-closed] {
   pointer-events: none;

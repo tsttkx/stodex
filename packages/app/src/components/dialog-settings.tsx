@@ -1,14 +1,12 @@
-import { Component, createSignal, Show, startTransition } from "solid-js"
+import { Component, createSignal, Show, Suspense } from "solid-js"
 import { Dialog } from "@stodex-ai/ui/dialog"
 import { Tabs } from "@stodex-ai/ui/tabs"
 import { Icon } from "@stodex-ai/ui/icon"
 import { useLanguage } from "@/context/language"
 import { isWebInterface, usePlatform } from "@/context/platform"
-import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { SettingsGeneral } from "./settings-general"
 import { SettingsKeybinds } from "./settings-keybinds"
-import { SettingsProviders } from "./settings-providers"
-import { SettingsModels } from "./settings-models"
+import { SettingsModelsV2 } from "./settings-v2/models"
 import { SettingsServers } from "./settings-servers"
 import { useGlobal } from "@/context/global"
 import { useServerSDK } from "@/context/server-sdk"
@@ -21,12 +19,7 @@ export const DialogSettings: Component<{ defaultValue?: string }> = (props) => {
   const sdk = useServerSDK()
   const version = () =>
     platform.platform === "web" ? global.servers.health[ServerConnection.key(sdk().server)]?.version : platform.version
-  const dialog = useDialog()
-  const [tab, setTab] = createSignal(props.defaultValue ?? "general")
-
-  const showProviders = () => {
-    void dialog.show(() => <DialogSettings defaultValue="providers" />)
-  }
+  const [tab, setTab] = createSignal(["providers", "new-provider"].includes(props.defaultValue ?? "") ? "models" : props.defaultValue ?? "general")
 
   return (
     <Dialog size="x-large" transition>
@@ -34,7 +27,7 @@ export const DialogSettings: Component<{ defaultValue?: string }> = (props) => {
         orientation="vertical"
         variant="settings"
         value={tab()}
-        onChange={(value) => void startTransition(() => setTab(value))}
+        onChange={setTab}
         class="h-full settings-dialog"
       >
         <Tabs.List>
@@ -62,10 +55,6 @@ export const DialogSettings: Component<{ defaultValue?: string }> = (props) => {
                 <div class="flex flex-col gap-1.5">
                   <Tabs.SectionTitle>{language.t("settings.section.server")}</Tabs.SectionTitle>
                   <div class="flex flex-col gap-1.5 w-full">
-                    <Tabs.Trigger value="providers">
-                      <Icon name="providers" />
-                      {language.t("settings.providers.title")}
-                    </Tabs.Trigger>
                     <Tabs.Trigger value="models">
                       <Icon name="models" />
                       {language.t("settings.models.title")}
@@ -89,11 +78,8 @@ export const DialogSettings: Component<{ defaultValue?: string }> = (props) => {
         <Tabs.Content value="servers" class="no-scrollbar">
           <SettingsServers />
         </Tabs.Content>
-        <Tabs.Content value="providers" class="no-scrollbar">
-          <SettingsProviders onBack={showProviders} />
-        </Tabs.Content>
         <Tabs.Content value="models" class="no-scrollbar">
-          <SettingsModels />
+          <Suspense><SettingsModelsV2 newProvider={props.defaultValue === "new-provider"} /></Suspense>
         </Tabs.Content>
       </Tabs>
     </Dialog>

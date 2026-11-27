@@ -168,7 +168,7 @@ function createServerCtx(
   const sync = createServerSyncContext(sdk)
 
   function enrich(project: { worktree: string; expanded: boolean }) {
-    const [childStore] = sync.child(project.worktree, { bootstrap: false })
+    const [childStore] = sync.child(project.worktree, { metadataOnly: true })
     const metadata = projectMetadata(project.worktree, sync.data.project, childStore.project)
 
     // Preserve local icon override from per-workspace localStorage cache (childStore.icon).

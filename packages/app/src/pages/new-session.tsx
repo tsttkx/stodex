@@ -1,14 +1,12 @@
 import { WebLoading } from "@/components/web-loading"
-import { WebSessionHeader } from "@/components/web-session-header"
-import { webDirectoryStatus } from "@/utils/web-directory-status"
+import { directoryIdentity, webDirectoryStatus } from "@/utils/web-directory-status"
 import { WebDirectoryUnavailable } from "@/components/web-directory-unavailable"
-import { Show, createEffect, createMemo, createResource, createSignal, on, onCleanup, untrack } from "solid-js"
+import { Show, createEffect, createMemo, createResource, on, untrack } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Portal } from "solid-js/web"
 import { useSearchParams } from "@solidjs/router"
 import { Tooltip } from "@stodex-ai/ui/tooltip"
 import { Icon as IconV2 } from "@stodex-ai/ui/v2/icon"
-import { TooltipV2 } from "@stodex-ai/ui/v2/tooltip-v2"
 import { NewSessionDesignView } from "@/components/session"
 import { PromptInput } from "@/components/prompt-input"
 import { StatusPopoverV2 } from "@/components/status-popover"
@@ -28,17 +26,12 @@ import { isWebInterface, usePlatform } from "@/context/platform"
 import { createPromptInputController, createPromptProjectControls } from "@/pages/session/composer"
 import { useSessionKey } from "@/pages/session/session-layout"
 import { useComposerCommands } from "@/pages/session/use-composer-commands"
-import { NEW_SESSION_CONTENT_WIDTH } from "@/pages/session/new-session-layout"
+import { NEW_SESSION_CONTENT_WIDTH, newSessionCheckout, newSessionProjectRoot, newSessionWorkspace } from "@/pages/session/new-session-layout"
 import { PromptWorkspaceSelector } from "@/components/prompt-workspace-selector"
 import { useTitlebarRightMount } from "@/components/titlebar"
-import { useProviders } from "@/hooks/use-providers"
 import { useSettingsDialog } from "@/components/settings-dialog"
-import { Persist, persisted } from "@/utils/persist"
-import createPresence from "solid-presence"
 
 const workspaceBarEnabled = import.meta.env.VITE_STODEX_CHANNEL !== "prod"
-const providerTipDismissalDuration = 30 * 24 * 60 * 60 * 1000
-const providerTipExitDuration = 250
 
 /**
  * The `/new-session` draft page. Unlike `session.tsx`, this only renders the prompt
@@ -54,8 +47,6 @@ export default function NewSessionPage() {
   const language = useLanguage()
   const settings = useSettings()
   const platform = usePlatform()
-  const providers = useProviders(() => sdk().directory)
-  const openProviderSettings = useSettingsDialog("providers")
   const openSettings = useSettingsDialog("general")
   const route = useSessionKey()
   const [searchParams, setSearchParams] = useSearchParams<{ draftId?: string; prompt?: string }>()
@@ -99,15 +90,14 @@ export default function NewSessionPage() {
   )
   const rightMount = useTitlebarRightMount()
 
-  const showWorkspaceBar = createMemo(() => workspaceBarEnabled && sync().project?.vcs === "git")
+  const checkout = createMemo(() => newSessionCheckout(sync().data.path, sdk().directory))
+  const projectRoot = createMemo(() => newSessionProjectRoot(sync().project, checkout()))
+  const showWorkspaceBar = createMemo(() => workspaceBarEnabled && sync().data.projectVcs === "git")
   const newSessionWorktree = createMemo(() => {
     if (!showWorkspaceBar()) return "main"
     if (store.worktree) return store.worktree
-    const project = sync().project
-    if (project && sdk().directory !== project.worktree) return sdk().directory
-    return "main"
+    return newSessionWorkspace(checkout(), projectRoot())
   })
-  const projectRoot = createMemo(() => sync().project?.worktree ?? sdk().directory)
   const localBranch = createMemo(() => serverSync().child(projectRoot())[0].vcs?.branch)
   const selectedBranch = createMemo(() => {
     const worktree = newSessionWorktree()
@@ -136,7 +126,7 @@ export default function NewSessionPage() {
   )
 
   return (
-    <div class="relative size-full overflow-hidden flex flex-col">
+    <div data-component="new-session-page" data-web={isWebInterface(platform)} class="relative size-full overflow-hidden flex flex-col">
       <Show when={directoryReady()}>
         <DirectoryCommands />
       </Show>
@@ -150,9 +140,6 @@ export default function NewSessionPage() {
           onRetry={() => void serverSync().retryDirectory(sdk().directory)}
         />
       </Show>
-      <Show when={isWebInterface(platform)}>
-        <WebSessionHeader />
-      </Show>
       <Show when={!isWebInterface(platform) && rightMount()}>
         {(mount) => (
           <Portal mount={mount()}>
@@ -164,7 +151,7 @@ export default function NewSessionPage() {
           </Portal>
         )}
       </Show>
-      <div class="flex-1 min-h-0 flex flex-col gap-2 p-2">
+      <div data-slot="new-session-body" class="flex-1 min-h-0 flex flex-col gap-2 p-2">
         <div class="@container relative flex flex-col min-h-0 h-full flex-1">
           <div data-component="session-panel" class="flex-1 min-h-0 overflow-hidden rounded-[10px]">
             <NewSessionDesignView
@@ -192,7 +179,7 @@ export default function NewSessionPage() {
                       ref={(el) => {
                         inputRef = el
                       }}
-                      newSessionWorktree={newSessionWorktree()}
+                      newSessionWorktree={showWorkspaceBar() ? store.worktree ?? "main" : "main"}
                       onNewSessionWorktreeReset={() => setStore("worktree", undefined)}
                       onSubmit={() => comments.clear()}
                       toolbar={
@@ -227,20 +214,20 @@ export default function NewSessionPage() {
                             aria-label={language.t("sidebar.settings")}
                             onClick={openSettings}
                           >
-                            <IconV2 name="settings-gear" />
+                            <IconV2 name="outline-dots" />
                           </button>
                         </Show>
                         <Show when={showWorkspaceBar()}>
                           <PromptWorkspaceSelector
                             value={newSessionWorktree()}
                             projectRoot={projectRoot()}
-                            workspaces={sync().project?.sandboxes ?? []}
+                            workspaces={sync().project?.id === "global" ? [] : sync().project?.sandboxes ?? []}
                             branch={selectedBranch()}
                             onChange={(value) =>
                               setStore(
                                 "worktree",
-                                value === "main" && sync().project?.worktree !== sdk().directory
-                                  ? sync().project?.worktree
+                                value === "main" && directoryIdentity(projectRoot()) !== directoryIdentity(sdk().directory)
+                                  ? projectRoot()
                                   : value,
                               )
                             }
@@ -253,81 +240,9 @@ export default function NewSessionPage() {
                 </Show>
               </div>
             </NewSessionDesignView>
-            <ProviderTip
-              ready={() => serverSync().child(sdk().directory)[0].provider_ready}
-              connected={() => providers.paid().length > 0}
-              openProviders={openProviderSettings}
-            />
           </div>
         </div>
       </div>
     </div>
-  )
-}
-
-function ProviderTip(props: { ready: () => boolean; connected: () => boolean; openProviders: () => void }) {
-  const language = useLanguage()
-  const [persistedState, setPersistedState, , persistedReady] = persisted(
-    Persist.global("new-session.provider-tip"),
-    createStore({ dismissedAt: 0 }),
-  )
-  const visible = createMemo(
-    () =>
-      props.ready() &&
-      persistedReady() &&
-      !props.connected() &&
-      Date.now() - persistedState.dismissedAt >= providerTipDismissalDuration,
-  )
-
-  function dismiss() {
-    setPersistedState("dismissedAt", Date.now())
-  }
-
-  const [ref, setRef] = createSignal<HTMLDivElement>()
-  const presence = createPresence({
-    show: () => visible(),
-    element: () => ref() ?? null,
-  })
-
-  return (
-    <Show when={presence.present()}>
-      <div class="pointer-events-none absolute inset-x-0 bottom-4 flex justify-center px-10">
-        <div
-          ref={setRef}
-          data-component="provider-tip"
-          data-visible={visible()}
-          class="group/provider-tip pointer-events-auto relative flex h-6 max-w-full items-center transition-[opacity,transform] duration-[250ms] ease-[cubic-bezier(0.215,0.61,0.355,1)] motion-reduce:transition-none"
-          classList={{
-            "data-[visible=false]:animate-out fade-out slide-out-to-bottom-4": true,
-          }}
-        >
-          <button
-            type="button"
-            class="flex h-6 min-w-0 items-center rounded-[4px] pl-1.5 text-[13px] leading-none tracking-[-0.04px] text-v2-text-text-faint transition-[background-color,color] duration-150 ease-in-out hover:bg-v2-overlay-simple-overlay-hover hover:text-v2-text-text-muted focus-visible:bg-v2-overlay-simple-overlay-hover focus-visible:text-v2-text-text-muted focus-visible:outline-none"
-            onClick={props.openProviders}
-          >
-            <span class="truncate">{language.t("home.providerTip")}</span>
-            <span class="flex size-6 shrink-0 items-center justify-center" aria-hidden="true">
-              <IconV2 name="chevron-down" size="small" class="-rotate-90" />
-            </span>
-          </button>
-          <TooltipV2
-            class="hover-reveal absolute left-full top-0 flex h-6 w-7 items-center justify-end delay-0 duration-0 group-hover/provider-tip:delay-[250ms] group-hover/provider-tip:duration-150 group-hover/provider-tip:opacity-100 focus-within:delay-0 focus-within:duration-0 focus-within:opacity-100"
-            placement="top"
-            openDelay={1000}
-            value={language.t("common.dismiss")}
-          >
-            <button
-              type="button"
-              class="flex size-6 items-center justify-center rounded-[4px] text-v2-icon-icon-muted transition-[background-color,color] duration-150 ease-in-out hover:bg-v2-overlay-simple-overlay-hover hover:text-v2-icon-icon-base focus-visible:bg-v2-overlay-simple-overlay-hover focus-visible:text-v2-icon-icon-base focus-visible:outline-none"
-              aria-label={language.t("common.dismiss")}
-              onClick={dismiss}
-            >
-              <IconV2 name="xmark-small" />
-            </button>
-          </TooltipV2>
-        </div>
-      </div>
-    </Show>
   )
 }

@@ -8,9 +8,13 @@ import { AgentV2 } from "@stodex-ai/core/agent"
 import { Database } from "@stodex-ai/core/database/database"
 import { EventV2 } from "@stodex-ai/core/event"
 import { makeLocationNode } from "@stodex-ai/core/effect/app-node"
+import { Global } from "@stodex-ai/core/global"
+import { sharedPath, sharedWorkbench } from "@/workbench/shared"
 import { Location } from "@stodex-ai/core/location"
 import { ModelV2 } from "@stodex-ai/core/model"
 import { PermissionV2 } from "@stodex-ai/core/permission"
+import { SessionV2 } from "@stodex-ai/core/session"
+import { AgentUsage } from "@stodex-ai/core/session/agent-usage"
 import { SessionInput } from "@stodex-ai/core/session/input"
 import { SessionFork } from "@stodex-ai/core/session/fork"
 import { SessionMessage } from "@stodex-ai/core/session/message"
@@ -29,6 +33,7 @@ import { Project } from "@/project/project"
 import { MessageID, SessionID } from "@/session/schema"
 import type { DynamicWorkflowHost } from "@/dynamic-workflow/runtime"
 import { VisualWorkflowLaunch } from "@/workbench/launch"
+import { makeWorkflowMediaTool } from "./workflow-media-v2"
 import { workbenchConversations } from "@/workbench/conversation"
 import { Parameters } from "./workflow-schema"
 import type { WorkflowDefinition } from "./workflow"
@@ -42,12 +47,14 @@ type Input = {
 export const make = (input: Input) =>
   Effect.gen(function* () {
     const permission = yield* PermissionV2.Service
+    const mediaServices = yield* Effect.context<SessionV2.Service | SessionStore.Service | ToolRegistry.Service | PermissionV2.Service>()
     const sessions = yield* SessionStore.Service
     const agents = yield* AgentV2.Service
     const database = yield* Database.Service
     const events = yield* EventV2.Service
     const workbenchConversation = yield* workbenchConversations
     const location = yield* Location.Service
+    const global = yield* Global.Service
     const projects = input.project ?? (yield* Project.Service)
     const definition = {
       output: Schema.Struct({
@@ -74,7 +81,25 @@ export const make = (input: Input) =>
             const bridge = yield* EffectBridge.make()
             const visual = yield* VisualWorkflowLaunch
             const conversationID = visual ? yield* workbenchConversation(context.sessionID, location.directory) : context.sessionID
-            const host: Pick<DynamicWorkflowHost, "task" | "notifyFinished" | "authorizeHttp" | "canvasConversationID"> = {
+            const host: Pick<DynamicWorkflowHost, "task" | "notifyFinished" | "authorizeHttp" | "callMedia" | "readMedia" | "canvasConversationID"> = {
+              callMedia: visual ? yield* makeWorkflowMediaTool(context).pipe(Effect.provide(mediaServices)) : undefined,
+              readMedia: visual ? async (ref, remaining, signal) => {
+                const { projectMedia } = await import("@/workbench/media")
+                const file = await projectMedia(location.directory, ref.path)
+                if (file.mime !== ref.mime || !file.mime.startsWith(ref.kind + "/") || file.size > remaining)
+                  throw new Error("Choose supported project media within the 25 MB model attachment limit")
+                signal.throwIfAborted()
+                await Effect.runPromise((context.permissionSource ?? permission).assert({
+                  sessionID: context.sessionID, agent: context.agent, action: "read", resources: [file.file], save: [file.file],
+                  source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
+                }).pipe(Effect.provide(mediaServices)), { signal })
+                signal.throwIfAborted()
+                const checked = await projectMedia(location.directory, ref.path)
+                if (checked.modified !== file.modified || checked.size !== file.size) throw new Error("The selected media changed during attachment")
+                const data = await Bun.file(checked.file).slice(0, remaining + 1).arrayBuffer()
+                if (data.byteLength !== checked.size) throw new Error("The selected media changed during attachment")
+                return Buffer.from(data).toString("base64")
+              } : undefined,
               canvasConversationID: visual ? conversationID : undefined,
               authorizeHttp: visual ? (request, signal) =>
                 bridge.promise(Effect.gen(function* () {
@@ -162,6 +187,7 @@ export const make = (input: Input) =>
                       })?.id
                       const child = id ? yield* sessions.get(SessionSchema.ID.make(id)) : undefined
                       const tokens = child?.tokens
+                      const transcript = id ? yield* sessions.context(SessionSchema.ID.make(id)).pipe(Effect.orElseSucceed(() => [])) : []
                       return {
                         title: task.description,
                         metadata: { sessionId: id },
@@ -171,9 +197,9 @@ export const make = (input: Input) =>
                           ? "worktree-failed" as const : "runagent-threw" as const,
                         usage: {
                           outputTokens: tokens ? tokens.output + tokens.reasoning : 0,
-                          tokenCount: tokens
+                          tokenCount: transcript.some(AgentUsage.isMeasured) && tokens
                             ? tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write
-                            : 0,
+                            : undefined,
                           toolCount: 0,
                           sessionId: id,
                         },
@@ -193,9 +219,9 @@ export const make = (input: Input) =>
                       error: last?.type === "assistant" ? last.error?.message : undefined,
                       usage: {
                         outputTokens: tokens ? tokens.output + tokens.reasoning : result.usage.output_tokens,
-                        tokenCount: tokens
+                        tokenCount: transcript.some(AgentUsage.isMeasured) ? tokens
                           ? tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write
-                          : result.totalTokens,
+                          : result.totalTokens : undefined,
                         toolCount: result.totalToolUseCount,
                         sessionId: result.taskID,
                         model: last?.type === "assistant" ? `${last.model.providerID}/${last.model.id}` : undefined,
@@ -286,7 +312,7 @@ export const make = (input: Input) =>
         }),
         output: Schema.Struct({ runId: Schema.String, message: Schema.String }),
         execute: (params, context) => Effect.gen(function* () {
-          const folder = path.join(location.directory, ".stodex", "workspace", "items")
+          const folder = path.join(sharedPath(global.data), ".stodex", "workspace", "items")
           yield* permission.assert({
             sessionID: context.sessionID,
             agent: context.agent,
@@ -297,7 +323,7 @@ export const make = (input: Input) =>
           }).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.fail(new Tool.Failure({ message: "Conversation was not found" }))))
           const { prepareCanvasRun } = yield* Effect.promise(() => import("@/workbench/runs"))
           const launch = yield* Effect.tryPromise({
-            try: () => prepareCanvasRun(location.directory, params),
+            try: async () => prepareCanvasRun(await sharedWorkbench(global.data, location.directory), params),
             catch: (error) => new Tool.Failure({ message: error instanceof Error ? error.message : String(error) }),
           })
           const result = yield* definition.execute(launch, context).pipe(Effect.provideService(VisualWorkflowLaunch, true))
@@ -320,6 +346,8 @@ export const node = (input: Input) =>
     ),
     deps: [
       ToolRegistry.toolsNode,
+      ToolRegistry.node,
+      SessionV2.node,
       PermissionV2.node,
       SessionStore.node,
       TeamStore.node,
@@ -327,6 +355,7 @@ export const node = (input: Input) =>
       Database.node,
       EventV2.node,
       Location.node,
+      Global.node,
       Project.node,
     ],
   })

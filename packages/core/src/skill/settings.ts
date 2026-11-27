@@ -6,6 +6,7 @@ import { Skill } from "@stodex-ai/schema/skill"
 import { makeLocationNode } from "../effect/app-node"
 import { FSUtil } from "../fs-util"
 import { Location } from "../location"
+import { GlobalPaths } from "../global-paths"
 import { EffectFlock } from "../util/effect-flock"
 
 const Settings = Schema.Record(Schema.String, Skill.Mode)
@@ -18,8 +19,7 @@ export class SettingsError extends Schema.TaggedErrorClass<SettingsError>()("Ski
 
 // A name addresses the effective skill after source precedence has been resolved.
 // Keep this shared by the current runtime and the legacy slash-command boundary.
-export const read = Effect.fn("SkillSettings.read")(function* (fs: FSUtil.Interface, directory: string) {
-  const file = path.join(directory, ".stodex", "skill-settings.json")
+const readFile = Effect.fn("SkillSettings.readFile")(function* (fs: FSUtil.Interface, file: string) {
   const content = yield* fs.readFileString(file).pipe(
     Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed("{}")),
     Effect.mapError(() => new SettingsError({ message: `Unable to read skill settings: ${file}` })),
@@ -27,6 +27,13 @@ export const read = Effect.fn("SkillSettings.read")(function* (fs: FSUtil.Interf
   return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Settings))(content).pipe(
     Effect.mapError(() => new SettingsError({ message: `Invalid skill settings: ${file}` })),
   )
+})
+
+export const read = Effect.fn("SkillSettings.read")(function* (fs: FSUtil.Interface, directory: string) {
+  const user = GlobalPaths.make().config
+  const defaults = yield* readFile(fs, path.join(user, "skill-settings.json"))
+  if (!path.relative(user, directory)) return defaults
+  return { ...defaults, ...yield* readFile(fs, path.join(directory, ".stodex", "skill-settings.json")) }
 })
 
 export function mode(skill: Configurable, settings: Settings = {}): Skill.Mode {
@@ -63,7 +70,7 @@ function booleanFrontmatter(value: unknown) {
 
 export interface Interface {
   readonly apply: <T extends Configurable>(skills: readonly T[]) => Effect.Effect<T[]>
-  readonly update: (name: string, mode: Skill.Mode) => Effect.Effect<void, SettingsError>
+  readonly update: (name: string, mode: Skill.Mode, scope?: "global" | "project") => Effect.Effect<void, SettingsError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@stodex/SkillSettings") {}
@@ -72,7 +79,6 @@ const layer = Layer.effect(Service, Effect.gen(function* () {
   const fs = yield* FSUtil.Service
   const location = yield* Location.Service
   const flock = yield* EffectFlock.Service
-  const file = path.join(location.directory, ".stodex", "skill-settings.json")
 
   return Service.of({
     apply: Effect.fn("SkillSettings.apply")(function* (skills) {
@@ -84,9 +90,11 @@ const layer = Layer.effect(Service, Effect.gen(function* () {
           : { ...skill, mode: effective }
       })
     }),
-    update: Effect.fn("SkillSettings.update")(function* (name, selected) {
+    update: Effect.fn("SkillSettings.update")(function* (name, selected, scope) {
+      const file = scope === "global" ? path.join(GlobalPaths.make().config, "skill-settings.json")
+        : path.join(location.directory, ".stodex", "skill-settings.json")
       yield* flock.withLock(Effect.gen(function* () {
-        const current = yield* read(fs, location.directory)
+        const current = yield* readFile(fs, file)
         const temporary = `${file}.${crypto.randomUUID()}.tmp`
         // Publish complete settings atomically; readers never see a partially written JSON file.
         yield* Effect.gen(function* () {

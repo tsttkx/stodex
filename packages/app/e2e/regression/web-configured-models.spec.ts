@@ -7,6 +7,9 @@ test("Web retains explicitly configured deprecated models and shows the connecte
   page,
 }) => {
   await page.setViewportSize({ width: 1600, height: 1000 })
+  await page.addInitScript((server) => {
+    localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [server] }))
+  }, fixture.serverKey)
   await mockStodexServer(page, {
     directory: fixture.directory,
     project: fixture.project,

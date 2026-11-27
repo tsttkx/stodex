@@ -1,6 +1,7 @@
 import { LayerNode } from "@stodex-ai/core/effect/layer-node"
 import { PermissionV1 } from "@stodex-ai/core/v1/permission"
 import { Config } from "@/config/config"
+import { onPersonalPluginEdit } from "@stodex-ai/core/plugin/marketplace"
 import { serviceUse } from "@stodex-ai/core/effect/service-use"
 import { Provider } from "@/provider/provider"
 
@@ -111,7 +112,7 @@ export interface Interface {
   readonly list: () => Effect.Effect<Info[]>
   readonly defaultInfo: () => Effect.Effect<Info>
   readonly defaultAgent: () => Effect.Effect<string>
-  readonly reload: () => Effect.Effect<void>
+  readonly reload: (scope?: "global") => Effect.Effect<void>
   readonly generate: (input: {
     description: string
     model?: { providerID: ProviderV2.ID; modelID: ModelV2.ID }
@@ -596,6 +597,7 @@ const layer = Layer.effect(
       }),
     )
 
+    yield* onPersonalPluginEdit(Global.make().data, () => InstanceState.invalidateAll(state))
     return Service.of({
       get: Effect.fn("Agent.get")(function* (agent: string) {
         return yield* InstanceState.useEffect(state, (s) => s.get(agent))
@@ -609,8 +611,8 @@ const layer = Layer.effect(
       defaultAgent: Effect.fn("Agent.defaultAgent")(function* () {
         return yield* InstanceState.useEffect(state, (s) => s.defaultAgent())
       }),
-      reload: Effect.fn("Agent.reload")(function* () {
-        yield* InstanceState.invalidate(state)
+      reload: Effect.fn("Agent.reload")(function* (scope?: "global") {
+        yield* scope === "global" ? InstanceState.invalidateAll(state) : InstanceState.invalidate(state)
       }),
       generate: Effect.fn("Agent.generate")(function* (input: {
         description: string

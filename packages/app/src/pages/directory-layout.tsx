@@ -7,7 +7,6 @@ import {
   createEffect,
   createMemo,
   createResource,
-  For,
   lazy,
   onMount,
   onCleanup,
@@ -33,7 +32,6 @@ import { useServerSync } from "@/context/server-sync"
 import { useSettings } from "@/context/settings"
 
 const AgentManager = lazy(() => import("@/components/dialog-web-agent-manager"))
-const Workbench = lazy(() => import("@/components/workbench/page"))
 
 export function DirectoryDataProvider(
   props: ParentProps<{
@@ -49,16 +47,11 @@ export function DirectoryDataProvider(
   const serverSync = useServerSync()
   const settings = useSettings()
   const platform = usePlatform()
-  const [query, setQuery] = useSearchParams<{ activity?: string; workbenchItem?: string; workbenchTable?: string; workbenchDirectory?: string; workbenchCreate?: string }>()
-  const workbench = (): "workflows" | "experience" | undefined => {
-    const page = query.activity
-    if (page === "workflows" || page === "experience") return page
-  }
-  const managing = () =>
-    isWebInterface(platform) && (query.activity === "agents" || !!workbench())
+  const [query, setQuery] = useSearchParams<{ activity?: string; settingsTab?: string; workbenchItem?: string; workbenchTable?: string; workbenchDirectory?: string; workbenchCreate?: string }>()
+  const managing = () => isWebInterface(platform) && query.activity === "project-agents"
   const presentation = useContext(WorkbenchPresentation)
   const displayed = () => presentation ? presentation.activity() : query.activity
-  const coveringChat = () => isWebInterface(platform) && ["agents", "workflows", "experience"].includes(displayed() ?? "")
+  const coveringChat = () => isWebInterface(platform) && ["agents", "project-agents", "settings", "workflows", "experience"].includes(displayed() ?? "")
   const [page, setPage] = createStore({ mount: undefined as HTMLElement | undefined })
   onMount(() => setPage("mount", document.getElementById("stodex-web-application-surface") ?? undefined))
   const directory = () => (typeof props.directory === "function" ? props.directory() : props.directory)
@@ -100,10 +93,6 @@ export function DirectoryDataProvider(
   return (
     <Show when={directory()} keyed>
       {(directory) => {
-        const workbenchPages = createMemo<("workflows" | "experience")[]>((previous = []) => {
-          const current = workbench()
-          return current && !previous.includes(current) ? [...previous, current] : previous
-        })
         return (
           <DataProvider
             data={sync().data}
@@ -119,31 +108,18 @@ export function DirectoryDataProvider(
               >
                 {props.children}
               </div>
-              <Show when={(managing() || coveringChat() || workbenchPages().length > 0) && page.mount}>
+              <Show when={managing() && page.mount}>
                 {(mount) => (
                   <Portal mount={mount()}>
                     <Suspense fallback={<WebApplicationLoading />}>
-                      <Show when={displayed() === "agents"}>
-                        <div class="web-standalone-page" inert={query.activity !== "agents"}>
+                      <Show when={displayed() === "project-agents"}>
+                        <div class="web-standalone-page" inert={query.activity !== "project-agents"}>
                           <AgentManager
                             onClose={() => setQuery({ activity: undefined }, { scroll: false, replace: true })}
                           />
                         </div>
                       </Show>
                     </Suspense>
-                    <For each={workbenchPages()}>
-                      {(page) => (
-                        <div class="web-standalone-page" data-workbench-page={page} style={{ display: displayed() === page ? undefined : "none" }} inert={workbench() !== page}>
-                          <Suspense fallback={<WebApplicationLoading />}>
-                            <Workbench
-                              page={page}
-                              active={workbench() === page}
-                              onClose={() => setQuery({ activity: undefined, workbenchItem: undefined, workbenchTable: undefined, workbenchDirectory: undefined, workbenchCreate: undefined }, { scroll: false, replace: true })}
-                            />
-                          </Suspense>
-                        </div>
-                      )}
-                    </For>
                   </Portal>
                 )}
               </Show>

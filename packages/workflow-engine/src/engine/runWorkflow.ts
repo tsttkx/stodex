@@ -30,6 +30,7 @@ export type RunWorkflowOptions = {
   scriptChanged?: boolean
   /** Present only for trusted visual launches. Sub-workflow scripts do not inherit it. */
   http?: (key: string, request: unknown, signal: AbortSignal) => Promise<unknown>
+  media?: (key: string, request: unknown, signal: AbortSignal) => Promise<unknown>
 }
 
 export async function runWorkflow(
@@ -116,22 +117,25 @@ export async function runWorkflow(
   }
 
   const hooks = makeHooks(ctx, runSubWorkflow)
-  const http = opts.http
-  if (http) hooks.http = (key, request) => {
-    const operation = (async () => {
-      await ports.taskRegistrar.waitUntilResumed?.(opts.runId, ctx.signal)
-      const release = await ctx.resources.semaphore.acquire(ctx.signal)
-      try {
+  for (const kind of ["http", "media"] as const) {
+    const dispatch = opts[kind]
+    if (!dispatch) continue
+    hooks[kind] = (key, request) => {
+      const operation = (async () => {
         await ports.taskRegistrar.waitUntilResumed?.(opts.runId, ctx.signal)
-        return await http(key, request, ctx.signal)
-      } finally {
-        release()
-      }
-    })()
-    ctx.resources.pendingOperations.add(operation)
-    const settled = () => ctx.resources.pendingOperations.delete(operation)
-    void operation.then(settled, settled)
-    return operation
+        const release = await ctx.resources.semaphore.acquire(ctx.signal)
+        try {
+          await ports.taskRegistrar.waitUntilResumed?.(opts.runId, ctx.signal)
+          return await dispatch(key, request, ctx.signal)
+        } finally {
+          release()
+        }
+      })()
+      ctx.resources.pendingOperations.add(operation)
+      const settled = () => ctx.resources.pendingOperations.delete(operation)
+      void operation.then(settled, settled)
+      return operation
+    }
   }
 
   // hook.phase only emits phase_done for the previous phase when switching phases; when the script ends,

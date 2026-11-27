@@ -1,3 +1,5 @@
+import { useOptionalDialog } from "@stodex-ai/ui/context/dialog"
+import { ImagePreview } from "@stodex-ai/ui/image-preview"
 import { useMarked } from "@stodex-ai/ui/context/marked"
 import { useI18n } from "@stodex-ai/ui/context/i18n"
 import morphdom from "morphdom"
@@ -471,6 +473,17 @@ export function Markdown(
   ])
   const marked = useMarked()
   const i18n = useI18n()
+  const dialog = useOptionalDialog()
+  function previewImage(event: MouseEvent | KeyboardEvent) {
+    if (!dialog || !(event.target instanceof HTMLImageElement) || !event.target.hasAttribute("data-preview-image")) return
+    if (event instanceof KeyboardEvent && (!["Enter", " "].includes(event.key) || event.repeat)) return
+    const images = Array.from(root()?.querySelectorAll<HTMLImageElement>("img[data-preview-image]") ?? [])
+    const index = images.indexOf(event.target)
+    if (index < 0) return
+    event.preventDefault()
+    event.stopPropagation()
+    dialog.push(() => <ImagePreview images={images.map(image => ({ src: image.currentSrc || image.src, alt: image.alt }))} initialIndex={index} />)
+  }
   const fileLink = useFileLink()
   const solidOwner = getOwner()
   const fileCards = new Map<HTMLElement, VoidFunction>()
@@ -541,15 +554,20 @@ export function Markdown(
 
           const hash = checksum(block.raw)
           const mode = block.mode
+          let completeHtml: string | undefined
           const layout =
             !local.streaming && !local.transformHtml && !local.deferRendering && src.projection.blocks.length === 1
-              ? (html: string) =>
+              ? (html: string, complete: boolean) => {
+                  const safe = sanitizeMarkdown(html)
+                  if (complete) completeHtml = safe
                   setPendingLayout({
                     text: src.text,
-                    blocks: [{ key: blockKey, mode, raw: block.raw, hash: `layout:${hash}`, html: sanitizeMarkdown(html) }],
+                    blocks: [{ key: blockKey, mode, raw: block.raw, hash: complete ? hash ?? "" : `layout:${hash}`, html: safe }],
                   })
+                }
               : undefined
-          const safe = sanitizeMarkdown(await marked.parse(block.src, layout))
+          const parsed = await marked.parse(block.src, layout)
+          const safe = completeHtml ?? sanitizeMarkdown(parsed)
           if (key && hash) touchCachedMarkdown(key, { raw: block.raw, hash, html: safe })
           return { key: blockKey, mode: block.mode, raw: block.raw, hash: hash ?? "", html: safe }
         }),
@@ -627,6 +645,15 @@ export function Markdown(
     activeCodeKeys.clear()
     nextCodeKeys.forEach((key) => activeCodeKeys.add(key))
     const changed = content.flatMap((block, index) => updateBlock(container, index, block, labels) ?? [])
+    if (dialog) for (const block of changed) {
+      block.querySelectorAll<HTMLImageElement>("img[src]").forEach(image => {
+        if (image.closest("a, button, [contenteditable=true], [data-markdown-resource]")) return
+        image.setAttribute("data-preview-image", "")
+        image.setAttribute("role", "button")
+        image.tabIndex = 0
+        if (!image.alt) image.setAttribute("aria-label", i18n.t("ui.imagePreview.alt"))
+      })
+    }
     while (container.children.length > content.length) {
       const child = container.lastElementChild
       if (!child) break
@@ -732,6 +759,8 @@ export function Markdown(
         [local.class ?? ""]: !!local.class,
       }}
       ref={setRoot}
+      onClick={previewImage}
+      onKeyDown={previewImage}
       {...others}
     />
   )

@@ -1,3 +1,4 @@
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { For, Index, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Workbench } from "@stodex-ai/schema/workbench"
@@ -38,7 +39,7 @@ export function WorkflowHttpConfig(props: {
             onInput={(event) => update(items().map((row, i) => i === index ? { ...row, key: event.currentTarget.value } : row))} />
           <input aria-label={w("httpFieldValue")} value={item().value}
             onInput={(event) => update(items().map((row, i) => i === index ? { ...row, value: event.currentTarget.value } : row))} />
-          <button type="button" aria-label={w("removeRow")} onClick={() => update(items().filter((_, i) => i !== index))}>×</button>
+          <button type="button" aria-label={w("removeRow")} onClick={() => update(items().filter((_, i) => i !== index))}><InterfaceIcon name="x" size={14} /></button>
         </div>
       )}</Index>
       <button class="wb-secondary" type="button" disabled={items().length >= 24}

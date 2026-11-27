@@ -1,0 +1,21 @@
+.market-tile {
+  width: var(--tile, 44px); height: var(--tile, 44px); flex: none; border-radius: 28%; display: grid; place-items: center;
+  background: light-dark(#efefef, #323235);
+  --mark: #4680d0; --pale: #6cacf3;
+  &[data-color=green] { --mark: #158453; --pale: #59b880; }
+  &[data-color=orange] { --mark: #db8614; --pale: #ffc653; }
+  &[data-color=purple] { --mark: #754bc3; --pale: #ae8aeb; }
+  &[data-color=slate] { --mark: #31373e; --pale: #666e76; }
+  &[data-color=teal] { --mark: #158697; --pale: #5cb8be; }
+  &[data-color=red] { --mark: #c9554d; --pale: #f68b7c; }
+}
+.market-art {
+  position: relative; display: grid; place-items: center; width: 64%; height: 64%; border-radius: 23%;
+  background: linear-gradient(150deg, var(--pale), var(--mark) 75%); color: #fff;
+  box-shadow: inset 0 0 0 1px #00000008;
+  font-size: calc(var(--tile, 44px) * .24); font-weight: 600; line-height: 1;
+  img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; border-radius: inherit; background: var(--market-paper); }
+  img[hidden] { display: none; }
+  svg { width: 65%; height: 65%; stroke-width: 1.9; }
+  .market-cursor-mark { position: absolute; width: 49%; height: 49%; right: -9%; bottom: -6%; color: white; fill: #242427; stroke-width: 2.3; }
+}

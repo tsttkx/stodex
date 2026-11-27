@@ -11,6 +11,7 @@ import { ConfigParse } from "../../src/config/parse"
 import { Npm } from "@stodex-ai/core/npm"
 
 import { InstanceRef } from "../../src/effect/instance-ref"
+import { InstanceState } from "../../src/effect/instance-state"
 import type { InstanceContext } from "../../src/project/instance-context"
 import { Auth } from "../../src/auth"
 import { Account } from "../../src/account/account"
@@ -1064,6 +1065,7 @@ for (const name of ["stodex.json", "stodex.jsonc"]) {
       const file = path.join(test.directory, ".stodex", name)
       const existing = {
         providers: { example: { api: { url: "https://example.test" } } },
+        agents: { writer: { system: "Write a short answer.", mode: "subagent", tools: [], skills: [] } },
         hooks: { Stop: [{ hooks: [{ type: "command", command: "echo done" }] }] },
         allowedHttpHookUrls: ["https://example.test/*"],
         httpHookAllowedEnvVars: ["TOKEN"],
@@ -1071,6 +1073,7 @@ for (const name of ["stodex.json", "stodex.jsonc"]) {
         agent: { explore: { model: "old/model", description: "keep me" } },
       }
       yield* FSUtil.use.writeWithDirs(file, JSON.stringify(existing, null, 2))
+      expect((yield* Config.use.get()).agent?.explore?.model).toBe("old/model")
       yield* Config.use.update({ agent: { explore: { model: "inherit" } } })
       const saved = ConfigParse.jsonc(yield* FSUtil.use.readFileString(file), file)
       expect(saved).toEqual({ ...existing, agent: { explore: { description: "keep me" } } })
@@ -1106,6 +1109,19 @@ for (const name of ["stodex.json", "stodex.jsonc"]) {
     ),
   )
 }
+
+it.instance("config reads a corrected project file after a failed lookup", () =>
+  Effect.gen(function* () {
+    const test = yield* TestInstance
+    const file = path.join(test.directory, ".stodex", "stodex.json")
+    const dependent = yield* InstanceState.make(() => Config.use.get())
+    yield* FSUtil.use.writeWithDirs(file, JSON.stringify({ unknownSetting: true }))
+    const failed = yield* InstanceState.get(dependent).pipe(Effect.exit)
+    expect(Exit.isFailure(failed) && NamedError.hasName(Cause.squash(failed.cause), "ConfigInvalidError")).toBe(true)
+    yield* FSUtil.use.writeWithDirs(file, JSON.stringify({ model: "example/recovered" }))
+    expect((yield* InstanceState.get(dependent)).model).toBe("example/recovered")
+  }),
+)
 
 it.instance("config persistence updates the effective local JSONC and preserves comments", () =>
   Effect.gen(function* () {

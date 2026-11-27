@@ -30,6 +30,9 @@ export class Service extends Context.Service<Service, Interface>()("@stodex/TuiC
 
 function normalize(raw: Record<string, unknown>) {
   const data = { ...raw }
+  // Plugin entries belong to the plugin loader, independently of appearance and keybindings.
+  delete data.plugin
+  delete data.disabled_plugins
   if (!("tui" in data)) return data
   if (!isRecord(data.tui)) {
     delete data.tui

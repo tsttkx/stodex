@@ -1,0 +1,106 @@
+.media-settings {
+  width: 100%;
+  max-width: 900px;
+  min-width: 0;
+  margin-inline: auto;
+  color: var(--text-strong, currentColor);
+}
+.media-settings .media-scope,
+.media-profile-head p,
+.media-route {
+  color: var(--text-weak);
+  font-size: 13px;
+}
+.media-scope {
+  margin: 0 0 18px;
+}
+.media-profile {
+  border-top: 1px solid var(--border-weak-base);
+  padding-block: 14px;
+}
+.media-profile-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 48px;
+}
+.media-profile-head > svg {
+  flex: none;
+  color: var(--text-weak);
+}
+.media-profile-head > div {
+  min-width: 0;
+  flex: 1;
+}
+.media-profile-head h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 550;
+}
+.media-profile-head p {
+  margin: 3px 0 0;
+  overflow-wrap: anywhere;
+}
+.media-profile-head small {
+  color: var(--text-weak);
+  font-size: 12px;
+}
+.media-settings button {
+  padding: 5px 13px;
+  border-radius: 8px;
+  border: 1px solid var(--border-weak-base);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.media-settings button:hover {
+  background: var(--surface-raised-base-hover);
+}
+.media-profile form {
+  width: min(100%, 560px);
+  display: grid;
+  gap: 12px;
+  margin: 12px 0 4px;
+  padding-inline-start: 31px;
+}
+.media-profile label {
+  display: grid;
+  gap: 5px;
+  font-size: 13px;
+}
+.media-profile input:not([type="checkbox"]),
+.media-profile select {
+  min-width: 0;
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--border-weak-base);
+  border-radius: 8px;
+  color: inherit;
+  background: var(--surface-base);
+  font: inherit;
+}
+.media-profile .media-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.media-profile .media-save {
+  justify-self: start;
+  color: var(--surface-base);
+  background: var(--text-strong);
+}
+.media-profile .media-error {
+  color: var(--text-critical-base, #bd3029);
+}
+.media-route {
+  margin: 0;
+}
+.media-settings :focus-visible {
+  outline: 2px solid var(--border-interactive-base, #477cbb);
+  outline-offset: 2px;
+}
+@media (max-width: 600px) {
+  .media-profile form {
+    padding-inline-start: 0;
+  }
+}

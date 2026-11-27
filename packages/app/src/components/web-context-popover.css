@@ -3,7 +3,7 @@
   min-width: 0;
   max-width: calc(100vw - 24px);
   border: 1px solid light-dark(#dedede, #393939);
-  border-radius: 18px;
+  border-radius: var(--menu-surface-radius);
   background: light-dark(#fff, #202020);
   box-shadow:
     0 8px 24px #0000000c,

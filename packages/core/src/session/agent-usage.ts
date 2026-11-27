@@ -2,14 +2,17 @@ export * as AgentUsage from "./agent-usage"
 
 import type { SessionMessage } from "./message"
 
+export function isMeasured(message: SessionMessage.Message) {
+  if (message.type !== "assistant") return false
+  const tokens = message.tokens
+  if (message.usageKnown === true) return true
+  if (message.usageKnown === false || !tokens) return false
+  return tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write > 0
+}
+
 export function summarize(messages: Iterable<SessionMessage.Message>) {
   const assistants = [...messages].filter((message) => message.type === "assistant")
-  const measured = assistants.filter((message) => {
-    const tokens = message.tokens
-    if (message.usageKnown === true) return true
-    if (message.usageKnown === false || !tokens) return false
-    return tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write > 0
-  })
+  const measured = assistants.filter(isMeasured)
   const latest = measured.at(-1)
   return {
     inputTokens: latest?.tokens?.input ?? 0,

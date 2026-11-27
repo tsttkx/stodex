@@ -9,6 +9,7 @@ export interface AutoScrollOptions {
   onUserInteracted?: () => void
   overflowAnchor?: "none" | "auto" | "dynamic"
   bottomThreshold?: number
+  scrollRange?: (viewport: HTMLElement) => number | undefined
 }
 
 export function createAutoScroll(options: AutoScrollOptions) {
@@ -28,13 +29,9 @@ export function createAutoScroll(options: AutoScrollOptions) {
 
   const active = () => options.working() || settling
 
-  const distanceFromBottom = (el: HTMLElement) => {
-    return el.scrollHeight - el.clientHeight - el.scrollTop
-  }
-
-  const canScroll = (el: HTMLElement) => {
-    return el.scrollHeight - el.clientHeight > 1
-  }
+  const range = (el: HTMLElement) => options.scrollRange?.(el) ?? Math.max(0, el.scrollHeight - el.clientHeight)
+  const distanceFromBottom = (el: HTMLElement) => range(el) - el.scrollTop
+  const canScroll = (el: HTMLElement) => range(el) > 1
 
   // Browsers can dispatch scroll events asynchronously. If new content arrives
   // between us calling `scrollTo()` and the subsequent `scroll` event firing,
@@ -42,7 +39,7 @@ export function createAutoScroll(options: AutoScrollOptions) {
   // the user scrolled.
   const markAuto = (el: HTMLElement) => {
     auto = {
-      top: Math.max(0, el.scrollHeight - el.clientHeight),
+      top: range(el),
       time: Date.now(),
     }
 
@@ -53,7 +50,7 @@ export function createAutoScroll(options: AutoScrollOptions) {
     }, 1500)
   }
 
-  const isAuto = (el: HTMLElement) => {
+  const isAuto = (top: number) => {
     const a = auto
     if (!a) return false
 
@@ -62,7 +59,7 @@ export function createAutoScroll(options: AutoScrollOptions) {
       return false
     }
 
-    return Math.abs(el.scrollTop - a.top) < 2
+    return Math.abs(top - a.top) < 2
   }
 
   const scrollToBottomNow = (behavior: ScrollBehavior) => {
@@ -104,11 +101,12 @@ export function createAutoScroll(options: AutoScrollOptions) {
     const el = store.scrollRef
     if (!el) return
     if (force) pausedOffset = el.scrollTop
+    // Once paused, later wheel events have nothing to update. Scroll and resize
+    // already clear this state when the viewport no longer overflows.
+    if (store.userScrolled) return
     if (!canScroll(el) && pausedOffset === undefined) {
-      if (store.userScrolled) setStore("userScrolled", false)
       return
     }
-    if (store.userScrolled) return
 
     setStore("userScrolled", true)
     options.onUserInteracted?.()
@@ -128,30 +126,34 @@ export function createAutoScroll(options: AutoScrollOptions) {
     stop()
   }
 
-  const handleScroll = () => {
+  const handleScroll = (position?: number | Event) => {
     const el = store.scrollRef
     if (!el) return
 
-    if (!canScroll(el)) {
+    const max = range(el)
+    if (max <= 1) {
       if (store.userScrolled && pausedOffset === undefined) setStore("userScrolled", false)
       return
     }
 
+    // Starting a history request may already have invalidated layout in this
+    // event. Reuse the offset the viewport sampled before it notified listeners.
+    const top = typeof position === "number" ? position : el.scrollTop
     if (pausedOffset !== undefined) {
       const previous = pausedOffset
-      pausedOffset = el.scrollTop
+      pausedOffset = top
       // A browser focus scroll can arrive after a detail click. Only movement back down resumes following.
-      if (el.scrollTop <= previous + 1) return
+      if (top <= previous + 1) return
       pausedOffset = undefined
     }
 
-    if (distanceFromBottom(el) < threshold()) {
+    if (max - top < threshold()) {
       if (store.userScrolled) setStore("userScrolled", false)
       return
     }
 
     // Ignore scroll events triggered by our own scrollToBottom calls.
-    if (!store.userScrolled && isAuto(el)) {
+    if (!store.userScrolled && isAuto(top)) {
       scrollToBottom(false)
       return
     }
@@ -236,7 +238,14 @@ export function createAutoScroll(options: AutoScrollOptions) {
   })
 
   return {
-    scrollRef: (el: HTMLElement | undefined) => setStore("scrollRef", el),
+    scrollRef: (el: HTMLElement | undefined, paused?: boolean) => {
+      if (paused === undefined) return setStore("scrollRef", el)
+      // A newly attached transcript owns its follow state. Resetting it must not
+      // send a bottom scroll to the outgoing transcript or its cached location.
+      auto = undefined
+      pausedOffset = paused ? el?.scrollTop : undefined
+      setStore({ scrollRef: el, userScrolled: paused })
+    },
     contentRef: (el: HTMLElement | undefined) => setStore("contentRef", el),
     handleScroll,
     handleInteraction,

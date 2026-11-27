@@ -1,3 +1,4 @@
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { createEffect, For, onCleanup, onMount, Show, Suspense } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Portal } from "solid-js/web"
@@ -1427,7 +1428,7 @@ export default function LibraryEditor(props: {
                   <span aria-hidden="true">✧</span>{t("libraryImageGenerate")}
                 </button>
                 <button type="button" disabled={props.disabled} onClick={() => { imageTarget = block; addResource("image") }}>
-                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path d="M5 6v5a3 3 0 0 0 6 0V4a2 2 0 0 0-4 0v7a.7.7 0 0 0 1.4 0V5" stroke-linecap="round" /></svg>{t("libraryAddPicture")}
+                  <InterfaceIcon name="paperclip" size={14} />{t("libraryAddPicture")}
                 </button>
               </div>
             </div>

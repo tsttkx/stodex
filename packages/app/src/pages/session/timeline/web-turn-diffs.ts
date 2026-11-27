@@ -2,6 +2,7 @@ import type { Part, SnapshotFileDiff } from "@stodex-ai/sdk/v2"
 import { structuredPatch } from "diff"
 import { createSignal, type Accessor } from "solid-js"
 import { summarizeWrite, type WriteRevision } from "./write-patch"
+import { webToolFileKey } from "./web-tool-files"
 
 export type WebTurnDiff = SnapshotFileDiff & { file: string; edits?: WebTurnDiff[]; pending?: boolean }
 
@@ -123,18 +124,19 @@ function backgroundPatch(revision: WriteRevision) {
   }))
 }
 
-export function mergeWebDiffs(diffs: (SnapshotFileDiff & { edits?: WebTurnDiff[]; pending?: boolean })[]) {
+export function mergeWebDiffs(diffs: (SnapshotFileDiff & { edits?: WebTurnDiff[]; pending?: boolean })[], directory?: string) {
   const files = new Map<string, WebTurnDiff>()
   for (const diff of diffs) {
     if (!diff.file) continue
     const edit = { ...diff, file: diff.file }
-    const previous = files.get(edit.file)
+    const key = directory ? webToolFileKey(edit.file, directory) : edit.file
+    const previous = files.get(key)
     // Keep individual patches: subsequent edits apply to different file revisions.
     files.set(
-      edit.file,
+      key,
       previous
         ? {
-            file: edit.file,
+            file: previous.file,
             additions: previous.additions + edit.additions,
             deletions: previous.deletions + edit.deletions,
             patch: "",

@@ -14,6 +14,7 @@ export class ScriptError extends Error {
 
 export type WorkflowHooks = {
   http?: (key: string, request: unknown) => Promise<unknown>
+  media?: (key: string, request: unknown) => Promise<unknown>
   agent: (prompt: string, opts?: Record<string, unknown>) => Promise<unknown>
   parallel: <T>(thunks: Array<() => Promise<T>>) => Promise<Array<T | null>>
   pipeline: <T, R>(
@@ -149,7 +150,7 @@ export function parseScript(source: string): ParsedScript {
   }
 }
 
-type WorkerHook = "agent" | "phase" | "log" | "workflow" | "http" | "python" | "delay"
+type WorkerHook = "agent" | "phase" | "log" | "workflow" | "http" | "media" | "python" | "delay"
 
 type WorkerRequest =
   | { type: "hook"; id: number; hook: WorkerHook; args: unknown[] }
@@ -298,6 +299,11 @@ async function boundedDelay(ms: unknown, count: number, pending: number, signal:
 }
 
 function callHook(hooks: WorkflowHooks, hook: WorkerHook, args: unknown[]) {
+  if (hook === "media") {
+    if (!hooks.media || typeof args[0] !== "string")
+      return Promise.reject(new ScriptError("Media generation requires a configured visual media node"))
+    return hooks.media(args[0], args[1])
+  }
   if (hook === "http") {
     if (!hooks.http || typeof args[0] !== "string")
       return Promise.reject(new ScriptError("HTTP requests require a configured visual HTTP node"))
@@ -356,7 +362,7 @@ function workerURL() {
 }
 
 export function userFunctionSource(body: string) {
-  return `(async function(agent, parallel, pipeline, phase, log, workflow, args, budget, Date, Math, __stodexVisualCode, __stodexVisualHttp, __stodexVisualDelay) {\n${body}\n})`
+  return `(async function(agent, parallel, pipeline, phase, log, workflow, args, budget, Date, Math, __stodexVisualCode, __stodexVisualHttp, __stodexVisualDelay, __stodexVisualMedia) {\n${body}\n})`
 }
 
 function errorMessage(error: unknown) {

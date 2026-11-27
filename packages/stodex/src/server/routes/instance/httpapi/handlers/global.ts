@@ -1,4 +1,16 @@
 import { Config } from "@/config/config"
+import { MediaModels } from "@/config/media-models"
+import { Agent } from "@/agent/agent"
+import { Provider } from "@/provider/provider"
+import { AgentV2 } from "@stodex-ai/core/agent"
+import { Catalog } from "@stodex-ai/core/catalog"
+import { Integration } from "@stodex-ai/core/integration"
+import { LocationServiceMap } from "@stodex-ai/core/location-service-map"
+import { Global } from "@stodex-ai/core/global"
+import { FSUtil } from "@stodex-ai/core/fs-util"
+import { ServerEvent } from "@stodex-ai/schema/server-event"
+import path from "node:path"
+import { createHash } from "node:crypto"
 import { GlobalBus, type GlobalEvent as GlobalBusEvent } from "@/bus/global"
 import { EffectBridge } from "@/effect/bridge"
 import { EventV2 } from "@stodex-ai/core/event"
@@ -6,7 +18,7 @@ import { Installation } from "@/installation"
 import { disposeAllInstancesAndEmitGlobalDisposed } from "@/server/global-lifecycle"
 import { InstallationVersion } from "@stodex-ai/core/installation/version"
 import { noStoreCredentialResponse } from "@stodex-ai/server/credential-response"
-import { Effect, Queue, Schema } from "effect"
+import { Effect, Queue, RcMap, Schema, Semaphore } from "effect"
 import * as Stream from "effect/Stream"
 import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
@@ -14,6 +26,17 @@ import * as Sse from "effect/unstable/encoding/Sse"
 import { RootHttpApi } from "../runtime-api"
 import { GlobalUpgradeInput } from "../groups/global"
 import { WebConnection } from "@/server/web-connection"
+
+const modelSettings = ["models", "provider", "enabled_providers", "disabled_providers", "model", "small_model"] as const
+const hotSettings = new Set<string>(["agent", ...modelSettings])
+
+function signatures(settings: Config.Info) {
+  return {
+    agents: JSON.stringify(settings.agent ?? {}),
+    // Provider entries can contain credentials. Keep only a digest between writes.
+    models: createHash("sha256").update(JSON.stringify(modelSettings.map(key => settings[key]))).digest("hex"),
+  }
+}
 
 function eventData(data: unknown): Sse.Event {
   return {
@@ -79,9 +102,67 @@ function eventResponse() {
 
 export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handlers) =>
   Effect.gen(function* () {
+    const global = yield* Global.Service
     const config = yield* Config.Service
     const installation = yield* Installation.Service
     const bridge = yield* EffectBridge.make()
+    const agents = yield* Agent.Service
+    const providers = yield* Provider.Service
+    const locations = yield* LocationServiceMap.Service
+    const files = yield* FSUtil.Service
+    const lock = yield* Semaphore.make(1)
+    const applied = signatures(yield* config.getGlobal())
+    const pending = new Map<string, { models: boolean; agents: boolean }>()
+    const refresh = lock.withPermits(1)(Effect.gen(function* () {
+      const latest = signatures(yield* config.getGlobal(true))
+      const rolesChanged = latest.agents !== applied.agents
+      const modelsChanged = latest.models !== applied.models
+      if (!rolesChanged && !modelsChanged && !pending.size) return
+      if (rolesChanged || modelsChanged) yield* config.invalidate("global")
+      if (rolesChanged) yield* agents.reload("global")
+      if (modelsChanged) yield* providers.reload()
+      const { Config } = yield* Effect.promise(() => import("@stodex-ai/core/config"))
+      const active = new Map((yield* RcMap.keys(locations.rcMap)).map(ref => [JSON.stringify([ref.directory, ref.workspaceID]), ref]))
+      for (const key of pending.keys()) if (!active.has(key)) pending.delete(key)
+      yield* Effect.forEach(active, ([key, ref]) => {
+        const models = modelsChanged || pending.get(key)?.models === true
+        const agents = rolesChanged || pending.get(key)?.agents === true
+        if (!models && !agents) return Effect.void
+        return Effect.gen(function* () {
+          const settings = yield* Config.Service
+          if (settings.reload) yield* settings.reload()
+          if (models) {
+            const integrations = yield* Integration.Service
+            yield* integrations.reload()
+            const catalog = yield* Catalog.Service
+            yield* catalog.reload()
+          }
+          if (agents) {
+            const roles = yield* AgentV2.Service
+            yield* roles.reload()
+          }
+          pending.delete(key)
+        }).pipe(Effect.provide(locations.get(ref)), Effect.catchCause(() => {
+          // The shared profile was saved. One broken project must not prevent its peers from refreshing.
+          pending.set(key, { models, agents })
+          return Effect.logWarning("Cannot refresh saved settings in project", { directory: ref.directory, workspaceID: ref.workspaceID, models, agents })
+        }))
+      }, { concurrency: 4, discard: true })
+      Object.assign(applied, latest)
+      if (rolesChanged) {
+        GlobalBus.emit("event", { directory: "global", payload: { type: ServerEvent.AgentsUpdated.type, properties: {} } })
+      }
+    }))
+    // Each chat worker owns its own warm catalogs for this profile.
+    const directory = Global.make().config
+    yield* files.ensureDir(directory).pipe(Effect.orDie)
+    yield* files.watch(directory).pipe(
+      Stream.filter(event => ["stodex.json", "stodex.jsonc"].includes(path.basename(event.path))),
+      Stream.debounce("100 millis"),
+      Stream.runForEach(() => refresh.pipe(Effect.catchCause(cause => Effect.logWarning("Cannot reload user settings", cause)))),
+      Effect.catchCause(cause => Effect.logWarning("Cannot watch user settings", cause)),
+      Effect.forkScoped,
+    )
 
     const health = Effect.fn("GlobalHttpApi.health")(function* () {
       return { healthy: true as const, version: InstallationVersion }
@@ -101,8 +182,15 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
     const configUpdate = Effect.fn("GlobalHttpApi.configUpdate")(function* (ctx) {
       yield* noStoreCredentialResponse
       const result = yield* config.updateGlobal(ctx.payload)
-      if (result.changed && Object.keys(ctx.payload).some((key) => key !== "fonts"))
-        bridge.fork(disposeAllInstancesAndEmitGlobalDisposed({ swallowErrors: true }))
+      const keys = Object.keys(ctx.payload).filter(key => key !== "fonts")
+      if (!keys.length) return result.info
+      if (keys.every(key => hotSettings.has(key))) {
+        // An identical retry also repairs any interrupted refresh after the file was written.
+        yield* refresh
+        return result.info
+      }
+      if (!result.changed) return result.info
+      bridge.fork(disposeAllInstancesAndEmitGlobalDisposed({ swallowErrors: true }))
       return result.info
     })
 
@@ -165,6 +253,14 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
     return handlers
       .handle("health", health)
       .handleRaw("event", event)
+      .handle("mediaModelsGet", () => Effect.gen(function* () {
+        yield* noStoreCredentialResponse
+        return yield* Effect.tryPromise({ try: () => MediaModels.get(global.data), catch: () => new MediaModels.Error({ message: "Cannot read media settings" }) })
+      }))
+      .handle("mediaModelsUpdate", ({ payload }) => Effect.gen(function* () {
+        yield* noStoreCredentialResponse
+        return yield* Effect.tryPromise({ try: () => MediaModels.update(global.data, payload), catch: e => e instanceof MediaModels.Error ? e : new MediaModels.Error({ message: "Cannot save media settings" }) })
+      }))
       .handle("configGet", configGet)
       .handle("configUpdate", configUpdate)
       .handle("dispose", dispose)

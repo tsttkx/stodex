@@ -6,6 +6,7 @@ import { Dialog } from "@stodex-ai/ui/dialog"
 import type { DirectorySDK } from "@/context/sdk"
 import type { ServerSync } from "@/context/server-sync"
 import { useLanguage } from "@/context/language"
+import { useCommand } from "@/context/command"
 import { formatServerError } from "@/utils/server-errors"
 import "./dialog-web-plugins.css"
 
@@ -14,7 +15,7 @@ type PluginEntry = PluginData["entries"][number]
 type Tab = "discover" | "installed" | "marketplaces" | "errors"
 
 // CCB PluginSettings tabs and Installed -> detail navigation, adapted to the
-// existing Stodex installer/config origins. Marketplace services are not present.
+// existing Stodex installer/config origins.
 export function DialogWebPlugins(props: {
   sdk: DirectorySDK
   sync: ServerSync
@@ -24,6 +25,7 @@ export function DialogWebPlugins(props: {
   const sdk = props.sdk
   const sync = props.sync
   const language = useLanguage()
+  const command = useCommand()
   const modal = useDialogContext()
   const controller = new AbortController()
   const options = { throwOnError: true as const, signal: controller.signal }
@@ -175,7 +177,9 @@ export function DialogWebPlugins(props: {
         </Show>
         <Show when={state.page === "list"}>
           <Show when={state.tab === "discover" || state.tab === "marketplaces"}>
-            <p>{language.t(state.tab === "discover" ? "web.plugins.noCatalog" : "web.plugins.noMarketplaces")}</p>
+            <button type="button" onClick={() => { modal.close(); command.trigger("web.activity.plugins") }}>
+              {language.t("web.market.title")}
+            </button>
           </Show>
           <Show when={state.tab === "installed"}>
             <input

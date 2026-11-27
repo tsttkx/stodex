@@ -6,6 +6,8 @@ import { EffectBridge } from "@/effect/bridge"
 import type { InstanceContext } from "@/project/instance-context"
 import { Effect, Layer, Context, Schema } from "effect"
 import { Config } from "@/config/config"
+import { onPersonalPluginEdit } from "@stodex-ai/core/plugin/marketplace"
+import { Global } from "@stodex-ai/core/global"
 import { MCP } from "../mcp"
 import { Skill } from "../skill"
 import { SkillSettings } from "@stodex-ai/core/skill/settings"
@@ -279,6 +281,7 @@ const layer = Layer.effect(
       if (command && command.source !== "workflow")
         return `Command /${name} already exists. Choose another workflow name.`
     })
+    yield* onPersonalPluginEdit(Global.make().data, () => refresh("personal"))
     return Service.of({ get, list, refresh, workflowNameConflict })
   }),
 )

@@ -1,7 +1,7 @@
 import { createEffect, createMemo, For, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import type { AssistantMessage, Message, ReasoningPart, TextPart, ToolPart } from "@stodex-ai/sdk/v2"
-import { MessageDivider, Part, partDefaultOpen, TextPartActions } from "@stodex-ai/session-ui/message-part"
+import { MessageDivider, Part, partDefaultOpen, TextPartActions, type PartGroup } from "@stodex-ai/session-ui/message-part"
 import { SessionRetry } from "@stodex-ai/session-ui/session-retry"
 import { TextShimmer } from "@stodex-ai/ui/text-shimmer"
 import { useData } from "@stodex-ai/session-ui/context"
@@ -15,6 +15,7 @@ import { visibleRevertParts } from "@/utils/session-revert"
 import { webTaskNotification } from "@/utils/web-task-notification"
 import { webAgentActivity } from "@/utils/web-activity"
 import { WebAgentActivityLine } from "./web-agent-activity-line"
+import { DisclosurePanel } from "./disclosure-panel"
 import { WebTaskNotification } from "./web-task-notification"
 import { WebSessionCardIcon } from "./web-session-card-icon"
 import { WebMemoryNotice } from "./web-memory-notice"
@@ -24,10 +25,13 @@ import {
   isWebCompactionContext,
   isWebMemoryNotification,
   webMemoryUpdate,
+  webReplyFinished,
 } from "@/pages/session/timeline/web-process-rows"
-import { Timeline } from "@/pages/session/timeline/rows"
+import { Timeline, TimelineRow } from "@/pages/session/timeline/rows"
+import type { childProcessGroups } from "@/pages/session/timeline/child-process"
 import { WebTurnError, WebTurnThinking } from "./web-turn-state"
 import {
+  WebProcessGroup,
   WebContextGroup,
   WebToolStep,
   WebThinkingStep,
@@ -41,6 +45,7 @@ export function WebSubagentMessage(props: {
   message: Message
   messages: Message[]
   imageGroups: ReturnType<typeof childImageGroups>
+  processGroups: ReturnType<typeof childProcessGroups>
   sync: ServerSync
   sessionID: string
   processOpen: boolean
@@ -141,20 +146,47 @@ export function WebSubagentMessage(props: {
       }
     })
   })
+  const selectedChange = createMemo<ReturnType<typeof files>[number] | undefined>((previous) =>
+    state.change ? files().find((file) => file.file === state.change) : previous,
+  )
+  const fileRow = (file: ReturnType<typeof files>[number]) => (
+    <button class="web-subagent-change-file" title={file.file} aria-label={file.file}
+      aria-expanded={state.change === file.file}
+      onClick={() => setState("change", state.change === file.file ? "" : file.file)}>
+      <span>{file.file}</span>
+      <Show when={file.counted}><DiffChanges changes={file} /></Show>
+    </button>
+  )
+  const turnInFlight = () => {
+    const last = siblings().at(-1)
+    const current = status()
+    return !!last && last.id === props.messages.at(-1)?.id && !!current &&
+      current.type !== "idle" && !webReplyFinished(last)
+  }
+  const answering = createMemo(() => {
+    if (!turnInFlight()) return false
+    const last = siblings().at(-1)!
+    const tail = visibleParts(last).findLast((part) =>
+      part.type === "tool" || (part.type === "reasoning" && !!text(part).trim()) ||
+      (part.type === "text" && !part.ignored && !part.synthetic && !!text(part).trim()),
+    )
+    return tail?.type === "text"
+  })
   const elapsed = () => {
     const message = props.message
-    if (message.role !== "assistant") return
-    if (siblings().at(-1)?.id === props.messages.at(-1)?.id && status() && status()?.type !== "idle") return
+    if (message.role !== "assistant" || turnInFlight()) return
     const start = props.messages.find((item) => item.id === message.parentID)?.time.created ?? message.time.created
     const end = completed()
     return end?.time.completed ? Math.max(0, Math.round((end.time.completed - start) / 1000)) : undefined
   }
   const work = () => turnParts().some(({ part }) => part.type === "tool" || (part.type === "reasoning" && !!text(part)))
+  const thinking = () => turnInFlight() && status()?.type === "busy" && !answering() &&
+    !props.sync.session.data.session_compaction?.[props.sessionID]
   const finalText = createMemo(() => {
     const last = props.message
     const end = completed()?.time.completed
     if (last.role !== "assistant" || end === undefined || !lastSibling()) return
-    if (latest() && status() && status()?.type !== "idle") return
+    if (turnInFlight()) return
     for (const message of siblings().toReversed()) {
       const part = visibleParts(message).findLast((p): p is TextPart => p.type === "text" && !p.synthetic && !!text(p))
       if (part) return { message, part, completed: end }
@@ -171,9 +203,46 @@ export function WebSubagentMessage(props: {
     }).format(time)
   const workedLabel = () => {
     const seconds = elapsed()
-    if (seconds === undefined) return language.t("web.thinking.active")
+    if (seconds === undefined) return thinking() ? language.t("web.thinking.active") :
+      language.t("web.thinking.steps", { count: turnParts().filter(({ part }) => part.type === "tool" || part.type === "reasoning").length })
     const duration = seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${seconds}s`
     return language.t("web.subagents.workDuration", { duration })
+  }
+  const getPart = (messageID: string, id: string) => props.processGroups.entries.get(partTextKey({ messageID, id }))
+  const renderStep = (group: PartGroup) => {
+    if (group.type === "context") {
+      return <WebContextGroup
+        parts={group.refs.flatMap(ref => {
+          const part = getPart(ref.messageID, ref.partID)
+          return part?.type === "tool" ? [part] : []
+        })}
+        inline open={false} onOpenChange={() => {}}
+        partOpen={part => toolOpen(partTextKey(part))}
+        onPartOpenChange={(part, open) => setToolOpen(partTextKey(part), open)}
+      />
+    }
+    const message = props.processGroups.owners.get(group.ref.messageID)
+    if (!message) return
+    const key = partTextKey({ messageID: group.ref.messageID, id: group.ref.partID })
+    const part = () => getPart(group.ref.messageID, group.ref.partID)
+    return <Show when={part()}>{value => {
+      const reasoning = () => { const item = value(); return item.type === "reasoning" ? item : undefined }
+      const tool = () => { const item = value(); return item.type === "tool" ? item : undefined }
+      return <>
+        <Show when={reasoning()}>{item =>
+          <WebThinkingStep text={text(item())} note={false} open={toolOpen(key)} onOpenChange={open => setToolOpen(key, open)}>
+            <Part part={item()} message={message} />
+          </WebThinkingStep>
+        }</Show>
+        <Show when={tool()}>{item =>
+          <WebToolStep part={item()}
+            open={toolOpen(key, partDefaultOpen(item(), settings.general.shellToolPartsExpanded(), settings.general.editToolPartsExpanded()))}
+            onOpenChange={open => setToolOpen(key, open)} onOpenFile={() => setToolOpen(key, true)}>
+            <Part part={item()} message={message} virtualizeDiff toolOpen={true} onToolOpenChange={open => setToolOpen(key, open)} />
+          </WebToolStep>
+        }</Show>
+      </>
+    }}</Show>
   }
   return (
     <>
@@ -190,11 +259,15 @@ export function WebSubagentMessage(props: {
           onClick={() => {
             const open = !props.processOpen
             props.onProcessChange(open)
+            for (const row of props.processGroups.anchors.values()) {
+              if (!row.images && props.message.role === "assistant" && row.userMessageID === props.message.parentID)
+                setToolOpen(TimelineRow.key(row), open)
+            }
             if (!open) tools().forEach(({ part }) => setToolOpen(partTextKey(part), false))
           }}
         >
           <span>
-            <Show when={elapsed() === undefined} fallback={workedLabel()}>
+            <Show when={thinking()} fallback={workedLabel()}>
               <TextShimmer text={workedLabel()} />
             </Show>
           </span>
@@ -221,134 +294,40 @@ export function WebSubagentMessage(props: {
             <Show when={memory()?.anchor === partTextKey(part)}>
               <WebMemoryNotice paths={memory()!.paths} />
             </Show>
-            <Show
-              when={
-                !isWebMemoryNotification(part) &&
-                (part.type === "text" || part.type === "file" || part.type === "compaction" || props.processOpen)
-              }
-            >
-              <Show
-                when={part.type !== "compaction" && !webCompactionFailure(part)}
-                fallback={
-                  <Show when={webCompactionFailure(part)} fallback={<WebCompactionNotice message={props.message} />}>
-                    {(failure) => <WebCompactionFailureNotice interrupted={failure().interrupted} />}
+            <Show when={props.processGroups.anchors.get(partTextKey(part))}>{row =>
+              <WebProcessGroup groups={row().groups} images={row().images} directory={data.directory}
+                part={getPart} render={renderStep} onOpenAgent={data.navigateToSession}
+                busy={turnInFlight() && props.processGroups.latest.get(row().userMessageID) === row()}
+                open={toolOpen(TimelineRow.key(row()), !row().images && props.processOpen)}
+                onOpenChange={open => setToolOpen(TimelineRow.key(row()), !!open)}
+              />
+            }</Show>
+            <Show when={part.type === "tool" && !props.processGroups.entries.has(partTextKey(part)) && activity(part)}>
+              {agent => <WebAgentActivityLine agents={[agent()]} prefix={agent().label[0]} suffix={agent().label[1] ?? ""}
+                onOpen={target => data.navigateToSession?.(target)} />}
+            </Show>
+            <Show when={part.type !== "tool" && part.type !== "reasoning" && !isWebMemoryNotification(part)}>
+              <Show when={part.type !== "compaction" && !webCompactionFailure(part)} fallback={
+                <Show when={webCompactionFailure(part)} fallback={<WebCompactionNotice message={props.message} />}>
+                  {failure => <WebCompactionFailureNotice interrupted={failure().interrupted} />}
+                </Show>
+              }>
+                <Show when={props.imageGroups.get(partTextKey(part))} fallback={
+                  <Show when={part.type === "text" && props.message.role === "assistant"} fallback={
+                    <Part part={part} message={props.message} virtualizeDiff showAssistantCopyPartID={null} />
+                  }>
+                    <div class="web-subagent-prose">
+                      <Part part={part} message={props.message} virtualizeDiff showAssistantCopyPartID={null} />
+                    </div>
                   </Show>
-                }
-              >
-                <Show
-                  when={props.imageGroups.get(partTextKey(part))}
-                  fallback={
-                    <Show
-                      when={part.type === "tool" ? part : undefined}
-                      fallback={
-                        <Show
-                          when={part.type === "reasoning" ? part : undefined}
-                          fallback={
-                            <Show
-                              when={part.type === "text" && props.message.role === "assistant"}
-                              fallback={
-                                <Part
-                                  part={part}
-                                  message={props.message}
-                                  virtualizeDiff
-                                  showAssistantCopyPartID={null}
-                                />
-                              }
-                            >
-                              <div class="web-subagent-prose">
-                                <Part
-                                  part={part}
-                                  message={props.message}
-                                  virtualizeDiff
-                                  showAssistantCopyPartID={null}
-                                />
-                              </div>
-                            </Show>
-                          }
-                        >
-                          {(reasoning) => (
-                            <WebThinkingStep
-                              text={text(reasoning())}
-                              note={false}
-                              open={toolOpen(partTextKey(part))}
-                              onOpenChange={(open) => setToolOpen(partTextKey(part), open)}
-                            >
-                              <Part part={part} message={props.message} />
-                            </WebThinkingStep>
-                          )}
-                        </Show>
-                      }
-                    >
-                      {(tool) => (
-                        <Show
-                          when={activity(tool())}
-                          fallback={
-                            <Show
-                              when={["read", "glob", "grep", "list"].includes(tool().tool)}
-                              fallback={
-                                <WebToolStep
-                                  part={tool()}
-                                  open={toolOpen(
-                                    partTextKey(part),
-                                    partDefaultOpen(
-                                      tool(),
-                                      settings.general.shellToolPartsExpanded(),
-                                      settings.general.editToolPartsExpanded(),
-                                    ) ?? false,
-                                  )}
-                                  onOpenChange={(open) => setToolOpen(partTextKey(part), open)}
-                                  onOpenFile={() => setToolOpen(partTextKey(part), true)}
-                                >
-                                  <Part
-                                    part={part}
-                                    message={props.message}
-                                    virtualizeDiff
-                                    toolOpen={true}
-                                    onToolOpenChange={(open) => setToolOpen(partTextKey(part), open)}
-                                  />
-                                </WebToolStep>
-                              }
-                            >
-                              <WebContextGroup
-                                parts={[tool()]}
-                                inline
-                                open={toolOpen(partTextKey(part))}
-                                onOpenChange={(open) => setToolOpen(partTextKey(part), open)}
-                                partOpen={(item) => toolOpen(partTextKey(item))}
-                                onPartOpenChange={(item, open) => setToolOpen(partTextKey(item), open)}
-                              />
-                            </Show>
-                          }
-                        >
-                          {(agent) => (
-                            <WebAgentActivityLine
-                              agents={[agent()]}
-                              prefix={agent().label[0]}
-                              suffix={agent().label[1] ?? ""}
-                              onOpen={(target) => data.navigateToSession?.(target)}
-                            />
-                          )}
-                        </Show>
-                      )}
-                    </Show>
-                  }
-                >
-                  {(images) => (
-                    <Show when={images().length}>
-                      <WebImageActivity
-                        images={images()}
-                        open={toolOpen(partTextKey(part))}
-                        onOpenChange={(open) => setToolOpen(partTextKey(part), open)}
-                        sent={
-                          props.message.role === "user" &&
-                          !props.messages.some(
-                            (reply) =>
-                              reply.role === "assistant" && reply.parentID === props.message.id && !reply.error,
-                          )
-                        }
-                      />
-                    </Show>
-                  )}
+                }>
+                  {images => <Show when={images().length}>
+                    <WebImageActivity images={images()} open={toolOpen(partTextKey(part))}
+                      onOpenChange={open => setToolOpen(partTextKey(part), open)}
+                      sent={props.message.role === "user" && !props.messages.some(
+                        reply => reply.role === "assistant" && reply.parentID === props.message.id && !reply.error)}
+                    />
+                  </Show>}
                 </Show>
               </Show>
             </Show>
@@ -374,30 +353,17 @@ export function WebSubagentMessage(props: {
               {language.t("web.subagents.viewChanges")}
             </button>
           </header>
-          <For each={state.files ? files() : files().slice(0, 3)}>
-            {(file) => (
-              <button
-                class="web-subagent-change-file"
-                title={file.file}
-                aria-label={file.file}
-                aria-expanded={state.change === file.file}
-                onClick={() => setState("change", state.change === file.file ? "" : file.file)}
-              >
-                <span>{file.file}</span>
-                <Show when={file.counted}>
-                  <DiffChanges changes={file} />
-                </Show>
-              </button>
-            )}
-          </For>
+          <For each={files().slice(0, 3)}>{fileRow}</For>
           <Show when={files().length > 3}>
-            <button class="web-subagent-changes-more" onClick={() => setState("files", (value) => !value)}>
+            <DisclosurePanel open={state.files}><For each={files().slice(3)}>{fileRow}</For></DisclosurePanel>
+            <button class="web-subagent-changes-more" aria-expanded={state.files} onClick={() => setState("files", (value) => !value)}>
               {language.t(state.files ? "web.sessionCard.showLess" : "web.subagents.showMore", {
                 count: files().length - 3,
               })}
             </button>
           </Show>
-          <Show when={files().find((file) => file.file === state.change)}>
+          <DisclosurePanel open={!!state.change && !!selectedChange()}>
+            <Show when={selectedChange()}>
             {(file) => (
               <Show when={file().file} keyed>
                 {(path) => (
@@ -413,7 +379,8 @@ export function WebSubagentMessage(props: {
                 )}
               </Show>
             )}
-          </Show>
+            </Show>
+          </DisclosurePanel>
         </div>
       </Show>
       <Show when={lastSibling() && error()}>{(message) => <WebTurnError text={message()} />}</Show>
@@ -437,19 +404,23 @@ export function WebSubagentMessage(props: {
         )}
       </Show>
       <Show when={latest()}>
-        <WebSubagentTurnState sync={props.sync} sessionID={props.sessionID} messages={props.messages} />
+        <WebSubagentTurnState sync={props.sync} sessionID={props.sessionID} messages={props.messages} showWaiting={!work()} />
       </Show>
     </>
   )
 }
 
-export function WebSubagentTurnState(props: { sync: ServerSync; sessionID: string; messages: Message[] }) {
+export function WebSubagentTurnState(props: { sync: ServerSync; sessionID: string; messages: Message[]; showWaiting?: boolean }) {
   const status = () => props.sync.session.data.session_status[props.sessionID] ?? { type: "idle" as const }
   const progress = createMemo(() => {
     const value = props.sync.session.data.session_compaction?.[props.sessionID]
     return value?.status !== "interrupted" ? value : undefined
   })
   const dismiss = () => props.sync.session.set("session_compaction", props.sessionID, undefined)
+  const showThinking = () => {
+    const last = props.messages.at(-1)
+    return props.showWaiting !== false && status().type === "busy" && !(last?.role === "assistant" && webReplyFinished(last))
+  }
   createEffect(() => {
     const value = progress()
     if (
@@ -466,14 +437,14 @@ export function WebSubagentTurnState(props: { sync: ServerSync; sessionID: strin
       .findLast((part): part is ReasoningPart => part.type === "reasoning" && part.time.end === undefined)
     if (!reasoning) return
     const text = readPartText(props.sync.session.data.part_text_accum_delta, reasoning)
-    return Timeline.reasoningHeading(text) || text.trim().split(/\r?\n/)[0] || undefined
+    return Timeline.reasoningHeading(text)
   })
   return (
     <Show
       when={progress()}
       fallback={
         <>
-          <Show when={status().type === "busy"}>
+          <Show when={showThinking()}>
             <WebTurnThinking text={heading()} />
           </Show>
           <SessionRetry status={status()} />

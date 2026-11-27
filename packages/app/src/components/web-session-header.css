@@ -1,7 +1,7 @@
 .web-session-header {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   padding: 0 8px;
 }
 .web-header-button {
@@ -10,8 +10,8 @@
   justify-content: center;
   width: 28px;
   height: 28px;
-  border-radius: 8px;
-  color: var(--text-weak);
+  border-radius: 50%;
+  color: var(--text-strong);
   cursor: pointer;
   transition:
     background-color 140ms ease,
@@ -30,30 +30,22 @@
   width: 16px;
   height: 16px;
 }
-.web-header-divider {
-  height: 16px;
-  width: 1px;
-  margin: 0 4px;
-  background: var(--border-weaker-base);
-}
-#stodex-session-details-toggle {
-  display: flex;
-}
-#stodex-session-details-toggle:has([data-action="subagents-menu"]) .web-header-details-fallback {
+.web-header-button:disabled { opacity: .4; cursor: default; }
+.web-session-card-slot:has([data-component="web-session-card"]) + .web-session-card-fallback {
   display: none;
 }
 .web-session-menu[data-component="menu-v2-content"] {
   width: 248px;
   max-width: calc(100vw - 24px);
   padding: 6px;
-  border-radius: 16px;
+  border-radius: var(--menu-surface-radius);
   background: var(--v2-background-bg-base);
   box-shadow: 0 4px 18px #00000014;
 }
 .web-session-menu [data-component="menu-v2-item"] {
   min-height: 30px;
   padding: 6px 8px;
-  border-radius: 7px;
+  border-radius: var(--menu-item-radius);
   font-size: 13px;
 }
 .web-session-menu [data-slot="menu-v2-item-content"] {
@@ -123,18 +115,6 @@
   padding: 12px 8px;
   color: var(--text-weak);
 }
-.web-tab-count {
-  display: grid;
-  place-items: center;
-  min-width: 14px;
-  height: 14px;
-  padding-inline: 2px;
-  border: 1px solid currentColor;
-  border-radius: 4px;
-  font-size: 9px;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-}
 .web-open-tabs-menu {
   width: 260px;
   max-width: calc(100vw - 24px);
@@ -142,7 +122,7 @@
   overflow-y: auto;
   padding: 6px;
   border: 1px solid var(--border-weaker-base);
-  border-radius: 16px;
+  border-radius: var(--menu-surface-radius);
   background: var(--v2-background-bg-base);
   box-shadow: 0 4px 18px #00000014;
   z-index: 80;

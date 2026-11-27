@@ -1,3 +1,4 @@
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { WebLoading } from "@/components/web-loading"
 import { createEffect, createMemo, For, onCleanup, Show } from "solid-js"
 import { createStore } from "solid-js/store"
@@ -147,10 +148,7 @@ export function WebAgents(props: {
                 aria-label={language.t("web.agents.search")}
                 onClick={() => setState("searching", true)}
               >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
-                  <circle cx="10.5" cy="10.5" r="7" />
-                  <path d="m16 16 5 5" />
-                </svg>
+                <InterfaceIcon name="search" />
               </button>
             </>
           }
@@ -167,7 +165,7 @@ export function WebAgents(props: {
             aria-label={language.t("common.close")}
             onClick={() => setState({ search: "", searching: false })}
           >
-            ×
+            <InterfaceIcon name="x" size={14} />
           </button>
         </Show>
       </div>

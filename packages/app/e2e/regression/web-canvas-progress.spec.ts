@@ -58,8 +58,13 @@ test("the chat card and right dock show the approved draft, running and complete
   await page.reload()
   const chat = page.locator(`[data-canvas-card="${report.id}"]`)
   await expect(chat).toBeVisible()
-  await expect(chat.locator(".canvas-meter progress")).toHaveAttribute("value", "3")
-  await expect(chat.locator(".canvas-step-track li")).toHaveCount(5)
+  const disclosure = chat.locator(".canvas-card-heading")
+  await expect(disclosure).toContainText("3/5")
+  await expect(disclosure).toHaveAttribute("aria-expanded", "false")
+  await disclosure.click()
+  await expect(disclosure).toHaveAttribute("aria-expanded", "true")
+  await expect(chat.locator(".canvas-step-list li")).toHaveCount(5)
+  await expect(chat.locator('.canvas-step-list li[data-state="running"]')).toContainText("生成草稿")
   const reply = await page.getByText("草稿已保存，工作流运行到第 3 步。", { exact: true }).boundingBox()
   const card = await chat.boundingBox()
   expect(card?.y).toBeGreaterThanOrEqual((reply?.y ?? 0) + (reply?.height ?? 0))
@@ -71,13 +76,19 @@ test("the chat card and right dock show the approved draft, running and complete
   await expect(panel.locator(".canvas-panel-item").first()).toHaveAttribute("data-state", "running")
   await expect(panel.getByRole("button", { name: "新建", exact: true })).toBeVisible()
   await expect(panel.getByRole("heading", { name: "画布工作流" })).toHaveCount(0)
-  await expect.poll(async () => (await panel.boundingBox())?.width ?? 0).toBeGreaterThan(440)
-  await expect.poll(async () => (await panel.boundingBox())?.width ?? 0).toBeLessThan(500)
-  const composer = page.locator('[data-component="session-composer"]')
+  const layout = page.locator('[data-component="session-conversation"]')
   await expect.poll(async () => {
-    const [cardBox, composerBox] = await Promise.all([chat.boundingBox(), composer.boundingBox()])
-    if (!cardBox || !composerBox) return Infinity
-    return Math.max(Math.abs(cardBox.x - composerBox.x), Math.abs(cardBox.width - composerBox.width))
+    const [conversation, dock, header, composer, heading, paragraph] = await Promise.all([
+      layout.boundingBox(), panel.boundingBox(), page.locator(".web-workbench-header").boundingBox(),
+      layout.locator('[data-component="session-composer"]').boundingBox(), disclosure.boundingBox(),
+      layout.getByText("草稿已保存，工作流运行到第 3 步。", { exact: true }).boundingBox(),
+    ])
+    if (!conversation || !dock || !header || !composer || !heading || !paragraph) return Infinity
+    return Math.max(
+      Math.abs(dock.x - conversation.x - conversation.width), Math.abs(dock.x - header.x),
+      Math.abs(dock.width - header.width), Math.abs(heading.x - paragraph.x),
+      conversation.x - composer.x, composer.x + composer.width - dock.x,
+    )
   }).toBeLessThanOrEqual(1)
   await page.mouse.move(1, 1)
   await page.screenshot({ path: info.outputPath("画布工作流-会话与右侧栏.png"), animations: "disabled" })
@@ -85,15 +96,17 @@ test("the chat card and right dock show the approved draft, running and complete
   await page.locator('[data-component="session-conversation"] [role="separator"]').press("ArrowLeft")
   await expect.poll(async () => (await panel.boundingBox())?.width ?? 0).toBeGreaterThan(dockWidth + 12)
 
-  const disclosure = chat.locator(".canvas-card-heading")
   await disclosure.click()
   await expect(disclosure).toHaveAttribute("aria-expanded", "false")
   await expect(chat.getByRole("button", { name: "运行详情" })).toHaveCount(0)
   await disclosure.click()
   await expect(chat.getByRole("button", { name: "运行详情" })).toBeVisible()
-  await panel.getByRole("button", { name: "已结束 1" }).click()
-  await expect(panel.locator(".canvas-panel-item")).toHaveCount(1)
-  await panel.locator(".canvas-panel-item").first().click()
+  const finished = panel.locator('[data-canvas-group="canvasFinished"]')
+  const finishedHeading = finished.getByRole("button", { name: "已结束 · 1" })
+  await finishedHeading.click()
+  await expect(finished.locator(".canvas-panel-item")).toBeHidden()
+  await finishedHeading.click()
+  await finished.locator(".canvas-panel-item").click()
   await expect(panel).toContainText("本周周报已生成")
   await page.getByRole("button", { name: "收起工作台", exact: true }).click()
   await expect(panel).toBeHidden()

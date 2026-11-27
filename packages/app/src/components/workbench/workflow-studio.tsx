@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createUniqueId, For, Match, onCleanup, Show, Switch } from "solid-js"
+import { createEffect, createMemo, createUniqueId, For, Match, on, onCleanup, Show, Switch } from "solid-js"
 import { createStore, unwrap } from "solid-js/store"
 import { useQuery, useQueryClient } from "@tanstack/solid-query"
 import { Popover } from "@kobalte/core/popover"
@@ -6,6 +6,7 @@ import { Schema } from "effect"
 import type { Agent, DynamicWorkflowRunProgress, WorkbenchPublication } from "@stodex-ai/sdk/v2"
 import { Workbench } from "@stodex-ai/schema/workbench"
 import { useSDK } from "@/context/sdk"
+import { useServerSDK } from "@/context/server-sdk"
 import { useServerSync } from "@/context/server-sync"
 import { usePermission } from "@/context/permission"
 import { useLanguage } from "@/context/language"
@@ -18,9 +19,11 @@ import { WorkbenchSheet } from "./sheet"
 import { useWorkbenchText } from "./copy"
 import { useWorkflowText } from "./workflow-copy"
 import WorkflowEditor from "./workflow-editor"
+import { WorkflowPanelResize } from "./workflow-panel-resize"
 import { WorkflowIcon } from "./workflow-nodes"
 import { workflowShortcutAria, workflowShortcutText, type WorkflowShortcut } from "./workflow-shortcuts"
 import { WorkflowLogDetail, runDuration, runTokens } from "./workflow-log-detail"
+import { acceptsMedia, isWorkflowMedia, requestWorkflowMedia } from "./workflow-media"
 import "./workflow-studio.css"
 
 const sections = [
@@ -36,6 +39,7 @@ type Snapshot = Pick<Workbench.Save, "title" | "description"> & { data: Workbenc
 
 export default function WorkflowStudio(props: {
   value: Workbench.Save
+  runDirectory: string
   dirty: boolean
   busy: boolean
   saving: boolean
@@ -51,6 +55,13 @@ export default function WorkflowStudio(props: {
   onBack: () => void
 }) {
   const sdk = useSDK()()
+  const server = useServerSDK()
+  const runtime = createMemo(() => {
+    const target = server().ensureDirSdkContext(props.runDirectory)
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+    return { target, signal: controller.signal }
+  })
   const cache = useQueryClient()
   const sync = useServerSync()()
   const permissions = usePermission()
@@ -67,19 +78,21 @@ export default function WorkflowStudio(props: {
     issues: undefined as string[] | undefined, action: "", error: "", copied: false,
     input: "", rawInput: false, fieldValues: {} as Record<string, string | undefined>, step: undefined as Workbench.Node | undefined,
     stepInput: "", useNewHost: false, host: "", runID: "", testRunID: "", reviewing: false, runHistory: false,
-    filter: "", search: "", responding: "",
+    filter: "", search: "", responding: "", inspectingNode: false,
     environment: "{}", concurrency: 3,
   })
   const controller = new AbortController()
+  createEffect(on(runtime, () => set({ host: "", runID: "", testRunID: "", reviewing: false, runHistory: false, responding: "", action: "", input: "", fieldValues: {} }), { defer: true }))
   onCleanup(() => controller.abort())
   const options = { signal: controller.signal, throwOnError: true as const }
   const working = () => props.busy || !!state.action
   const publication = useQuery(() => ({
-    queryKey: [sdk.scope, sdk.directory, "studio-publication", id()],
+    queryKey: [sdk.scope, "studio-publication", id()],
     enabled: !!id(), retry: false, staleTime: 3000,
     queryFn: async ({ signal }) => (await sdk.client.workbench.publication({ id: id()! }, { signal, throwOnError: true })).data,
   }))
-  const activityKey = () => [sdk.scope, sdk.directory, "studio-activity", id()]
+  const published = () => publication.isPending ? undefined : publication.data
+  const activityKey = () => [server().scope, "studio-workflow-history", id()]
   const activity = useQuery<DynamicWorkflowRunProgress[]>(() => ({
     queryKey: activityKey(),
     enabled: !!id() && (state.view === "logs" || state.view === "monitor" || !!state.host || state.runHistory || !!state.testRunID),
@@ -90,26 +103,39 @@ export default function WorkflowStudio(props: {
       (!!state.testRunID && !query.state.error && !query.state.data?.some((run) => run.runId === state.testRunID))
       ? 1200 : false,
     queryFn: async ({ signal }) => {
-      const response = await sdk.client.workbench.runs({ id: id() }, { signal, throwOnError: true })
+      const response = await runtime().target.client.workbench.runs({ id: id()!, scope: "workflow" }, { signal, throwOnError: true })
       return response.data.runs
     },
   }))
   const runs = () => activity.data ?? []
-  const selected = () => runs().find((run) => run.runId === state.runID)
-  const selectedTest = () => runs().find((run) => run.runId === state.testRunID)
-  const testRuns = createMemo(() => runs().filter((run) => run.canvas?.mode === "draft"))
-  const testTitle = (runId: string) => {
-    const index = testRuns().findIndex((run) => run.runId === runId)
-    return index < 0 ? w("testing") : `${w("testing")} #${testRuns().length - index}`
-  }
+  const runIndex = createMemo(() => new Map(runs().map(run => [run.runId, run])))
+  const selection = (getID: () => string) => createMemo<DynamicWorkflowRunProgress | undefined>(previous => {
+    const key = getID()
+    return runIndex().get(key) ?? (key && previous?.runId === key ? previous : undefined)
+  })
+  const selected = selection(() => state.runID)
+  const selectedTest = selection(() => state.testRunID)
+  const runTitles = createMemo(() => {
+    const counts = { draft: 0, published: 0 }
+    return new Map([...runs()].reverse().map(run => {
+      const mode = run.canvas?.mode === "published" ? "published" : "draft"
+      return [run.runId, `${w(mode === "draft" ? "testing" : "publishedRun")} #${++counts[mode]}`] as const
+    }))
+  })
+  const runTitle = (runId: string) => runTitles().get(runId) ?? w("testing")
+  const directoryOf = (run?: DynamicWorkflowRunProgress) => run?.runDirectory ?? props.runDirectory
+  const projectName = (run: DynamicWorkflowRunProgress) => directoryOf(run).split(/[\\/]/).filter(Boolean).at(-1) || directoryOf(run)
   const historical = () => state.view === "editor" && state.reviewing && !!state.testRunID
+  const runPanelLabel = () => state.sheet === "run" ? w("runInputPanel") : state.testRunID ? w("runResultPanel") : undefined
+  const showRunPanel = () => !!runPanelLabel() && !state.inspectingNode
+  createEffect(on([() => state.testRunID, () => state.sheet === "run"], () => set("inspectingNode", false)))
   const archivedGraph = useQuery(() => ({
-    queryKey: [sdk.scope, sdk.directory, "studio-run-graph", id(), state.testRunID],
-    enabled: !!id() && historical(),
+    queryKey: [server().scope, directoryOf(selectedTest()), "studio-run-graph", id(), state.testRunID],
+    enabled: !!id() && historical() && !!selectedTest(),
     retry: false,
     staleTime: Infinity,
     queryFn: async ({ signal }) => {
-      const result = await sdk.client.workbench.runs({
+      const result = await server().ensureDirSdkContext(directoryOf(selectedTest())).client.workbench.runs({
         id: id(), runId: state.testRunID, snapshot: "true",
       }, { signal, throwOnError: true })
       const graph = Schema.decodeUnknownOption(Workbench.Workflow)(result.data.snapshot)
@@ -120,7 +146,7 @@ export default function WorkflowStudio(props: {
     const run = state.view === "editor" ? selectedTest() : selected()
     if (!run && (!state.host || state.action !== "run")) return
     return Object.values(sync.session.data.permission).flat().find((request) => {
-      if (permissions.autoResponds(request, sdk.directory)) return false
+      if (permissions.autoResponds(request, directoryOf(run))) return false
       if (request.metadata.workflowKind === "dynamic") return false
       if (state.action === "run" && request.sessionID === state.host && request.permission === "workflow.start") {
         const name = request.metadata.workflowName ?? request.metadata.name
@@ -215,6 +241,22 @@ export default function WorkflowStudio(props: {
     if (field.type === "string") return [[field.name, value]]
     return [[field.name, JSON.parse(value)]]
   }))
+  const upload = async (field: Workbench.Field, file?: File) => {
+    if (!file || working() || (field.type !== "video" && field.type !== "image")) return
+    const project = runtime()
+    set({ action: "upload:" + field.name, error: "" })
+    try {
+      if (!acceptsMedia(field.type, file)) throw new Error(w("invalidMedia"))
+      const media = await requestWorkflowMedia(server().server.http, props.runDirectory, file, project.signal)
+      if (project.signal.aborted) return
+      if (!isWorkflowMedia(media) || media.kind !== field.type) throw new Error(w("invalidMedia"))
+      set("fieldValues", field.name, JSON.stringify(media))
+    } catch (error) {
+      if (!project.signal.aborted) fail(error)
+    } finally {
+      if (!project.signal.aborted) set("action", "")
+    }
+  }
   const switchInput = (raw: boolean) => {
     if (state.rawInput === raw) return
     try {
@@ -234,36 +276,44 @@ export default function WorkflowStudio(props: {
   }
   const run = async () => {
     if (working()) return
+    const project = runtime()
+    const hostSession = props.sessionID
+    const options = { signal: project.signal, throwOnError: true as const }
     set({ action: "run", error: "", host: "" })
     await (async () => {
       const args = state.step ? JSON.parse(state.stepInput) : startFields().length ? state.rawInput ? JSON.parse(state.input || "{}") : formValues() : state.input.trim()
       if ((state.step || startFields().length) && (!args || typeof args !== "object" || Array.isArray(args))) throw new Error(w("invalidJson"))
       const issues = state.step ? [] : await props.onCheck()
+      if (project.signal.aborted) return
       set("issues", issues)
       if (issues.length) return
       const item = await props.onSave()
-      if (!item) return
-      const host = (!state.useNewHost && props.sessionID) || (await sdk.client.session.create({ title: item.title }, options)).data.id
+      if (!item || project.signal.aborted) return
+      const host = (!state.useNewHost && hostSession) || (await project.target.client.session.create({ title: item.title }, options)).data.id
+      if (project.signal.aborted) return
       set("host", host)
-      const response = await sdk.client.workbench.run({ id: item.id, sessionID: host, args, mode: "draft", expectedRevision: item.revision, nodeID: state.step?.id }, options)
+      const response = await project.target.client.workbench.run({ id: item.id, sessionID: host, args, mode: "draft", expectedRevision: item.revision, nodeID: state.step?.id }, options)
+      if (project.signal.aborted) return
       set({ sheet: undefined, testRunID: response.data.runId, host: "" })
       void activity.refetch()
-    })().catch(fail)
-    set({ action: "", host: "" })
+    })().catch(error => { if (!project.signal.aborted) fail(error) })
+    if (!project.signal.aborted) set({ action: "", host: "" })
   }
   const control = (run: DynamicWorkflowRunProgress) => {
     if (!run.hostSessionID || working()) return
     set({ action: "stop", error: "" })
-    void sdk.client.workbench.stop({ runId: run.runId }, options).then(({ data }) => {
+    const project = runtime()
+    void server().ensureDirSdkContext(directoryOf(run)).client.workbench.stop({ runId: run.runId }, { signal: project.signal, throwOnError: true }).then(({ data }) => {
+      if (project.signal.aborted) return
       if (!data.ok) throw new Error(data.reason ?? w("failed"))
       void activity.refetch()
-    }).catch(fail).finally(() => set("action", ""))
+    }).catch(error => { if (!project.signal.aborted) fail(error) }).finally(() => { if (!project.signal.aborted) set("action", "") })
   }
   const apiRequest = (version: WorkbenchPublication) => {
     const url = new URL("/web/workbench/workflow/run", sdk.url)
     url.username = ""
     url.password = ""
-    url.searchParams.set("directory", sdk.directory)
+    url.searchParams.set("directory", props.runDirectory)
     return `const response = await fetch(${JSON.stringify(url.href)}, {\n  method: "POST",\n  headers: { "Content-Type": "application/json" },\n  body: JSON.stringify({\n    id: ${JSON.stringify(id())},\n    sessionID: ${JSON.stringify(props.sessionID || "<session-id>")},\n    mode: "published",${version.revision ? `\n    expectedRevision: ${JSON.stringify(version.revision)},` : ""}\n    args: ${startFields().length ? "{}" : '"Your task"'},\n  }),\n})\nif (!response.ok) throw new Error(await response.text())\nconst { runId } = await response.json()`
   }
   const issueList = () => (
@@ -280,7 +330,7 @@ export default function WorkflowStudio(props: {
   const matchingRuns = createMemo(() => {
     const search = state.search.trim().toLocaleLowerCase()
     return runs().filter((run) => (!state.filter || state.filter === run.status) &&
-      (!search || [run.runId, run.hostSessionID, stamp(run.startedAt, true)].some((value) => value?.toLocaleLowerCase().includes(search))))
+      (!search || [run.runId, run.hostSessionID, directoryOf(run), stamp(run.startedAt, true)].some((value) => value?.toLocaleLowerCase().includes(search))))
   })
   const closeLog = () => {
     const trigger = logList?.querySelector<HTMLElement>('[aria-pressed="true"]')
@@ -294,11 +344,15 @@ export default function WorkflowStudio(props: {
   }
   let testTrigger: HTMLButtonElement | undefined
   const logDetail = (run: () => DynamicWorkflowRunProgress, close: () => void, test = false) => (
-    <WorkflowLogDetail summary={run()} title={test ? testTitle(run().runId) : undefined}
-      onSnapshot={(snapshot) => cache.setQueryData<DynamicWorkflowRunProgress[]>(activityKey(), list => list?.map(item =>
-        item.runId === snapshot.runId && Number(snapshot.updatedAt) >= Number(item.updatedAt)
+    <WorkflowLogDetail directory={directoryOf(run())} summary={run()} title={test ? runTitle(run().runId) : undefined}
+      onSnapshot={(snapshot) => cache.setQueryData<DynamicWorkflowRunProgress[]>(activityKey(), list => {
+        const previous = list?.find(item => item.runId === snapshot.runId)
+        if (!previous || Number(snapshot.updatedAt) < Number(previous.updatedAt)) return list
+        if (snapshot.updatedAt === previous.updatedAt && snapshot.status === previous.status && snapshot.paused === previous.paused) return list
+        return list?.map(item => item === previous
           ? { ...item, status: snapshot.status, updatedAt: snapshot.updatedAt, agents: snapshot.agents, paused: snapshot.paused }
-          : item))}
+          : item)
+      })}
       stamp={stamp} openChat={props.onOpenConversation} stop={() => control(run())}
       close={close} busy={working()}>
       <Show when={test && state.error}><p class="wb-studio-notice" role="alert">{state.error}</p></Show>
@@ -311,7 +365,7 @@ export default function WorkflowStudio(props: {
         <For each={items}>{(item) => (
           <button type="button" aria-pressed={state.runID === item.runId} onClick={() => set({ view: "logs", runID: item.runId })}>
             <span data-run-status={item.status}>{status(item)}</span>
-            <span>{stamp(item.startedAt, true)}</span>
+            <span title={directoryOf(item)}>{stamp(item.startedAt, true)} · {projectName(item)}</span>
             <span>{duration(elapsed(item))}</span>
             <WorkbenchIcon name="back" />
           </button>
@@ -332,6 +386,38 @@ export default function WorkflowStudio(props: {
         <For each={startFields()}>{(field) => {
           const value = () => fieldValue(field)
           const update = (value: string) => set("fieldValues", field.name, value)
+          const selectedFile = () => {
+            try {
+              const file: unknown = JSON.parse(value())
+              return isWorkflowMedia(file) && file.kind === field.type ? file : undefined
+            } catch { return undefined }
+          }
+          if (field.type === "image" || field.type === "video") {
+            const choose = () => w(field.type === "image" ? "chooseImage" : "chooseVideo")
+            const label = createUniqueId()
+            return <div class="wb-media-field">
+              <span id={label}>{field.label || field.name}{field.required ? " *" : ""}</span>
+              <div class="wb-media-input">
+                <label class="wb-media-picker">
+                  <i><WorkflowIcon name={field.type === "image" ? "image-generation" : "video-generation"} /></i>
+                  <span>{state.action === "upload:" + field.name ? w("uploadingFile") : selectedFile()?.name || choose()}</span>
+                  <WorkflowIcon name="upload" />
+                  <input type="file" aria-label={choose()} aria-describedby={label} disabled={working()}
+                    required={field.required && !selectedFile()}
+                    accept={field.type === "image" ? "image/png,image/jpeg,image/webp,image/gif" : "video/mp4,video/webm,video/quicktime,.mov"}
+                    onChange={event => {
+                      const input = event.currentTarget
+                      const file = input.files?.[0]
+                      input.value = ""
+                      void upload(field, file)
+                    }} />
+                </label>
+                <Show when={selectedFile()}><button type="button" disabled={working()} aria-label={w("removeFile")} title={w("removeFile")}
+                  onClick={() => update("")}><WorkflowIcon name="close" /></button></Show>
+              </div>
+              <Show when={field.description}><small>{field.description}</small></Show>
+            </div>
+          }
           return <label>{field.label || field.name}{field.required ? " *" : ""}
             <Switch fallback={<input type={field.type === "number" ? "number" : "text"} step="any"
               value={value()} maxLength={field.maxLength} required={field.required} disabled={working()}
@@ -416,11 +502,13 @@ export default function WorkflowStudio(props: {
               {props.saving ? t("saving") : props.dirty ? t("unsaved") : props.savedAt ? `${t("saved")} · ${stamp(props.savedAt)}` : t("saved")}
             </span>
             <Show when={props.savedAt && !props.dirty}><span class="wb-autosave-label">{w("autoSaved")}</span></Show>
-            <span class="wb-publish-state" data-published={!!publication.data}>
-              {publication.isError ? w("publicationUnknown") : publication.data ? (publication.data.revision === props.value.expectedRevision && !props.dirty ? w("published") : w("draftAhead")) : w("unpublished")}
-            </span>
+            <Show when={!id() || !publication.isPending}>
+              <span class="wb-publish-state" data-published={!!published()}>
+                {publication.isError ? w("publicationUnknown") : published() ? (published()!.revision === props.value.expectedRevision && !props.dirty ? w("published") : w("draftAhead")) : w("unpublished")}
+              </span>
+            </Show>
             </>}>
-              <span>{testTitle(state.testRunID)}</span><span class="wb-publish-state">{w("readOnlyRun")}</span>
+              <span>{runTitle(state.testRunID)}</span><span class="wb-publish-state">{w("readOnlyRun")}</span>
             </Show>
           </div>
           <div class="wb-studio-actions">
@@ -429,7 +517,7 @@ export default function WorkflowStudio(props: {
             <button type="button" title={w("variables")} aria-label={w("variables")} disabled={working()} onClick={() => open("variables")}><WorkflowIcon name="code" /></button>
             <button type="button" class="wb-studio-action" title={`${w("run")} (${workflowShortcutText("run")})`} aria-keyshortcuts={workflowShortcutAria("run")} disabled={working()} onClick={() => open("run")}><WorkflowIcon name="play" />{w("run")}</button>
             </Show>
-            <Popover open={state.runHistory} onOpenChange={(open) => set("runHistory", open)} placement="bottom-end" gutter={8}>
+            <Popover open={state.runHistory} onOpenChange={open => set("runHistory", open)} placement="bottom-end" gutter={8}>
               <Popover.Trigger ref={(button) => { testTrigger = button }} title={w("runHistory")} aria-label={w("runHistory")}
                 disabled={working()}><WorkflowIcon name="clock" /></Popover.Trigger>
               <Popover.Content class="wb-studio-run-history" onCloseAutoFocus={(event) => {
@@ -440,15 +528,22 @@ export default function WorkflowStudio(props: {
                     <Popover.CloseButton type="button" aria-label={w("logClose")}><WorkflowIcon name="close" /></Popover.CloseButton>
                   </header>
                   <Show when={activity.isError}><p class="wb-studio-notice" role="alert">{formatServerError(activity.error, language.t)}</p></Show>
-                  <Show when={testRuns().length} fallback={<p>{id() && activity.isFetching ? t("loading") : w("noTestRuns")}</p>}>
+                  <Show when={runs().length} fallback={<Show when={!activity.isError}><p>{id() && activity.isFetching ? t("loading") : w("noRuns")}</p></Show>}>
                     <ul>
-                      <For each={testRuns()}>{(item) => (
-                        <li><button type="button" aria-pressed={state.testRunID === item.runId && historical()} onClick={() =>
-                          set({ view: "editor", sheet: undefined, reviewing: true, testRunID: item.runId, runHistory: false, error: "" })}>
-                          <span><strong>{testTitle(item.runId)}</strong><small>{stamp(item.startedAt, true)}</small></span>
-                          <span data-run-status={item.status}>{status(item)}</span>
+                      <For each={[...runIndex().keys()]}>{runID => {
+                        const item = () => runIndex().get(runID)!
+                        return <li data-workflow-run={runID}><button type="button" aria-pressed={state.testRunID === runID && historical()} onClick={() => {
+                          if (state.testRunID === runID && historical()) {
+                            set({ runHistory: false, inspectingNode: false })
+                            return
+                          }
+                          set({ view: "editor", sheet: undefined, reviewing: true, testRunID: runID, inspectingNode: false, runHistory: false, error: "" })
+                        }}>
+                          <span><strong>{runTitle(runID)}</strong><small>{stamp(item().startedAt, true)}</small>
+                            <small class="wb-run-project" title={directoryOf(item())}>{w("runProject")} · {projectName(item())}</small></span>
+                          <span data-run-status={item().status}>{status(item())}</span>
                         </button></li>
-                      )}</For>
+                      }}</For>
                     </ul>
                   </Show>
                 </section>
@@ -468,9 +563,11 @@ export default function WorkflowStudio(props: {
         <Show when={state.error && !state.sheet && !(state.view === "editor" && state.testRunID)}>
           <p class="wb-studio-notice" role="alert">{state.error}</p>
         </Show>
-        <div class="wb-studio-editor" data-run-panel={state.sheet === "run" || !!state.testRunID} hidden={state.view !== "editor"}>
+        <div class="wb-studio-editor" data-run-panel={showRunPanel()} hidden={state.view !== "editor"}>
           <div class="wb-studio-edit-canvas" hidden={historical()}>
-          <WorkflowEditor value={graph()} agents={props.agents} disabled={working()} focused={state.canvasFocus}
+          <WorkflowEditor value={graph()} directory={props.runDirectory} agents={props.agents} disabled={working()} focused={state.canvasFocus}
+            inspectorHidden={showRunPanel()} returnPanelLabel={runPanelLabel()}
+            onInspect={() => set("inspectingNode", true)} onLeaveInspector={() => { if (!historical()) set("inspectingNode", false) }}
             active={state.view === "editor" && !historical() && (!state.sheet || state.sheet === "run") && !dialog.active}
             onChange={(data, group) => revise({ data }, group)} onChat={props.onChat} undo={undo} redo={redo}
             canUndo={state.before.length > 0} canRedo={state.after.length > 0} history={() => open("history")}
@@ -506,7 +603,9 @@ export default function WorkflowStudio(props: {
               <Show when={archivedGraph.data} fallback={<p class="wb-studio-review-empty" role="status">
                 {archivedGraph.isFetching ? t("loading") : w("missingRunGraph")}
               </p>}>
-                {(graph) => <WorkflowEditor value={graph()} agents={props.agents} disabled readOnly focused={false}
+                {(graph) => <WorkflowEditor value={graph()} directory={directoryOf(selectedTest())} agents={props.agents} disabled readOnly focused={false}
+                  inspectorHidden={showRunPanel()} returnPanelLabel={runPanelLabel()}
+                  onInspect={() => set("inspectingNode", true)} onLeaveInspector={() => set("inspectingNode", false)}
                   active={!state.runHistory && !dialog.active}
                   onChange={() => undefined} onChat={() => undefined} undo={() => undefined} redo={() => undefined}
                   canUndo={false} canRedo={false} history={() => undefined} save={() => undefined}
@@ -515,12 +614,13 @@ export default function WorkflowStudio(props: {
             </div>
           </Show>
           <Show when={state.sheet === "run"}>
-            <section class="wb-studio-run-panel wb-studio-run-input" aria-label={w("testing")} onKeyDown={(event) => {
+            <section class="wb-studio-run-panel wb-studio-run-input" hidden={!showRunPanel()} aria-label={w("testing")} onKeyDown={(event) => {
               if (event.key !== "Escape" || state.action === "run") return
               event.preventDefault()
               event.stopPropagation()
               close()
             }}>
+              <WorkflowPanelResize />
               <header class="wb-log-heading"><h2>{w("testing")}</h2>
                 <button type="button" aria-label={w("logClose")} title={w("logClose")} disabled={working()} onClick={close}><WorkflowIcon name="close" /></button>
               </header>
@@ -539,14 +639,15 @@ export default function WorkflowStudio(props: {
             </section>
           </Show>
           <Show when={state.testRunID}>
-            <div class="wb-studio-run-panel">
+            <div class="wb-studio-run-panel" hidden={!showRunPanel()}>
+              <WorkflowPanelResize />
               <Show when={selectedTest()?.runId} keyed fallback={<section class="wb-studio-run-input" aria-label={w("logDetail")}>
                 <header class="wb-log-heading"><h2>{w("testing")}</h2>
                   <button type="button" aria-label={w("logClose")} onClick={closeTest}><WorkflowIcon name="close" /></button>
                 </header>
                 <p role="status">{activity.isError ? formatServerError(activity.error, language.t) : t("loading")}</p>
               </section>}>
-                {(runID) => logDetail(() => runs().find((item) => item.runId === runID)!, closeTest, true)}
+                {(_runID) => logDetail(() => selectedTest()!, closeTest, true)}
               </Show>
             </div>
           </Show>
@@ -556,7 +657,7 @@ export default function WorkflowStudio(props: {
             <section class="wb-studio-content">
               <header><h1>{w("api")}</h1><p>{w("apiHelp")}</p></header>
               <Show when={publication.isError}><p role="alert" class="wb-studio-notice">{formatServerError(publication.error, language.t)}</p></Show>
-              <Show when={publication.data} fallback={<div class="wb-studio-empty">{publication.isFetching ? t("loading") : w("unpublished")}</div>}>
+              <Show when={published()} fallback={<div class="wb-studio-empty">{publication.isFetching ? t("loading") : w("unpublished")}</div>}>
                 {(version) => <div class="wb-studio-card wb-api-card">
                   <div><code>POST</code><strong>/web/workbench/workflow/run</strong>
                     <button type="button" class="wb-secondary" onClick={() => void navigator.clipboard.writeText(apiRequest(version()))
@@ -582,17 +683,18 @@ export default function WorkflowStudio(props: {
                 </div>
                 <Show when={activity.isError}><p role="alert" class="wb-studio-notice">{formatServerError(activity.error, language.t)}</p></Show>
                 <Show when={matchingRuns().length} fallback={<p class="wb-log-empty">{activity.isFetching ? t("loading") : w(runs().length ? "logNoMatch" : "noRuns")}</p>}>
-                  <table class="wb-log-table"><thead><tr><th>{w("logStart")}</th><th>{w("statusFilter")}</th><th>{w("duration")}</th><th>Tokens</th></tr></thead>
+                  <table class="wb-log-table"><thead><tr><th>{w("logStart")}</th><th>{w("runProject")}</th><th>{w("statusFilter")}</th><th>{w("duration")}</th><th>Tokens</th></tr></thead>
                     <tbody><For each={matchingRuns()}>{item => <tr data-active={state.runID === item.runId} onClick={() => set("runID", item.runId)}>
                       <td><button type="button" aria-pressed={state.runID === item.runId} title={item.runId}>{stamp(item.startedAt, true)}</button></td>
+                      <td title={directoryOf(item)}>{projectName(item)}</td>
                       <td><span data-state={item.status}>{status(item)}</span></td><td>{runDuration(elapsed(item))}</td>
                       <td>{runTokens(item)?.toLocaleString(language.intl()) ?? "—"}</td>
                     </tr>}</For></tbody>
                   </table>
                 </Show>
               </div>
-              <Show when={selected()?.runId} keyed>{(runID) =>
-                logDetail(() => runs().find(item => item.runId === runID)!, closeLog)
+              <Show when={selected()?.runId} keyed>{(_runID) =>
+                logDetail(() => selected()!, closeLog)
               }</Show>
             </section>
           </Match>
@@ -616,7 +718,7 @@ export default function WorkflowStudio(props: {
       </div>
       <Show when={state.sheet !== "run" ? state.sheet : undefined}>{(sheet) => (
         <WorkbenchSheet title={w(sheet())} onClose={close}>
-          <div class="wb-studio-sheet">
+          <div class="wb-studio-sheet" data-features={sheet() === "features" || undefined}>
             <Show when={state.error}><p class="wb-studio-notice" role="alert">{state.error}</p></Show>
             {issueList()}
             <Switch>
@@ -640,17 +742,21 @@ export default function WorkflowStudio(props: {
                 </form>
               </Match>
               <Match when={sheet() === "features"}>
-                <form onSubmit={(event) => {
+                <form class="wb-feature-form" onSubmit={(event) => {
                   event.preventDefault()
                   revise({ data: { ...graph(), settings: { maxConcurrency: state.concurrency } } })
                   close()
                 }}>
-                  <label>{w("concurrency")}<input type="number" min="1" max="16" step="1" required value={state.concurrency}
-                    onInput={(event) => set("concurrency", event.currentTarget.valueAsNumber)} /></label>
-                  <p class="wb-help">{w("concurrencyHelp")}</p>
-                  <div class="wb-studio-sheet-actions"><button type="submit" class="wb-primary">{t("save")}</button></div>
-                </form>
-                <h3>{w("shortcuts")}</h3>
+                  <div class="wb-feature-body">
+                    <div class="wb-feature-limit">
+                      <label for={runInputID + "-concurrency"}>{w("concurrency")}</label>
+                      <input id={runInputID + "-concurrency"} aria-describedby={runInputID + "-limit-help"} type="number"
+                        min="1" max="16" step="1" required value={state.concurrency}
+                        onInput={(event) => set("concurrency", event.currentTarget.valueAsNumber)} />
+                      <p id={runInputID + "-limit-help"}>{w("concurrencyHelp")}</p>
+                    </div>
+                    <details class="wb-feature-shortcuts">
+                      <summary>{w("shortcuts")}<WorkflowIcon name="chevron" /></summary>
                 <dl class="wb-keyboard-list">
                   <For each={[
                     ["pointer", w("selection")], ["hand", w("pan")], ["pan", w("temporaryPan")],
@@ -663,6 +769,10 @@ export default function WorkflowStudio(props: {
                     <div><dt>{row[1]}</dt><dd><kbd>{workflowShortcutText(row[0])}</kbd></dd></div>
                   )}</For>
                 </dl>
+                    </details>
+                  </div>
+                  <footer class="wb-studio-sheet-actions"><button type="submit" class="wb-primary">{t("save")}</button></footer>
+                </form>
               </Match>
               <Match when={sheet() === "history"}>
                 <Show when={state.before.length || state.after.length} fallback={<p class="wb-help">{w("noHistory")}</p>}>

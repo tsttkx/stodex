@@ -1,11 +1,21 @@
 import { observeElementOffset, type VirtualizerOptions } from "@tanstack/solid-virtual"
+import { batch } from "solid-js"
 
-export const observeTimelineOffset: VirtualizerOptions<HTMLDivElement, HTMLDivElement>["observeElementOffset"] = (
-  instance,
-  callback,
-) => {
-  const unsubscribe = observeElementOffset(instance, callback)
+type OffsetObserver = VirtualizerOptions<HTMLDivElement, HTMLDivElement>["observeElementOffset"]
+
+export function observeTimelineOffset(
+  instance: Parameters<OffsetObserver>[0],
+  callback: Parameters<OffsetObserver>[1],
+  onScroll?: (element: HTMLDivElement, offset: number) => void,
+) {
   const element = instance.scrollElement
+  const unsubscribe = observeElementOffset(instance, (offset, scrolling) => {
+    // Read the native offset once, before either consumer updates the DOM.
+    batch(() => {
+      if (scrolling && element) onScroll?.(element, offset)
+      callback(offset, scrolling)
+    })
+  })
   const window = instance.targetWindow
   if (!element || !window?.ResizeObserver) return unsubscribe
 
@@ -17,8 +27,9 @@ export const observeTimelineOffset: VirtualizerOptions<HTMLDivElement, HTMLDivEl
       if (!element.isConnected || instance.scrollElement !== element) return
       // A viewport reset can clamp the DOM offset without delivering a scroll
       // event. Reconcile the range after layout without moving the viewport.
-      if (Math.abs(element.scrollTop - (instance.scrollOffset ?? 0)) <= 1.5) return
-      callback(element.scrollTop, instance.isScrolling)
+      const top = element.scrollTop
+      if (Math.abs(top - (instance.scrollOffset ?? 0)) <= 1.5) return
+      callback(top, instance.isScrolling)
     })
   })
   observer.observe(element)

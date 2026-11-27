@@ -14,7 +14,7 @@
   z-index: 60;
   pointer-events: auto;
   background: var(--v2-background-bg-layer-01);
-  border-radius: 6px;
+  border-radius: var(--menu-surface-radius);
   box-shadow: var(--v2-elevation-floating);
   transform-origin: top center;
   animation: select-v2-content-in 120ms ease-out;

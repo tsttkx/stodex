@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { SessionNotFoundError } from "@stodex-ai/sdk/v2/client"
 import type { ConfigInvalidError, ProviderModelNotFoundError } from "./server-errors"
-import { formatServerError, isConflictError, isSessionNotFoundError, parseReadableConfigInvalidError } from "./server-errors"
+import { formatServerError, isConfigInvalidError, isConflictError, isSessionNotFoundError, parseReadableConfigInvalidError } from "./server-errors"
 
 function fill(text: string, vars?: Record<string, string | number>) {
   if (!vars) return text
@@ -31,6 +31,15 @@ function useLanguageMock() {
 }
 
 const language = useLanguageMock()
+
+test("recognizes configuration failures inside the real SDK wrapper without hiding unrelated errors", () => {
+  const body = { name: "ConfigInvalidError", data: { path: "stodex.json", issues: [{ path: [], message: "Unrecognized key: agents" }] } }
+  expect(isConfigInvalidError(body)).toBe(true)
+  expect(isConfigInvalidError(new Error("ConfigInvalidError", { cause: { body, status: 400 } }))).toBe(true)
+  expect(isConfigInvalidError(new Error("ConfigInvalidError"))).toBe(false)
+  expect(isConfigInvalidError({ name: "ConfigInvalidError", data: { issues: "invalid" } })).toBe(false)
+  expect(isConfigInvalidError(new Error("Failed to fetch"))).toBe(false)
+})
 
 test("revision conflicts survive the SDK transport wrapper without treating other failures as conflicts", () => {
   const body = { _tag: "ConflictError", message: "This item changed" }

@@ -15,6 +15,7 @@ export function SettingsSkills(props: {
   configDirectory: string
   directory: string
   onModeChange: (name: string, mode: SkillMode) => Promise<void>
+  onClose?: () => void
 }) {
   const language = useLanguage()
   const dialog = useDialog()
@@ -92,7 +93,8 @@ export function SettingsSkills(props: {
             else search?.blur()
             return
           }
-          dialog.close()
+          if (props.onClose) props.onClose()
+          if (!props.onClose) dialog.close()
           return
         }
         if (event.target === search) {

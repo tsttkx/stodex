@@ -304,8 +304,18 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
     )
     const [ephemeral, setEphemeral] = createStore({
       reviewPanelSource: "other" as ReviewPanelSource,
+      repositoryReview: undefined as string | undefined,
       sessionTabPreview: {} as Record<string, string | undefined>,
     })
+
+    const repositoryReviewApplies = (session: string) =>
+      !!ephemeral.repositoryReview && session.startsWith(ephemeral.repositoryReview + "/")
+    const effectiveTabs = (session: string): SessionTabs => {
+      const tabs = store.sessionTabs[session]
+      if (!tabs?.active && !tabs?.all.length && repositoryReviewApplies(session))
+        return { all: [], active: "review", reviewOpened: true }
+      return tabs ?? { all: [] }
+    }
 
     const MAX_SESSION_KEYS = 50
     const PENDING_MESSAGE_TTL_MS = 2 * 60 * 1000
@@ -439,7 +449,7 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
     }
 
     function enrich(project: { worktree: string; expanded: boolean }) {
-      const [childStore] = serverSync().child(project.worktree, { bootstrap: false })
+      const [childStore] = serverSync().child(project.worktree, { metadataOnly: true })
       const metadata = projectMetadata(project.worktree, serverSync().data.project, childStore.project)
 
       // Preserve local icon override from per-workspace localStorage cache (childStore.icon).
@@ -575,6 +585,9 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
     let sessionTimer: number | undefined
 
     onMount(() => {
+      // The Web sidebar owns its scoped history queries. Warming the legacy
+      // project's session stores here starts every saved workspace at once.
+      if (isWebInterface(platform)) return
       sessionFrame = requestAnimationFrame(() => {
         sessionFrame = undefined
         sessionTimer = window.setTimeout(() => {
@@ -788,6 +801,10 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
           return message
         },
       },
+      setRepositoryReview(workspace: string, active: boolean) {
+        if (active || ephemeral.repositoryReview === workspace)
+          setEphemeral("repositoryReview", active ? workspace : undefined)
+      },
       view(sessionKey: string | Accessor<string>) {
         const key = createSessionKeyReader(sessionKey, ensureKey)
         const s = createMemo(() => store.sessionView[key()] ?? { scroll: {} })
@@ -803,7 +820,7 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
         const reviewPanelOpened = createMemo(() => {
           if (!store.review?.panelOpened) return false
           if (!isWebInterface(platform)) return true
-          const tabs = store.sessionTabs[key()]
+          const tabs = effectiveTabs(key())
           return !!(tabs?.active || tabs?.all.length || tabs?.reviewOpened)
         })
         const reviewPanelSource = createMemo(() => (reviewPanelOpened() ? ephemeral.reviewPanelSource : "other"))
@@ -821,6 +838,7 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
         }
 
         function setReviewPanelOpened(next: boolean, source: ReviewPanelSource) {
+          if (!next && repositoryReviewApplies(key())) setEphemeral("repositoryReview", undefined)
           const nextSource = next ? source : "other"
           const current = store.review
           if (!current) {
@@ -989,7 +1007,7 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
       tabs(sessionKey: string | Accessor<string>) {
         const key = createSessionKeyReader(sessionKey, ensureKey)
         const path = createMemo(() => sessionPath(key()))
-        const tabs = createMemo(() => store.sessionTabs[key()] ?? { all: [] })
+        const tabs = createMemo(() => effectiveTabs(key()))
         const normalize = (tab: string) => normalizeSessionTab(path(), tab)
         const normalizeAll = (all: string[]) => normalizeSessionTabList(path(), all)
         const apply = (session: string, next: ReturnType<typeof openSessionTab>, closed?: string) => {
@@ -998,6 +1016,8 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
             closed !== "review" &&
             (next.tabs.active === "review" || previous?.active === "review" || previous?.reviewOpened)
           batch(() => {
+            if ((closed === "review" || (next.tabs.active && next.tabs.active !== "review")) && repositoryReviewApplies(session))
+              setEphemeral("repositoryReview", undefined)
             setStore("sessionTabs", session, {
               ...next.tabs,
               active: next.tabs.active ?? (reviewOpened ? "review" : undefined),
@@ -1015,6 +1035,7 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
           setActive(tab: string | undefined) {
             const session = key()
             const next = tab ? normalize(tab) : tab
+            if (next !== "review" && repositoryReviewApplies(session)) setEphemeral("repositoryReview", undefined)
             setStore("sessionTabs", session, (current) => ({
               ...current,
               all: current?.all ?? [],
@@ -1057,8 +1078,8 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
           },
           close(tab: string) {
             const session = key()
-            const current = store.sessionTabs[session]
-            if (!current) return
+            if (!store.sessionTabs[session] && !repositoryReviewApplies(session)) return
+            const current = effectiveTabs(session)
             apply(
               session,
               closeSessionTab({ tabs: current, preview: ephemeral.sessionTabPreview[session] }, normalize(tab)),

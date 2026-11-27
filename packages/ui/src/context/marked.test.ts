@@ -66,6 +66,15 @@ test("native parser code entities are decoded exactly once", async () => {
   expect(result).toMatch(/(?:&amp;|&#x26;)lt;/)
 })
 
+test("a cold prose reply can mount its final table before the parse promise settles", async () => {
+  const layouts: { html: string; complete: boolean }[] = []
+  const parsed = useMarked().parse("| A | B |\n|---|---|\n| 1 | 2 |", (html, complete) => layouts.push({ html, complete }))
+  expect(layouts).toHaveLength(1)
+  expect(layouts[0].complete).toBe(true)
+  expect(layouts[0].html).toContain("<table>")
+  expect(await parsed).toBe(layouts[0].html)
+})
+
 test("the cold layout preserves nested fences, task lists, references, tables and escaped code", async () => {
   const parser = useMarked()
   const source = [

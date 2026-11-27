@@ -1,3 +1,4 @@
+import { InterfaceIcon, interfaceIconMarkup } from "@stodex-ai/ui/interface-icon"
 import { webDirectoryAllowsChat, webDirectoryStatus } from "@/utils/web-directory-status"
 import { useQueryClient } from "@tanstack/solid-query"
 import "./web-loading-ring.css"
@@ -373,6 +374,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const imageAttachments = createMemo(() =>
     prompt.current().filter((part): part is ImageAttachmentPart => part.type === "image"),
   )
+  const openAttachedImage = (attachment: ImageAttachmentPart) => {
+    const files = imageAttachments().filter(item => item.mime.startsWith("image/"))
+    const images = files.map(item => ({ src: item.dataUrl, alt: item.filename, filename: item.filename }))
+    dialog.push(() => <ImagePreview images={images} initialIndex={files.indexOf(attachment)} />)
+  }
 
   const [store, setStore] = createPromptInputTransientState(
     () => prompt.capture(),
@@ -716,6 +722,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     restoreEndOnFocus = false
     requestAnimationFrame(() => {
       if (document.activeElement !== editorRef) return
+      const selection = window.getSelection()
+      if (selection && !selection.isCollapsed && editorRef.contains(selection.anchorNode)) return
       setCursorPosition(editorRef, prompt.cursor() ?? promptLength(prompt.current()))
       queueScroll()
     })
@@ -956,10 +964,10 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     icon.className = "prompt-token-symbol"
     icon.setAttribute("aria-hidden", "true")
     icon.innerHTML =
-      '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M5 2.5h4l3 3V13H4V2.5h1Zm3 0V6h4M6 8h4m-4 2h4"/></svg>'
+      interfaceIconMarkup("file-text", 14)
     if (part.type === "command")
       icon.innerHTML =
-        '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><path d="m8 2 5 3v6l-5 3-5-3V5l5-3Zm-5 3 5 3 5-3M8 8v6"/></svg>'
+        interfaceIconMarkup("package", 14)
     const label = document.createElement("span")
     label.className = "prompt-token-label"
     label.textContent = part.content
@@ -969,7 +977,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     remove.setAttribute("data-action", "remove-context-reference")
     remove.setAttribute("aria-label", language.t("prompt.reference.remove") + " " + part.content)
     remove.innerHTML =
-      '<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="m3 3 6 6m0-6-6 6"/></svg>'
+      interfaceIconMarkup("x", 12)
     remove.addEventListener("mousedown", (event) => event.preventDefault())
     remove.addEventListener("keydown", (event) => event.stopPropagation())
     remove.addEventListener("click", (event) => {
@@ -1450,23 +1458,37 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     })
 
   const abort = submission.abort
+  const [pendingSubmit, setPendingSubmit] = createSignal<{ current: () => boolean }>()
+  const directoryBlocked = () => {
+    if (!isWebInterface(platform)) return false
+    const status = webDirectoryStatus(sync().data.path, sdk().directory)
+    return !!status && status !== "available" && !(status === "missing" && props.controls.session.id)
+  }
   const handleSubmit = (event: Event) => {
+    setPendingSubmit(undefined)
     if (stopping()) {
       event.preventDefault()
       return abort()
     }
     if (catalogPending()) {
       event.preventDefault()
-      showToast({
-        title:
-          !directoryReady() && webDirectoryStatus(sync().data.path, sdk().directory) ? (
-            language.t("web.directory.unavailable.title")
-          ) : (
-            <span class="web-loading" role="status" aria-label={language.t("common.loading")}>
-              <span class="web-loading-ring" aria-hidden="true" />
-            </span>
-          ),
-      })
+      if (directoryBlocked()) {
+        showToast({ title: language.t("web.directory.unavailable.title") })
+        return
+      }
+      if (blank()) return
+      // Enter during desktop startup belongs to this exact draft and project.
+      const owner = prompt.capture()
+      const original = prompt.current()
+      const context = JSON.stringify(prompt.context.items())
+      const scope = sdk().scope
+      const directory = sdk().directory
+      const session = props.controls.session.id
+      const mode = store.mode
+      const worktree = props.newSessionWorktree
+      setPendingSubmit({ current: () => prompt.capture() === owner && prompt.current() === original &&
+        sdk().scope === scope && sdk().directory === directory && props.controls.session.id === session &&
+        store.mode === mode && props.newSessionWorktree === worktree && JSON.stringify(prompt.context.items()) === context })
       return
     }
     if (store.slashRequest) {
@@ -1630,6 +1652,17 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     }
     return submission.handleSubmit(event)
   }
+  createEffect(() => {
+    const pending = pendingSubmit()
+    if (!pending) return
+    if (!pending.current()) { setPendingSubmit(undefined); return }
+    if (directoryBlocked()) {
+      setPendingSubmit(undefined)
+      showToast({ title: language.t("web.directory.unavailable.title") })
+      return
+    }
+    if (!catalogPending()) untrack(() => { void handleSubmit(new Event("submit", { cancelable: true })) })
+  })
 
   const handleKeyDown = (event: KeyboardEvent) => {
     if (isImeComposing(event)) return
@@ -1955,9 +1988,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
               />
               <PromptImageAttachments
                 attachments={imageAttachments()}
-                onOpen={(attachment) =>
-                  dialog.show(() => <ImagePreview src={attachment.dataUrl} alt={attachment.filename} />)
-                }
+                onOpen={openAttachedImage}
                 onRemove={removeAttachment}
                 removeLabel={language.t("prompt.attachment.remove")}
               />
@@ -2069,17 +2100,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                               </Show>
                               <MenuV2.Item onSelect={pick} shortcut={command.keybind("file.attach")}>
                                 <Show when={isWebInterface(platform)}>
-                                  <svg
-                                    width="16"
-                                    height="16"
-                                    viewBox="0 0 16 16"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    stroke-width="1.1"
-                                    aria-hidden="true"
-                                  >
-                                    <path d="M6 6v5a2 2 0 0 0 4 0V4a3 3 0 0 0-6 0v7a4 4 0 0 0 8 0V5" />
-                                  </svg>
+                                  <InterfaceIcon name="paperclip" />
                                 </Show>
                                 {language.t("prompt.menu.imagesAndFiles")}
                               </MenuV2.Item>
@@ -2236,7 +2257,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                       data-action="prompt-submit"
                       data-stopping={stopping()}
                       type="submit"
-                      disabled={!stopping() && (catalogPending() || !!store.slashRequest || (!working() && blank()))}
+                      disabled={!stopping() && (directoryBlocked() || !!pendingSubmit() || !!store.slashRequest || (!working() && blank()))}
                       tabIndex={store.mode === "normal" ? undefined : -1}
                       icon={stopping() ? "stop" : store.mode === "shell" ? "arrow-undo-down" : "arrow-up"}
                       variant="primary"
@@ -2284,9 +2305,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
             />
             <PromptImageAttachments
               attachments={imageAttachments()}
-              onOpen={(attachment) =>
-                dialog.show(() => <ImagePreview src={attachment.dataUrl} alt={attachment.filename} />)
-              }
+              onOpen={openAttachedImage}
               onRemove={removeAttachment}
               removeLabel={language.t("prompt.attachment.remove")}
             />
@@ -2374,7 +2393,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     <IconButton
                       data-action="prompt-submit"
                       type="submit"
-                      disabled={!stopping() && (catalogPending() || !!store.slashRequest || (!working() && blank()))}
+                      disabled={!stopping() && (directoryBlocked() || !!pendingSubmit() || !!store.slashRequest || (!working() && blank()))}
                       tabIndex={store.mode === "normal" ? undefined : -1}
                       icon={stopping() ? "stop" : store.mode === "shell" ? "arrow-undo-down" : "arrow-up"}
                       variant="primary"

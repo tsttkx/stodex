@@ -251,7 +251,7 @@
 .web-subagents-popover {
   width: 300px;
   max-width: calc(100vw - 24px);
-  border-radius: 16px;
+  border-radius: var(--menu-surface-radius);
   background: var(--v2-background-bg-base);
   border: 1px solid var(--border-weaker-base);
   box-shadow: 0 3px 12px #0000000d;
@@ -313,7 +313,7 @@
   justify-content: center;
   width: 28px;
   height: 28px;
-  border-radius: 6px;
+  border-radius: var(--menu-surface-radius);
 }
 .web-session-card-directory-menu:hover {
   background: var(--surface-base-hover);

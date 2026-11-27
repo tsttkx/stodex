@@ -180,9 +180,19 @@ export interface MessageProps {
   message: MessageType
   parts: PartType[]
   actions?: UserActions
+  renderUserActions?: (actions: UserMessageActionState) => JSX.Element
   showAssistantCopyPartID?: string | null
   showReasoningSummaries?: boolean
   useV2Actions?: boolean
+}
+
+export interface UserMessageActionState {
+  meta: () => string
+  copied: () => boolean
+  copy: (target: HTMLElement) => Promise<void>
+  canRevert: () => boolean
+  reverting: () => boolean
+  revert: () => void
 }
 
 export type SessionAction = (input: { sessionID: string; messageID: string }) => Promise<void> | void
@@ -977,6 +987,7 @@ export function Message(props: MessageProps) {
             message={userMessage() as UserMessage}
             parts={props.parts}
             actions={props.actions}
+            renderUserActions={props.renderUserActions}
             useV2Actions={props.useV2Actions}
           />
         )}
@@ -1197,6 +1208,7 @@ export function UserMessageDisplay(props: {
   message: UserMessage
   parts: PartType[]
   actions?: UserActions
+  renderUserActions?: MessageProps["renderUserActions"]
   useV2Actions?: boolean
 }) {
   const data = useData()
@@ -1247,8 +1259,10 @@ export function UserMessageDisplay(props: {
 
   const metaTail = stamp
 
-  const openImagePreview = (url: string, alt?: string) => {
-    dialog.show(() => <ImagePreview src={url} alt={alt} />)
+  const openImagePreview = (file: FilePart) => {
+    const files = attachments().filter(item => kind(item) === "image")
+    const images = files.map(item => ({ src: item.url, alt: item.filename, filename: item.filename }))
+    dialog.push(() => <ImagePreview images={images} initialIndex={files.indexOf(file)} />)
   }
 
   const handleCopy = async (target: HTMLElement) => {
@@ -1286,13 +1300,14 @@ export function UserMessageDisplay(props: {
                 return fileLink.render({ href: file.url, title: name, id: file.id, mime: file.mime })
 
               return (
-                <div
+                <Dynamic component={type === "image" ? "button" : "div"}
+                  type={type === "image" ? "button" : undefined}
                   data-slot="user-message-attachment"
                   data-type={type}
                   data-clickable={type === "image" ? "true" : undefined}
                   title={type === "file" ? name : undefined}
                   onClick={() => {
-                    if (type === "image") openImagePreview(file.url, name)
+                    if (type === "image") openImagePreview(file)
                   }}
                 >
                   <Show
@@ -1306,7 +1321,7 @@ export function UserMessageDisplay(props: {
                   >
                     <img data-slot="user-message-attachment-image" src={file.url} alt={name} />
                   </Show>
-                </div>
+                </Dynamic>
               )
             }}
           </For>
@@ -1319,7 +1334,7 @@ export function UserMessageDisplay(props: {
               <HighlightedText text={text()} references={inlineFiles()} agents={agents()} />
             </div>
           </div>
-          <div data-slot="user-message-copy-wrapper">
+          <Show when={props.renderUserActions} fallback={<div data-slot="user-message-copy-wrapper">
             <Show when={metaHead() || metaTail()}>
               <span data-slot="user-message-meta-wrap">
                 <Show when={metaHead()}>
@@ -1364,7 +1379,10 @@ export function UserMessageDisplay(props: {
               }}
               aria-label={copied() ? i18n.t("ui.message.copied") : i18n.t("ui.message.copyMessage")}
             />
-          </div>
+          </div>}>
+            {render => render()({ copied, copy: handleCopy, revert, reverting: busy, canRevert: () => !!props.actions?.revert,
+              meta: () => [metaHead(), metaTail()].filter(Boolean).join(" · ") })}
+          </Show>
         </>
       </Show>
     </div>
@@ -1622,7 +1640,10 @@ PART_MAPPING["compaction"] = function CompactionPartDisplay() {
 }
 
 export function TextPartActions(
-  props: Pick<MessagePartProps, "message" | "turnDurationMs" | "useV2Actions"> & { part: TextPart },
+  props: Pick<MessagePartProps, "message" | "turnDurationMs" | "useV2Actions"> & {
+    part: TextPart
+    renderActions?: (actions: { text: () => string; meta: () => string; copied: () => boolean; copy: (target: HTMLElement) => Promise<void> }) => JSX.Element
+  },
 ) {
   const data = useData()
   const i18n = useI18n()
@@ -1685,6 +1706,7 @@ export function TextPartActions(
     }
   }
 
+  if (props.renderActions) return props.renderActions({ text, meta, copied, copy: handleCopy })
   return (
     <div data-slot="text-part-copy-wrapper" data-interrupted={interrupted() ? "" : undefined}>
       <MessageActionButton

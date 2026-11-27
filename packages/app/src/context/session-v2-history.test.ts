@@ -56,6 +56,44 @@ test("shared native history rejects a repeated native cursor instead of requesti
   expect(cursors).toEqual([null, "repeated"])
 })
 
+test.each([false, true])("viewport history returns the adjoining complete turn (split across pages: %s)", async (split) => {
+  const prompt = { type: "user", id: "prompt", text: "Previous question", time: { created: 1 } }
+  const reply = { type: "assistant", id: "reply", agent: "general", model: { providerID: "test", id: "test" },
+    time: { created: 2 }, content: [{ type: "text", id: "answer", text: "Previous response" }] }
+  const reads: { cursor: string | null; limit: string | null; promptLimit: string | null }[] = []
+  const client = serve((request) => {
+    const query = new URL(request.url).searchParams
+    const cursor = query.get("cursor")
+    reads.push({ cursor, limit: query.get("limit"), promptLimit: query.get("promptLimit") })
+    if (cursor === "before-latest") return response({
+      data: split ? [reply] : [reply, prompt], cursor: { next: split ? "before-reply" : "earlier" },
+    })
+    if (cursor === "before-reply") return response({ data: [prompt], cursor: { next: "earlier" } })
+    return response({ data: [], cursor: {} })
+  })
+  const result = await loadSessionV2Page(client, session, 8, "projected=before-latest", undefined, "previous-turn")
+  expect(reads).toEqual((split ? ["before-latest", "before-reply"] : ["before-latest"])
+    .map(cursor => ({ cursor, limit: "8", promptLimit: "32" })))
+  expect(result.items.map(item => item.info.id)).toEqual(["prompt", "reply"])
+  expect(result.items[1].info).toMatchObject({ parentID: "prompt" })
+  expect(result.cursor).toBe("projected=earlier")
+})
+
+test("viewport history preserves both cursors when legacy and native history coexist", async () => {
+  const client = serve((request) => {
+    const url = new URL(request.url)
+    if (!url.pathname.startsWith("/api/"))
+      return response([], { headers: { "x-next-cursor": "older-legacy" } })
+    expect(url.searchParams.has("promptLimit")).toBe(false)
+    return response({ data: Array.from({ length: 8 }, (_, index) => ({
+      type: "user", id: `question_${8 - index}`, text: "Question", time: { created: 8 - index },
+    })), cursor: { next: "older-native" } })
+  })
+  const result = await loadSessionV2Page(client, session, 8, "legacy=l&projected=p", undefined, "previous-turn")
+  expect(result.items).toHaveLength(8)
+  expect(result.cursor).toBe("legacy=older-legacy&projected=older-native")
+})
+
 test("prompt index keeps reply excerpts and partial revert boundaries without building tool previews", async () => {
   const records = [
     { type: "assistant", id: "reply", time: { created: 2 }, model: { providerID: "test", id: "test" }, agent: "general",
@@ -66,7 +104,11 @@ test("prompt index keeps reply excerpts and partial revert boundaries without bu
       ] },
     { type: "user", id: "question", text: "Show the file", time: { created: 1 } },
   ]
-  const client = serve(() => response({ data: records, cursor: {} }))
+  const projections: (string | null)[] = []
+  const client = serve((request) => {
+    projections.push(new URL(request.url).searchParams.get("assistantContent"))
+    return response({ data: records, cursor: {} })
+  })
   const read = (current: Session, view: "transcript" | "prompt-index") =>
     loadSessionV2Page(client, current, 4, "projected=older", undefined, view)
   const full = await read(session, "transcript")
@@ -77,6 +119,7 @@ test("prompt index keeps reply excerpts and partial revert boundaries without bu
   const cut = await read({ ...session, revert: { messageID: "reply", partID: "write" } }, "prompt-index")
   expect(cut.items[1].parts).toEqual(full.items[1].parts)
   expect(cut.items[1].parts[1].id).toBe("write")
+  expect(projections).toEqual([null, "text", null])
 })
 
 test("shared native history retains the legacy page when the native session does not exist", async () => {

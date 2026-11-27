@@ -8,6 +8,7 @@ import {
   historyMessages,
   partDelta,
   partUpdated,
+  reasoningPart,
   session,
   sessionID,
   status,
@@ -93,6 +94,30 @@ test("first opening a clipped process reveals its bottom without scrolling the i
   await expect.poll(() => steps.evaluate(el => el.closest(".scroll-view__viewport")!.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom)).toBeGreaterThanOrEqual(0)
   expect(await viewport.evaluate(el => el.scrollTop)).toBeGreaterThan(before + 40)
   expect(await steps.evaluate(el => el.scrollTop)).toBe(0)
+})
+
+test("plain streamed reasoning stays out of the computer control status", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("stodex.global.dat:language", JSON.stringify({ locale: "zh" })))
+  const transport = await installSseTransport<TimelineEvent>(page, { server: fixture.serverKey })
+  await openConversation(page, [userMessage(), assistantMessage([], { completed: false })], true)
+  await transport.waitForConnection()
+  const timeline = page.locator('[data-component="session-timeline"]')
+  const label = timeline.locator('[data-component="text-shimmer"]:visible')
+  await expect(label).toHaveAttribute("aria-label", "思考中")
+  const reasoning = reasoningPart("prt_a", "The user wants to open an application.")
+  await transport.send(partUpdated(reasoning))
+  await transport.send(partDelta(reasoning.id, " First find the correct window."))
+  await expect(label).toHaveAttribute("aria-label", "思考中")
+  await expect(timeline.getByText(/The user wants/, { exact: false })).not.toBeVisible()
+  const native = toolPart("prt_b", "computer-control_list_windows", "running", {})
+  await transport.send(partUpdated(native))
+  const group = timeline.getByRole("button", { name: "电脑操控", exact: true })
+  await expect(group).toHaveAttribute("aria-expanded", "false")
+  await expect(label).toHaveAttribute("aria-label", "电脑操控")
+  await transport.send(partUpdated(toolPart(native.id, native.tool, "completed", {}, { output: "[]" })))
+  await transport.send(status("idle"))
+  await expect(group).toHaveAttribute("aria-expanded", "false")
+  await expect(timeline.getByText(/The user wants/, { exact: false })).not.toBeVisible()
 })
 
 test("a running read hands off to thinking after the image arrives and clears on idle", async ({ page }) => {

@@ -24,7 +24,7 @@ export const directories = Effect.fn("ConfigPaths.directories")(function* (direc
   const afs = yield* FSUtil.Service
   return [...new Set([
     Global.make().config,
-    ...(!Flag.STODEX_DISABLE_PROJECT_CONFIG
+    ...(!Flag.STODEX_DISABLE_PROJECT_CONFIG && path.relative(Global.make().config, directory) !== ""
       ? yield* afs.up({
           targets: ConfigDirectory.names.toReversed(),
           start: directory,

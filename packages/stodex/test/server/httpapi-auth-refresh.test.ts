@@ -15,7 +15,7 @@ import { HttpApiBuilder } from "effect/unstable/httpapi"
 import { createServer } from "node:http"
 import path from "node:path"
 import { Auth } from "../../src/auth"
-import { Config } from "../../src/config/config"
+import { globalSettingsLayer } from "./httpapi-layer"
 import { EffectBridge } from "../../src/effect/bridge"
 import { Installation } from "../../src/installation"
 import { CodexAuthPlugin } from "../../src/plugin/openai/codex"
@@ -58,7 +58,7 @@ const apiLayer = HttpRouter.serve(
 ).pipe(
   Layer.provideMerge(NodeHttpServer.layerTest),
   Layer.provideMerge(LayerNode.compile(LayerNode.group([Auth.node, FSUtil.node]))),
-  Layer.provide(Layer.mock(Config.Service)({})),
+  Layer.provide(globalSettingsLayer),
   Layer.provide(Layer.mock(Installation.Service)({})),
   Layer.provide(Layer.mock(MoveSession.Service)({})),
   Layer.provide(ServerAuth.Config.configLayer({ password: Option.none(), username: "stodex" })),

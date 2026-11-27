@@ -1,3 +1,4 @@
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { createEffect, createMemo, createResource, For, on, onCleanup, onMount, Show, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Portal } from "solid-js/web"
@@ -616,7 +617,7 @@ export default function LibrarySlides(props: {
                 onClick={() => selectSlide(state.slide + 1)}><Icon name="chevron-right" size="small" /></button>
               <MenuV2 placement="bottom-end">
                 <MenuV2.Trigger aria-label={t("librarySlideActions")} title={t("librarySlideActions")}
-                  disabled={props.disabled}>⋯</MenuV2.Trigger>
+                  disabled={props.disabled}><InterfaceIcon name="ellipsis" size={14} /></MenuV2.Trigger>
                 <MenuV2.Portal><MenuV2.Content class="web-file-actions-menu wb-library-menu">
                   <MenuV2.Item onSelect={() => slideAction("duplicate")}>{t("librarySlideDuplicate")}</MenuV2.Item>
                   <MenuV2.Item disabled={state.slide === 0} onSelect={() => slideAction(-1)}>{t("librarySlideMoveEarlier")}</MenuV2.Item>
@@ -683,7 +684,7 @@ export default function LibrarySlides(props: {
                             onChange={(value) => { const alignment = alignments.find((entry) => entry === value); if (alignment) alignText(alignment) }} />
                           <button type="button" aria-label={t("librarySlideMoreFormats")} title={t("librarySlideMoreFormats")}
                             aria-expanded={state.more} onPointerDown={(event) => event.preventDefault()}
-                            onClick={() => set("more", !state.more)}>⋮</button>
+                            onClick={() => set("more", !state.more)}><InterfaceIcon name="ellipsis" size={14} style={{ transform: "rotate(90deg)" }} /></button>
                           <span class="wb-page-format-divider" aria-hidden="true" />
                           <button type="button" onPointerDown={(event) => event.preventDefault()}
                             onClick={(event) => openDialog("comments", event.currentTarget)}>

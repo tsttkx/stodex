@@ -27,6 +27,21 @@ const message: SessionMessage = {
 }
 
 describe("V2 durable tool output", () => {
+  test("live workflow activity belongs to the latest preceding prompt even with ID-sorted task notifications", () => {
+    const messages = adaptSessionMessages([
+      { type: "user", id: "msg_a", text: "运行画布", time: { created: 30 } },
+      { type: "user", id: "msg_b", text: "下一轮", time: { created: 50 } },
+      { type: "user", id: "msg_task_notification_z", text: "资料员已完成", time: { created: 10 } },
+    ], session).map(item => item.info)
+    const applied: unknown[] = []
+    const apply = createSessionV2Events({ session: () => session, messages: () => messages,
+      parts: () => [], refresh: () => {}, apply: event => applied.push(event.properties) })
+    apply({ type: "session.next.step.started", properties: {
+      sessionID: session.id, assistantMessageID: "launch", timestamp: new Date(40).toISOString(),
+      agent: "general", model: { providerID: "local", id: "model" },
+    } })
+    expect(applied.at(-1)).toMatchObject({ info: { id: "launch", parentID: "msg_a", time: { created: 40 } } })
+  })
   test("a checklist placement between messages contributes no timeline row", () => {
     const placement: SessionMessage = { type: "synthetic", sessionID: session.id, id: "placement", text: "",
       time: { created: 2 }, metadata: { modelVisible: false, checklistPlacement: { digest: "test", index: 1, after: "message:first" } } }

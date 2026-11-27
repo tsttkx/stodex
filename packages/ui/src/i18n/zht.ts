@@ -143,6 +143,14 @@ export const dict = {
   "ui.textField.copied": "已複製",
 
   "ui.imagePreview.alt": "圖片預覽",
+  "ui.imagePreview.download": "下載圖片",
+  "ui.imagePreview.previous": "上一張圖片",
+  "ui.imagePreview.next": "下一張圖片",
+  "ui.imagePreview.zoomOut": "縮小",
+  "ui.imagePreview.zoomIn": "放大",
+  "ui.imagePreview.fit": "適應視窗",
+  "ui.imagePreview.unavailable": "圖片載入失敗",
+  "ui.imagePreview.downloadFailed": "圖片下載失敗",
   "ui.scrollView.ariaLabel": "可捲動內容",
 
   "ui.tool.read": "讀取",

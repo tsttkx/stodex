@@ -1,7 +1,6 @@
 import { Popover } from "@kobalte/core/popover"
 import { onCleanup, type ParentProps } from "solid-js"
 import { useLanguage } from "@/context/language"
-import { WebSessionCardIcon } from "./web-session-card-icon"
 import { createSessionHeaderOverlay } from "./web-session-header-overlay"
 
 export function WebSessionDetailsPopover(
@@ -9,7 +8,7 @@ export function WebSessionDetailsPopover(
     open: boolean
     onOpenChange: (open: boolean) => void
     draft?: boolean
-    disabled?: boolean
+    triggerRef?: (button: HTMLButtonElement) => void
   }>,
 ) {
   const language = useLanguage()
@@ -34,11 +33,9 @@ export function WebSessionDetailsPopover(
       placement="bottom-end"
       gutter={8}
       flip={false}
-      anchorRef={() =>
-        props.open ? (conversation() ?? trigger?.closest<HTMLElement>(".web-session-header") ?? undefined) : undefined
-      }
+      anchorRef={() => props.open ? conversation() ?? trigger : trigger}
       getAnchorRect={(element) => {
-        if (!element) return
+        if (!props.open || !element) return
         const rect = element.getBoundingClientRect()
         const bar = trigger?.closest("header")?.getBoundingClientRect()
         return {
@@ -48,21 +45,25 @@ export function WebSessionDetailsPopover(
       }}
     >
       <Popover.Trigger
-        ref={trigger}
+        ref={(button: HTMLButtonElement) => {
+          trigger = button
+          props.triggerRef?.(button)
+        }}
         onPointerDown={() => {
           keyboard = false
         }}
         onKeyDown={(event: KeyboardEvent) => {
           if (event.key === "Enter" || event.key === " ") keyboard = true
         }}
-        class={
-          props.draft ? "web-header-button web-header-details-fallback" : "web-header-button web-session-card-toggle"
-        }
+        class="web-header-button web-session-card-toggle"
         data-action={props.draft ? undefined : "subagents-menu"}
-        disabled={props.disabled}
         aria-label={language.t("web.sessionCard.title")}
       >
-        <WebSessionCardIcon kind="details" />
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.15"
+          stroke-linecap="round" aria-hidden="true" data-header-icon="details">
+          <circle cx="3.5" cy="4.5" r="1.8" /><circle cx="3.5" cy="11.5" r="1.8" />
+          <path d="M8 4.5h6M8 11.5h4" />
+        </svg>
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content

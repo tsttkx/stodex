@@ -1,0 +1,19 @@
+[data-component="disclosure-panel"] {
+  display: grid;
+  min-inline-size: 0;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 180ms cubic-bezier(.2, .7, .25, 1);
+}
+[data-component="disclosure-panel"][data-expanded="true"] {
+  grid-template-rows: 1fr;
+}
+[data-slot="disclosure-clip"] {
+  display: flow-root;
+  min-block-size: 0;
+  min-inline-size: 0;
+  overflow: clip;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-component="disclosure-panel"] { transition: none; }
+}

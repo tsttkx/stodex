@@ -1,3 +1,4 @@
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { For, Show, createSignal } from "solid-js"
 import { DropdownMenu } from "@stodex-ai/ui/dropdown-menu"
 import { Icon } from "@stodex-ai/ui/icon"
@@ -28,16 +29,12 @@ export function SessionFollowupDock(props: SessionComposerFollowupDock) {
         <ul ref={list} class="queue-list" aria-label={label()}>
           <For each={props.items}>{(item) => (
             <li class="queue-row" aria-busy={props.sending === item.id}>
-              <svg class="queue-glyph" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path d="M2.5 3v6.5h10m-2.5-2.5 2.5 2.5-2.5 2.5M6 3h5M6 6h3" />
-              </svg>
+              <InterfaceIcon name="list-end" class="queue-glyph" />
               <Show when={item.thumbnail}>{(src) => <img class="queue-thumbnail" src={src()} alt="" />}</Show>
               <span class="queue-text" title={item.text}>{item.text}</span>
               <button type="button" class="queue-action queue-steer" disabled={!!props.sending}
                 title={language.t("web.settings.busySend.steer")} onClick={() => props.onSend(item.id)}>
-                <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                  <path d="M2.5 4v2a2 2 0 0 0 2 2h8m-3-3 3 3-3 3" />
-                </svg>
+                <InterfaceIcon name="corner-down-right" />
                 {steer()}
               </button>
               <button type="button" class="queue-action" disabled={!!props.sending} aria-label={language.t("common.delete")}
@@ -46,9 +43,7 @@ export function SessionFollowupDock(props: SessionComposerFollowupDock) {
               </button>
               <DropdownMenu placement="bottom-end" gutter={4} modal={false}>
                 <DropdownMenu.Trigger class="queue-action queue-more" disabled={!!props.sending} aria-label={language.t("common.moreOptions")}>
-                  <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                    <circle cx="3.5" cy="8" r="1" /><circle cx="8" cy="8" r="1" /><circle cx="12.5" cy="8" r="1" />
-                  </svg>
+                  <InterfaceIcon name="ellipsis" />
                 </DropdownMenu.Trigger>
                 <DropdownMenu.Portal>
                   <DropdownMenu.Content class="queue-row-menu">
@@ -60,10 +55,7 @@ export function SessionFollowupDock(props: SessionComposerFollowupDock) {
                       setCollapsed(true)
                       summary?.focus({ preventScroll: true })
                     }}>
-                      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"
-                        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M2.5 4h11m-11 4h7m-7 4h4m3 0 2-2 2 2" />
-                      </svg>
+                      <InterfaceIcon name="list-collapse" />
                       {language.t("session.followupDock.collapse")}
                     </DropdownMenu.Item>
                   </DropdownMenu.Content>

@@ -1,3 +1,4 @@
+import { DisclosurePanel } from "@/components/disclosure-panel"
 import { createEffect, createMemo, createUniqueId, For, Match, on, onCleanup, Show, Switch, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Dynamic } from "solid-js/web"
@@ -19,9 +20,10 @@ import { DiffChanges } from "@stodex-ai/ui/diff-changes"
 import { WebSessionCardIcon } from "@/components/web-session-card-icon"
 import { WebSubagentIcon } from "@/components/web-subagent-icon"
 import { WebAgentActivityLine } from "@/components/web-agent-activity-line"
-import { webActivityKind, webAgentActivity } from "@/utils/web-activity"
+import { webActivityKind, webAgentActivity, webComputerProcess, webComputerStep } from "@/utils/web-activity"
 import { webToolFiles, webToolFileKey, webToolAttachments, webReadImages } from "./web-tool-files"
 import { webSearchResults } from "./web-search-results"
+import { Timeline } from "./rows"
 import { createDisclosureReveal } from "./disclosure-scroll"
 import { workbenchText } from "@/components/workbench/copy"
 export { webToolFiles } from "./web-tool-files"
@@ -82,21 +84,24 @@ export function WebImageActivity(props: {
         </span>
         <DisclosureChevron />
       </button>
-      <div id={id} class="web-image-activity-thumbnails" hidden={!props.open}>
-        <Show when={props.open}>
+      <DisclosurePanel id={id} open={props.open}>
+        <div class="web-image-activity-thumbnails">
           <For each={props.images}>
-            {(image) => (
+            {(image, index) => (
               <button
                 type="button"
                 title={image.name}
-                onClick={() => dialog.show(() => <ImagePreview src={image.url} alt={image.name} />)}
+                onClick={() => {
+                  const images = props.images.map(item => ({ src: item.url, alt: item.name }))
+                  dialog.push(() => <ImagePreview images={images} initialIndex={index()} />)
+                }}
               >
                 <img src={image.url} alt={image.name} loading="lazy" decoding="async" />
               </button>
             )}
           </For>
-        </Show>
-      </div>
+        </div>
+      </DisclosurePanel>
     </section>
   )
 }
@@ -135,6 +140,7 @@ export function WebProcessGroup(props: {
     ),
   )
   const tools = createMemo(() => parts().filter((part): part is ToolPart => part.type === "tool"))
+  const computer = createMemo(() => webComputerProcess(tools()))
   const agents = createMemo(() => tools().flatMap((part) => webAgentActivity(part) ?? []))
   const kinds = createMemo(() => [...new Set(tools().map((part) => webActivityKind(part.tool)))])
   const activeTool = createMemo(() =>
@@ -144,16 +150,16 @@ export function WebProcessGroup(props: {
   )
   const activeLabel = createMemo(() => {
     const tool = activeTool()
+    if (computer() || (tool && webComputerStep(tool))) return language.t("web.activity.computer")
     if (tool) {
       const description = tool.state.input.description
       return typeof description === "string" && description.trim() ? description.trim() : toolSummary(tool, language)
     }
     const reasoning = parts().findLast(part => part.type === "reasoning")
-    return reasoning?.type === "reasoning" && reasoning.text.trim()
-      ? reasoning.text.trim().split(/\r?\n/)[0].replace(/^\s*(?:#{1,6}\s+|\*\*|__)/, "").replace(/(?:\*\*|__)\s*$/, "")
-      : language.t("web.thinking.active")
+    return (reasoning?.type === "reasoning" && Timeline.reasoningHeading(reasoning.text)) || language.t("web.thinking.active")
   })
   const summary = createMemo(() => {
+    if (computer()) return language.t("web.activity.computer")
     if (agents().length)
       return ["started", "completed"]
         .flatMap((status) => {
@@ -170,7 +176,7 @@ export function WebProcessGroup(props: {
     const categories = new Map<string, number>()
     const edited = new Set<string>()
     tools().forEach((part) => {
-      const category =
+      const category = webComputerStep(part) ? "computer" :
         part.tool === "bash"
           ? "commands"
           : ["read", "glob", "grep", "list"].includes(part.tool)
@@ -196,6 +202,7 @@ export function WebProcessGroup(props: {
         if (category === "edits")
           return language.t(count === 1 ? "web.activity.editSingle" : "web.activity.edits", { count })
         if (category === "browser") return language.t("web.activity.browser")
+        if (category === "computer") return language.t("web.activity.computer")
         if (/^task[_-]?output$/i.test(category))
           return language.t("web.activity.taskOutput") + (count > 1 ? ` ×${count}` : "")
         return language.t("web.activity.tool.done", {
@@ -216,6 +223,10 @@ export function WebProcessGroup(props: {
       return
     }
     if (content?.contains(document.activeElement)) header?.focus({ preventScroll: true })
+    if (!state.mounted) return
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return setState("mounted", false)
+    const timer = setTimeout(() => setState("mounted", false), 240)
+    onCleanup(() => clearTimeout(timer))
   })
   // An explicit disclosure choice survives execution state changes.
   createEffect(
@@ -244,7 +255,7 @@ export function WebProcessGroup(props: {
         <WebImageActivity images={parts().flatMap(webReadImages)} open={!!props.open} onOpenChange={props.onOpenChange} />
       </Match>
       <Match when={tools().length === 1 && parts().length === 1 &&
-        (tools()[0].tool === "canvas_workflow_run" || webToolFiles(tools()[0]).length > 0)}>
+        (tools()[0].tool === "canvas_workflow_run" || webToolFiles(tools()[0]).length === 1)}>
         {props.render(props.groups[0])}
       </Match>
       <Match when={true}>
@@ -267,7 +278,7 @@ export function WebProcessGroup(props: {
                   {(tool) => (
                     <WebSessionCardIcon
                       kind={
-                        activeTool() ? webActivityKind(tool().tool) : kinds().length === 1 ? kinds()[0] : "activity"
+                        computer() ? "computer" : kinds().length === 1 ? kinds()[0] : "activity"
                       }
                     />
                   )}
@@ -290,7 +301,12 @@ export function WebProcessGroup(props: {
             </Show>
             <DisclosureChevron />
           </button>
-          <div class="assistant-process-steps-outer" classList={{ expanded: open() }}>
+          <div class="assistant-process-steps-outer" classList={{ expanded: open() }}
+            onTransitionEnd={event => {
+              if (event.target === event.currentTarget && event.propertyName === "grid-template-rows" && !open() &&
+                event.currentTarget.getBoundingClientRect().height < 0.5)
+                setState("mounted", false)
+            }}>
             <Show when={state.mounted}>
               <div ref={content} id={id} class="assistant-process-steps" data-scrollable tabIndex={0} aria-hidden={!open()} inert={!open()}>
                 <For each={props.groups}>
@@ -333,11 +349,11 @@ export function WebThinkingStep(props: {
         <span class="assistant-process-step-preview">{text()}</span>
         <DisclosureChevron />
       </button>
-      <Show when={props.open}>
-        <div id={id} class="assistant-process-message">
+      <DisclosurePanel id={id} open={props.open}>
+        <div class="assistant-process-message">
           {props.children}
         </div>
-      </Show>
+      </DisclosurePanel>
     </div>
   )
 }
@@ -380,8 +396,8 @@ export function WebContextGroup(props: {
           <DisclosureChevron />
         </button>
       </Show>
-      <Show when={props.inline || props.open}>
-        <div id={id} class="web-context-steps">
+      <DisclosurePanel id={id} open={!!props.inline || props.open}>
+        <div class="web-context-steps">
           <For each={props.parts}>
             {(part) => {
               const outputID = createUniqueId()
@@ -417,8 +433,8 @@ export function WebContextGroup(props: {
                     <span>{title()}</span>
                     <DisclosureChevron />
                   </button>
-                  <Show when={props.partOpen(part)}>
-                    <div id={outputID} class="web-tool-output">
+                  <DisclosurePanel id={outputID} open={props.partOpen(part)}>
+                    <div class="web-tool-output">
                       <Show when={image()}>
                         <WebToolActions output={output()} />
                       </Show>
@@ -446,7 +462,7 @@ export function WebContextGroup(props: {
                             type="button"
                             class="web-tool-image"
                             aria-label={title()}
-                            onClick={() => dialog.show(() => <ImagePreview src={src()} alt={title()} />)}
+                            onClick={() => dialog.push(() => <ImagePreview src={src()} alt={title()} />)}
                           >
                             <img src={src()} alt={title()} />
                           </button>
@@ -484,13 +500,13 @@ export function WebContextGroup(props: {
                         </div>
                       </Show>
                     </div>
-                  </Show>
+                  </DisclosurePanel>
                 </div>
               )
             }}
           </For>
         </div>
-      </Show>
+      </DisclosurePanel>
     </div>
   )
 }
@@ -507,16 +523,7 @@ export function WebToolStep(props: {
   const dialog = useDialog()
   const id = createUniqueId()
   const reveal = createDisclosureReveal()
-  const [state, setState] = createStore({ mounted: false, files: {} as Record<string, boolean> })
-  let header: HTMLButtonElement | undefined
-  let content: HTMLDivElement | undefined
-  createEffect(() => {
-    if (props.open) {
-      setState("mounted", true)
-      return
-    }
-    if (content?.contains(document.activeElement)) header?.focus({ preventScroll: true })
-  })
+  const [state, setState] = createStore({ files: {} as Record<string, boolean> })
   const files = createMemo(() => webToolFiles(props.part))
   const attachments = createMemo(() => webToolAttachments(props.part))
   const searchResults = createMemo(() => webSearchResults(props.part))
@@ -548,7 +555,6 @@ export function WebToolStep(props: {
         <div data-component="web-tool-step" data-tool-part-id={props.part.id} data-edit={files().length > 0}>
           <div class="web-tool-heading" data-files={files().length > 0}>
             <button
-              ref={header}
               type="button"
               class="web-tool-row"
               aria-expanded={props.open}
@@ -566,19 +572,14 @@ export function WebToolStep(props: {
               <DisclosureChevron />
             </button>
           </div>
-          <Show when={state.mounted}>
+          <DisclosurePanel id={id} open={props.open}>
             <div
-              ref={content}
-              id={id}
               class="web-tool-detail"
               classList={{
                 "web-shell-detail": props.part.tool === "bash",
                 "web-skill-detail":
                   props.part.tool === "skill" && props.part.state.status === "completed" && !!props.part.state.output,
               }}
-              hidden={!props.open}
-              aria-hidden={!props.open}
-              inert={!props.open}
             >
               <Show when={props.part.tool === "bash"}>
                 <div class="web-shell-title">Shell</div>
@@ -693,7 +694,11 @@ export function WebToolStep(props: {
                           type="button"
                           class="web-tool-image"
                           aria-label={file.name}
-                          onClick={() => dialog.show(() => <ImagePreview src={file.url} alt={file.name} />)}
+                          onClick={() => {
+                            const files = attachments().filter(item => item.image)
+                            const images = files.map(item => ({ src: item.url, alt: item.name }))
+                            dialog.push(() => <ImagePreview images={images} initialIndex={files.indexOf(file)} />)
+                          }}
                         >
                           <img src={file.url} alt={file.name} />
                         </button>
@@ -712,7 +717,7 @@ export function WebToolStep(props: {
                 )}
               </Show>
             </div>
-          </Show>
+          </DisclosurePanel>
         </div>
       }
     >
@@ -785,11 +790,9 @@ function WebEditFile(props: {
           </span>
         </Show>
       </div>
-      <Show when={props.open}>
-        <div id={id}>
-          <WebEditDiff file={props.file} onContentRendered={props.onContentRendered} />
-        </div>
-      </Show>
+      <DisclosurePanel id={id} open={props.open}>
+        <WebEditDiff file={props.file} onContentRendered={props.onContentRendered} />
+      </DisclosurePanel>
     </div>
   )
 }
@@ -836,6 +839,11 @@ function WebActivityIcon(props: { tool: string }) {
 
 function toolSummary(part: ToolPart, language: ReturnType<typeof useLanguage>, files = false) {
   const state = part.state
+  const step = webComputerStep(part)
+  if (step) {
+    const title = language.t(step)
+    return state.status === "error" ? language.t("web.activity.tool.failed", { tool: title, detail: "" }) : title
+  }
   const input = state.input
   const info = getToolInfo(part.tool, input)
   const description = [input.description, input.title].find(

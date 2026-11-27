@@ -918,6 +918,7 @@ export function make(options: ClientOptions) {
             query: {
               limit: input["limit"],
               order: input["order"],
+              assistantContent: input["assistantContent"],
               promptLimit: input["promptLimit"],
               cursor: input["cursor"],
             },
@@ -1234,7 +1235,7 @@ export function make(options: ClientOptions) {
             method: "PATCH",
             path: `/api/skill/mode`,
             query: { location: input["location"] },
-            body: { name: input["name"], mode: input["mode"] },
+            body: { name: input["name"], mode: input["mode"], scope: input["scope"] },
             successStatus: 200,
             declaredStatuses: [400, 500, 401],
             empty: false,

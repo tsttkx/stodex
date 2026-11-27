@@ -75,6 +75,7 @@ export function createDynamicWorkflowProgressStore(bus: DynamicWorkflowProgressB
   const runs = new Map<string, DynamicWorkflowRunProgress>()
   const traceIndex = new WeakMap<DynamicWorkflowRunProgress, Map<string, number>>()
   const traceBytes = new WeakMap<DynamicWorkflowRunProgress, number>()
+  const settledUsage = new WeakMap<DynamicWorkflowRunProgress, Map<number, number>>()
   const listeners = new Set<() => void>()
   const notify = () =>
     listeners.forEach((listener) => {
@@ -159,6 +160,7 @@ export function createDynamicWorkflowProgressStore(bus: DynamicWorkflowProgressB
       delete run.error
       traceIndex.delete(run)
       traceBytes.delete(run)
+      settledUsage.delete(run)
       delete run.nodeTrace
       run.declaredPhases = event.meta?.phases?.map((phase) => phase.title) ?? []
       run.description = event.meta?.description
@@ -228,12 +230,20 @@ export function createDynamicWorkflowProgressStore(bus: DynamicWorkflowProgressB
           : {}
       const resultKind =
         event.result.kind === "dead" && event.result.reason === "stopped" ? "stopped" : event.result.kind
-      if (existing) Object.assign(existing, { status: "done", resultKind, ...result })
-      if (event.traceAddress) {
+      if (event.traceAddress && event.result.kind !== "skipped") {
         const step = run.nodeTrace?.find((node) => node.address === event.traceAddress)
         const tokenCount = result.tokenCount ?? existing?.tokenCount
-        if (step && typeof tokenCount === "number") Object.assign(step, { tokenCount })
+        if (step && typeof tokenCount === "number" && Number.isSafeInteger(tokenCount) && tokenCount >= 0) {
+          const counted = settledUsage.get(run) ?? new Map<number, number>()
+          settledUsage.set(run, counted)
+          // Canvas retries dispatch new agent IDs. Repeated completion of the same ID replaces its contribution.
+          const previous = counted.get(event.agentId) ??
+            (step.tokenCount !== undefined && existing?.status === "done" ? existing.tokenCount : undefined) ?? 0
+          Object.assign(step, { tokenCount: (step.tokenCount ?? 0) + tokenCount - previous })
+          counted.set(event.agentId, tokenCount)
+        }
       }
+      if (existing) Object.assign(existing, { status: "done", resultKind, ...result })
       if (!existing) {
         run.agents.push({
           id: event.agentId,

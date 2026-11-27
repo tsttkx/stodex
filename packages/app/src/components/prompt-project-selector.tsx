@@ -7,7 +7,7 @@ import { ProjectAvatar } from "@stodex-ai/ui/v2/project-avatar-v2"
 import { getProjectAvatarVariant } from "@/context/layout"
 import { useLanguage } from "@/context/language"
 import { displayName, getProjectAvatarSource } from "@/pages/layout/helpers"
-import { pathKey } from "@/utils/path-key"
+import { directoryIdentity, projectHasDirectory } from "@/utils/web-directory-status"
 import { handleDocumentSearchKeydown } from "@/utils/search-keydown"
 
 export type PromptProject = {
@@ -48,13 +48,13 @@ export function createPromptProjectController(input: {
   let searchRef: HTMLInputElement | undefined
 
   const selected = () => {
-    const key = pathKey(input.controls().directory)
+    const directory = input.controls().directory
     return input
       .controls()
       .available.find(
         (project) =>
           (!project.server || project.server.key === input.controls().server) &&
-          (pathKey(project.worktree) === key || project.sandboxes?.some((sandbox) => pathKey(sandbox) === key)),
+          projectHasDirectory(project, directory),
       )
   }
   const projects = () => {
@@ -92,7 +92,7 @@ export function createPromptProjectController(input: {
   }
   const select = (project: PromptProject) => {
     if (
-      pathKey(project.worktree) !== pathKey(selected()?.worktree ?? "") ||
+      directoryIdentity(project.worktree) !== directoryIdentity(selected()?.worktree ?? "") ||
       project.server?.key !== selected()?.server?.key
     ) {
       input.controls().select(project.worktree, project.server?.key)

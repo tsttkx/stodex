@@ -181,6 +181,7 @@ export const Plugin = define({
             }
             for (const [id, config] of models) {
               catalog.model.update(providerID, id, (model) => {
+                const task = config.compat?.stodexTask ?? model.compat?.stodexTask
                 const controls =
                   model.thinking && config.thinking === undefined
                     ? {
@@ -219,6 +220,8 @@ export const Plugin = define({
                 ) {
                   applyModelPolicy(model, catalog.provider.get(providerID)!.provider, false, controls)
                 }
+                // Task selection belongs to Stodex and survives transport compatibility normalization.
+                if (typeof task === "string") model.compat = { ...model.compat, stodexTask: task }
                 if (config.request !== undefined) {
                   Object.assign(model.request.headers, config.request.headers)
                   Object.assign(model.request.body, config.request.body)

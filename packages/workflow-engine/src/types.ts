@@ -22,7 +22,8 @@ export type AgentRunParams = {
   schema?: object
   model?: string
   systemPrompt?: string
-  images?: { name?: string; mime: string; base64: string }[]
+  images?: ({ name?: string; mime: string; base64: string } |
+    { kind: "image" | "video"; name: string; mime: string; path: string; bytes?: number })[]
   sampling?: { temperature?: number; topP?: number; frequencyPenalty?: number; presencePenalty?: number }
   /** Output token cap (passed through to the agent backend, e.g. LLM max_tokens). */
   maxTokens?: number

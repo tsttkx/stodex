@@ -1,3 +1,4 @@
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { createMemo, For, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { addSlideChart, addSlideLine, addSlideShape, addSlideTable, emu, getSlideShapes,
@@ -8,12 +9,12 @@ import { WorkbenchIcon } from "./icon"
 import { WorkbenchSheet } from "./sheet"
 
 const charts = [
-  ["column", "librarySlideChartColumn", "M3 13h2V8H3zm4 0h2V5H7zm4 0h2V2h-2z"],
-  ["bar", "librarySlideChartBar", "M3 3h9v2H3zm0 4h6v2H3zm0 4h3v2H3z"],
-  ["line", "librarySlideChartLine", "m2 12 4-4 3 2 5-6"],
-  ["area", "librarySlideChartArea", "M2 13V9l4-4 3 3 5-4v9Z"],
-  ["pie", "librarySlideChartPie", "M8 2v6h6A6 6 0 0 0 8 2Zm-3 .8A6 6 0 1 0 13.2 11H5Z"],
-  ["doughnut", "librarySlideChartDoughnut", "M8 2a6 6 0 1 0 0 12 6 6 0 0 0 0-12Zm0 4a2 2 0 1 1 0 4 2 2 0 0 1 0-4Z"],
+  ["column", "librarySlideChartColumn", "chart-column"],
+  ["bar", "librarySlideChartBar", "chart-bar"],
+  ["line", "librarySlideChartLine", "chart-line"],
+  ["area", "librarySlideChartArea", "chart-area"],
+  ["pie", "librarySlideChartPie", "chart-pie"],
+  ["doughnut", "librarySlideChartDoughnut", "donut"],
 ] as const
 
 const shapes = [
@@ -134,20 +135,20 @@ export default function LibrarySlideInsert(props: {
   return <>
     <MenuV2 placement="bottom-start" gutter={5}>
       <MenuV2.Trigger aria-label={t("librarySlideInsertObject")} title={t("librarySlideInsertObject")} disabled={blocked()}>
-        <InsertGlyph path="M3 2.5h10v11H3zM8 5v6m-3-3h6" />
+        <InterfaceIcon name="square-plus" />
       </MenuV2.Trigger>
       <MenuV2.Portal><MenuV2.Content class="web-file-actions-menu wb-library-menu">
         <MenuV2.Sub>
-          <MenuV2.SubTrigger><InsertGlyph path={charts[0][2]} />{t("librarySlideInsertChart")}</MenuV2.SubTrigger>
+          <MenuV2.SubTrigger><InterfaceIcon name={charts[0][2]} />{t("librarySlideInsertChart")}</MenuV2.SubTrigger>
           <MenuV2.Portal><MenuV2.SubContent class="web-file-actions-menu wb-library-menu">
             <For each={charts}>{(chart) => <MenuV2.Item onSelect={() => open(chart[0])}>
-              <InsertGlyph path={chart[2]} />{t(chart[1])}
+              <InterfaceIcon name={chart[2]} />{t(chart[1])}
             </MenuV2.Item>}</For>
           </MenuV2.SubContent></MenuV2.Portal>
         </MenuV2.Sub>
         <MenuV2.Item onSelect={() => open("table")}><WorkbenchIcon name="sheet" size={16} />{t("librarySlideTable")}</MenuV2.Item>
         <MenuV2.Sub>
-          <MenuV2.SubTrigger><InsertGlyph path="M2.5 2.5h7v7h-7zm8.5 3a4 4 0 1 1-5.5 5.5" />{t("librarySlideInsertShape")}</MenuV2.SubTrigger>
+          <MenuV2.SubTrigger><InterfaceIcon name="shapes" />{t("librarySlideInsertShape")}</MenuV2.SubTrigger>
           <MenuV2.Portal><MenuV2.SubContent class="web-file-actions-menu wb-library-menu">
             <For each={shapes}>{(shape) => <MenuV2.Item onSelect={() => addShape(shape)}>
               <InsertGlyph path={shape[2]} />{t(shape[1])}

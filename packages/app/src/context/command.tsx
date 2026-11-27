@@ -3,6 +3,7 @@ import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { type Accessor, createEffect, createMemo, onCleanup, onMount } from "solid-js"
 import { createStore } from "solid-js/store"
 import { makeEventListener } from "@solid-primitives/event-listener"
+import { isDeepEqual } from "remeda"
 import { useLanguage } from "@/context/language"
 import { useSettings } from "@/context/settings"
 import { dict as en } from "@/i18n/en"
@@ -293,23 +294,20 @@ export const { use: useCommand, provider: CommandProvider } = createSimpleContex
       return all
     })
 
+    // Loading history can change which commands are enabled without changing any
+    // persistent metadata. Only write the catalog when its contents change.
+    const catalogEntries = createMemo(() => registered().reduce<CommandCatalog>((acc, opt) => {
+      if (opt.title) acc[actionId(opt.id)] = {
+        title: opt.title,
+        description: opt.description,
+        category: opt.category,
+        keybind: opt.keybind,
+        slash: opt.slash,
+      }
+      return acc
+    }, {}), {} as CommandCatalog, { equals: isDeepEqual })
     createEffect(() => {
-      if (!catalogReady()) return
-
-      setCatalog(
-        registered().reduce((acc, opt) => {
-          const id = actionId(opt.id)
-          if (opt.title)
-            acc[id] = {
-              title: opt.title,
-              description: opt.description,
-              category: opt.category,
-              keybind: opt.keybind,
-              slash: opt.slash,
-            }
-          return acc
-        }, {} as CommandCatalog),
-      )
+      if (catalogReady()) setCatalog(catalogEntries())
     })
 
     const catalogOptions = createMemo(() => Object.entries(catalog).map(([id, meta]) => ({ id, ...meta })))

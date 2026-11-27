@@ -1,3 +1,4 @@
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { createEffect, createMemo, For, onCleanup, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Icon } from "@stodex-ai/ui/icon"
@@ -279,7 +280,7 @@ function SessionTasks(props: {
           <header>
             <h2>{shells.isSuccess ? shells.data.find((s) => s.id === state.shell)?.command : ""}</h2>
             <button aria-label={lang.t("common.close")} onClick={() => set("shell", "")}>
-              ×
+              <InterfaceIcon name="x" size={14} />
             </button>
           </header>
           <Show when={output.error}>

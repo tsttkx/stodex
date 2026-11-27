@@ -90,7 +90,13 @@ function getLastActiveUrl(windowID: string) {
   if (typeof localStorage !== "object") return "/"
   try {
     const value = localStorage.getItem(windowLastActiveUrlKey(windowID))
-    if (value?.startsWith("/") && !value.startsWith("//")) return value
+    if (value?.startsWith("/") && !value.startsWith("//")) {
+      // Reload keeps the current view. A newly opened window starts on chat
+      // even when the last window closed inside a sidebar activity.
+      const navigation = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined
+      if (navigation?.type !== "reload" && new URL(value, location.href).searchParams.has("activity")) return "/"
+      return value
+    }
   } catch {}
   return "/"
 }
@@ -171,6 +177,7 @@ const createPlatform = (windowState: DesktopWindowState): Platform => {
     os,
     version: pkg.version,
     windowID: windowState.id,
+    materialsStorage: window.api.materialsStorage,
 
     async openDirectoryPickerDialog(opts) {
       return window.api.openDirectoryPicker({

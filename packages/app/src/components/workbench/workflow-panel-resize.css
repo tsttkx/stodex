@@ -1,0 +1,17 @@
+.wb-panel-resize { display: contents; }
+.wb-panel-resize > [data-component="resize-handle"][data-edge="start"] {
+  z-index: 12;
+  inset-inline-start: 0;
+  width: 8px;
+  transform: none;
+}
+.wb-panel-resize > [data-component="resize-handle"]::after {
+  inset-inline-start: 0;
+  width: 2px;
+  transform: none;
+  background: var(--studio-accent);
+}
+.wb-panel-resize > [data-component="resize-handle"]:focus-visible {
+  outline: 0;
+}
+.wb-panel-resize > [data-component="resize-handle"]:focus-visible::after { opacity: 1; }

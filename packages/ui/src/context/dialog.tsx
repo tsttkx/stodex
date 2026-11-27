@@ -188,16 +188,15 @@ export function DialogProvider(props: ParentProps) {
 }
 
 export function useDialog() {
+  const dialog = useOptionalDialog()
+  if (!dialog) throw new Error("useDialog must be used within a DialogProvider")
+  return dialog
+}
+
+export function useOptionalDialog() {
   const ctx = useContext(Context)
   const owner = getOwner()
-
-  if (!owner) {
-    throw new Error("useDialog must be used within a DialogProvider")
-  }
-  if (!ctx) {
-    throw new Error("useDialog must be used within a DialogProvider")
-  }
-
+  if (!owner || !ctx) return
   return {
     get active() {
       return ctx.stack().at(-1)

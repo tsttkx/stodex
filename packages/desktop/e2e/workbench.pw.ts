@@ -83,7 +83,7 @@ test("packaged workspace persists pages, graphs and experience through its real 
     await modal.getByRole("textbox").fill("核对 report.md，先准备请求，不自动执行模型。")
     await modal.getByRole("button", { name: "准备会话", exact: false }).click()
     await expect(page.locator('[data-component="prompt-input"]')).toContainText("canvas_workflow_run")
-    const list = await request.get(`${server.url}/web/workbench`, { headers })
+    const list = await request.get(`${server.url}/web/workbench`, { headers, params: { kind: "workflow" } })
     expect(list.ok()).toBe(true)
     const records = (await list.json()) as { items: { id: string; kind: string; title: string }[] }
     expect(records.items.map(item => item.kind)).toEqual(["workflow"])
@@ -95,12 +95,13 @@ test("packaged workspace persists pages, graphs and experience through its real 
     })
     expect((await libraryRecords.json()).items).toEqual(expect.arrayContaining([expect.objectContaining({ title: "工作交付说明" })]))
     const workflow = records.items.find((item) => item.kind === "workflow")!
+    const personalWorkflows = resolve(libraryDirectory, "../workbench")
     const graph = JSON.parse(
-      await readFile(resolve(directory, ".stodex/workspace/items", `${workflow.id}.json`), "utf8"),
+      await readFile(resolve(personalWorkflows, ".stodex/workspace/items", `${workflow.id}.json`), "utf8"),
     ) as { data: { nodes: { prompt: string }[] } }
     expect(graph.data.nodes.some((node) => node.prompt.includes("核对输入资料"))).toBe(true)
     const script = await readFile(
-      resolve(directory, ".stodex/workflows", `studio-native-review-${workflow.id.slice(-8)}.js`),
+      resolve(personalWorkflows, ".stodex/workflows", `studio-native-review-${workflow.id.slice(-8)}.js`),
       "utf8",
     )
     expect(script).toContain(`// Stodex visual workflow ${workflow.id}`)
@@ -109,6 +110,8 @@ test("packaged workspace persists pages, graphs and experience through its real 
     const experiences = page.locator('.wb-page[data-page="experience"]')
     await experiences.locator(".wb-heading").getByRole("button", { name: "记录经验", exact: true }).click()
     await experiences.getByLabel("标题", { exact: true }).fill("交付前打开成品")
+    await experiences.getByLabel("简介", { exact: true }).fill("实际交付的核查方法")
+    await experiences.getByLabel("经验来源", { exact: true }).fill("此次工作台验证")
     await experiences.getByLabel("什么时候用", { exact: true }).fill("生成文档后")
     await experiences.getByLabel("具体做法", { exact: true }).fill("打开导出的文件\n检查排版与内容\n核对交付路径")
     await experiences.getByLabel("例外与限制", { exact: true }).fill("程序代码需要实际运行测试")
@@ -116,12 +119,68 @@ test("packaged workspace persists pages, graphs and experience through its real 
     await experiences.getByRole("button", { name: "保存", exact: true }).click()
     await expect(experiences.locator(".wb-detail-toolbar [role=status]")).toHaveText("已保存")
     await captureLibraryWindow(app, info.outputPath("native-workspace-experience.png"))
+    const back = experiences.locator(".wb-detail-back")
+    const card = experiences.locator(".wb-item").filter({ hasText: "交付前打开成品" })
+    await test.step("工作经验 · 按状态筛选、按名称搜索并重新打开", async () => {
+      await back.click()
+      for (const [label, count] of [["待整理", 0], ["已停用", 0], ["已整理", 1], ["全部", 1]] as const) {
+        await experiences.getByRole("button", { name: label, exact: true }).click()
+        await expect(card).toHaveCount(count)
+      }
+      const search = experiences.locator(".wb-search input")
+      await search.fill("没有对应的条目")
+      await expect(card).toHaveCount(0)
+      await search.fill("交付")
+      await card.click()
+      await expect(experiences.getByLabel("经验来源", { exact: true })).toHaveValue("此次工作台验证")
+      await experiences.getByRole("combobox").selectOption("inactive")
+      await experiences.getByRole("button", { name: "保存", exact: true }).click()
+      await expect(experiences.locator(".wb-detail-toolbar [role=status]")).toHaveText("已保存")
+    })
+    await test.step("工作经验 · 打开来源会话", async () => {
+      await experiences.locator(".wb-experience-editor").getByRole("button", { name: /打开来源会话/ }).click()
+      await expect(page.locator('[data-component="session-conversation"]')).toBeVisible()
+      await expect.poll(() => page.evaluate(() =>
+        localStorage.getItem("stodex.desktop.window.desktop-workbench-test.last-active-url")
+      )).toContain("/session/" + session.id)
+    })
+    await page.locator('[data-action="activity-experience"]').click()
+    if (await back.isVisible()) await back.click()
+    await test.step("工作经验 · 从自动记忆导入，保存并核对来源", async () => {
+      const panel = await request.get(server.url + "/web/memory", { headers })
+      expect(panel.ok()).toBe(true)
+      const folder = (await panel.json()).folders.find((entry: {scope: string}) => entry.scope === "auto")
+      expect(resolve(folder.path).toLowerCase()).toContain(resolve(info.outputDir).toLowerCase() + "\\")
+      await mkdir(folder.path, { recursive: true })
+      await writeFile(resolve(folder.path, "experience-check.md"), "# 导入的交付经验\n\n打开文件核对输出。")
+      await experiences.getByRole("button", { name: /整理已有记忆/ }).click()
+      const modal = page.getByRole("dialog", { name: "已有记忆" })
+      await modal.getByRole("button", { name: /Auto-memory/ }).click()
+      await modal.getByRole("button", { name: "experience-check.md", exact: true }).click()
+      await expect(experiences.getByLabel("标题", { exact: true })).toHaveValue("导入的交付经验")
+      await expect(experiences.getByLabel("经验来源", { exact: true })).toHaveValue(/experience-check\.md$/)
+      await experiences.getByRole("button", { name: "保存", exact: true }).click()
+      await expect(experiences.locator(".wb-detail-toolbar [role=status]")).toHaveText("已保存")
+    })
+    await test.step("工作经验 · 在会话中引用经验", async () => {
+      await experiences.getByRole("button", { name: /在会话中使用/ }).click()
+      const dialog = page.getByRole("dialog")
+      await dialog.getByRole("textbox").fill("按这条经验检查交付物")
+      await dialog.getByRole("button", { name: /准备会话/ }).click()
+      await expect(page.locator('[data-component="prompt-input"][contenteditable=true]')).toContainText("按这条经验检查交付物")
+    })
+    await page.locator('[data-action="activity-experience"]').click()
+    if (await back.isVisible()) await back.click()
+    await test.step("工作经验 · 从当前会话准备提炼", async () => {
+      await experiences.getByRole("button", { name: /从当前会话提炼/ }).click()
+      await expect(page.locator('[data-component="prompt-input"][contenteditable=true]')).toContainText("提炼一条有来源的工作经验")
+    })
     await page.locator('[data-action="activity-settings"]').click()
     await expect(page.locator(".settings-v2-page")).toBeVisible()
     await captureLibraryWindow(app, info.outputPath("native-workspace-settings.png"))
-    await page.locator('[data-action="activity-tasks"]').click()
-    await expect(page.locator('.activity-page[data-page="tasks"]')).toBeVisible()
-    await captureLibraryWindow(app, info.outputPath("native-workspace-tasks.png"))
+    await page.locator('[data-action="activity-plugins"]').click()
+    await expect(page.locator('[data-component="plugin-market"]')).toBeVisible()
+    await captureLibraryWindow(app, info.outputPath("native-workspace-plugins.png"))
     await page.keyboard.press("Control+,")
     await expect(page.locator(".settings-v2-page")).toBeVisible()
     expect(errors).toEqual([])

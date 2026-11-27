@@ -9,6 +9,8 @@ import {
 
 import * as ConfigPaths from "@/config/paths"
 import { Global } from "@stodex-ai/core/global"
+import { PersonalManifest, personalPluginId } from "@stodex-ai/core/plugin/marketplace"
+import { Schema } from "effect"
 import { ConfigDirectory } from "@stodex-ai/core/config/directory"
 import { Filesystem } from "@/util/filesystem"
 import { Flock } from "@stodex-ai/core/util/flock"
@@ -37,6 +39,7 @@ export type PatchDeps = {
 
 export type PatchInput = {
   spec: string
+  marketplace?: string
   targets: Target[]
   force?: boolean
   global?: boolean
@@ -144,6 +147,9 @@ function hasMainTarget(pkg: Record<string, unknown>) {
 }
 
 function packageTargets(pkg: { json: Record<string, unknown>; dir: string; pkg: string }) {
+  if (personalPluginId(Global.make().data, pkg.dir)) {
+    return Schema.is(PersonalManifest)(pkg.json) ? [{ kind: "server" } satisfies Target] : []
+  }
   const spec =
     typeof pkg.json.name === "string" && pkg.json.name.trim().length > 0 ? pkg.json.name.trim() : path.basename(pkg.dir)
   const targets: Target[] = []
@@ -185,6 +191,7 @@ function patchPluginList(
   spec: string,
   next: unknown,
   force = false,
+  marketplace?: string,
 ): { mode: Mode; text: string } {
   const pkg = parsePluginSpecifier(spec).pkg
   const rows = (list ?? []).map((item, i) => ({
@@ -195,6 +202,7 @@ function patchPluginList(
   const dup = rows.filter((item) => {
     if (!item.spec) return false
     if (item.spec === spec) return true
+    if (marketplace && Array.isArray(item.item) && item.item[1]?.marketplace === marketplace) return true
     if (item.spec.startsWith("file://")) return false
     return parsePluginSpecifier(item.spec).pkg === pkg
   })
@@ -212,7 +220,7 @@ function patchPluginList(
     }
   }
 
-  if (!force) {
+  if (!force && !marketplace) {
     return {
       mode: "noop",
       text,
@@ -343,7 +351,7 @@ function patchName(kind: Kind): "stodex" | "tui" {
   return "tui"
 }
 
-async function patchOne(dir: string, target: Target, spec: string, force: boolean, dep: PatchDeps): Promise<PatchOne> {
+async function patchOne(dir: string, target: Target, spec: string, force: boolean, dep: PatchDeps, marketplace?: string): Promise<PatchOne> {
   const name = patchName(target.kind)
   await using _ = await Flock.acquire(`plug-config:${Filesystem.resolve(path.join(dir, name))}`)
 
@@ -397,7 +405,17 @@ async function patchOne(dir: string, target: Target, spec: string, force: boolea
 
   const list = pluginList(data)
   const item = target.opts ? ([spec, target.opts] as const) : spec
-  const out = patchPluginList(text, list, spec, item, force)
+  let restored = text
+  if (Array.isArray(data.disabled_plugins)) {
+    for (let index = data.disabled_plugins.length - 1; index >= 0; index--) {
+      const parked = data.disabled_plugins[index]
+      if (pluginSpec(parked) === spec || target.opts?.marketplace && Array.isArray(parked) && parked[1]?.marketplace === target.opts.marketplace)
+        restored = patch(restored, ["disabled_plugins", index], undefined)
+    }
+  }
+  const previous = Array.isArray(data.disabled_plugins) && data.disabled_plugins.find(row => pluginSpec(row) === spec)
+  const out = patchPluginList(restored, list, spec, previous || item, force, marketplace)
+  if (restored !== text && out.mode === "noop") out.mode = "replace"
   if (out.mode === "noop") {
     return {
       ok: true,
@@ -436,7 +454,7 @@ export async function patchPluginConfig(input: PatchInput, dep: PatchDeps = defa
   const dir = patchDir(input)
   const items: PatchItem[] = []
   for (const target of input.targets) {
-    const hit = await patchOne(dir, target, input.spec, Boolean(input.force), dep)
+    const hit = await patchOne(dir, target, input.spec, Boolean(input.force), dep, input.marketplace)
     if (!hit.ok) {
       return {
         ...hit,

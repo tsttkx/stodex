@@ -10,6 +10,7 @@ import { Font } from "@stodex-ai/ui/font"
 import { Splash } from "@stodex-ai/ui/logo"
 import { ThemeProvider } from "@stodex-ai/ui/theme/context"
 import { MetaProvider } from "@solidjs/meta"
+import { makeEventListener } from "@solid-primitives/event-listener"
 import { type BaseRouterProps, Navigate, Route, Router, useNavigate, useParams, useSearchParams } from "@solidjs/router"
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query"
 import { Effect } from "effect"
@@ -78,9 +79,9 @@ function WebStart() {
   const settings = useSettings()
   const navigate = useNavigate()
   const [query] = useSearchParams<{ activity?: string }>()
-  const scopedPage = () => ["agents", "workflows", "experience"].includes(query.activity ?? "")
+  const scopedPage = () => query.activity === "project-agents"
   const standalone = () => settings.general.newLayoutDesigns() &&
-    (scopedPage() || ["library", "tasks", "session-tasks", "usage", "stats", "status"].includes(query.activity ?? ""))
+    (scopedPage() || ["agents", "settings", "plugins", "workflows", "experience", "library", "tasks", "session-tasks", "usage", "stats", "status"].includes(query.activity ?? ""))
   const visited = createMemo<boolean>((previous) => previous || (standalone() && scopedPage()), false)
   createEffect(() => {
     if (standalone() || !tabs.ready()) return
@@ -477,6 +478,13 @@ function DraftProviders(props: ParentProps) {
 }
 
 export function AppBaseProviders(props: ParentProps<{ locale?: Locale }>) {
+  // Give the browser's open picker the first Escape, including inside a modal or editor.
+  if (CSS.supports("selector(select:open)")) {
+    makeEventListener(window, "keydown", event => {
+      if (event.key === "Escape" && !event.isComposing && document.querySelector("select:open"))
+        event.stopImmediatePropagation()
+    }, { capture: true })
+  }
   return (
     <MetaProvider>
       <Font />

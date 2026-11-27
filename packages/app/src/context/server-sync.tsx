@@ -27,7 +27,8 @@ import { formatServerError } from "@/utils/server-errors"
 import { queryOptions, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/solid-query"
 import { createRefreshQueue } from "./global-sync/queue"
 import { createVcsRefresh, refreshesVcs } from "./global-sync/vcs"
-import { directoryKey } from "./global-sync/utils"
+import { directoryKey, normalizeProviderList } from "./global-sync/utils"
+import { createProviderQueryRefresh } from "./global-sync/provider-queries"
 import { PathKey } from "@/utils/path-key"
 import { createDirSyncContext } from "./directory-sync"
 import { createSimpleContext } from "@stodex-ai/ui/context"
@@ -120,9 +121,11 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
 
   const queryOptionsApi = makeQueryOptionsApi(serverSDK.scope, () => serverSDK.client, sdkFor)
 
+  const providerList = queryOptionsApi.providers(null)
   const [configQuery, providerQuery, pathQuery] = useQueries(() => ({
-    queries: [queryOptionsApi.globalConfig(), queryOptionsApi.providers(null), queryOptionsApi.path(null)],
+    queries: [queryOptionsApi.globalConfig(), { queryKey: providerList.queryKey, queryFn: providerList.queryFn }, queryOptionsApi.path(null)],
   }))
+  const globalProviders = createMemo(() => providerQuery.data && normalizeProviderList(providerQuery.data))
 
   const [globalStore, setGlobalStore] = createStore<GlobalStore>({
     get ready() {
@@ -138,7 +141,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     get provider() {
       const EMPTY = { all: new Map(), connected: [], default: {} }
       if (providerQuery.isLoading) return EMPTY
-      return providerQuery.data ?? EMPTY
+      return globalProviders() ?? EMPTY
     },
     get config() {
       if (configQuery.isLoading) return {}
@@ -150,6 +153,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
   })
 
   const queryClient = useQueryClient()
+  const providerQueries = createProviderQueryRefresh(queryClient, serverSDK.scope)
 
   let bootedAt = 0
   let bootingRoot = false
@@ -415,6 +419,16 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     return promise
   }
 
+  async function refreshAgents() {
+    await queryClient.invalidateQueries({
+      predicate: query => query.queryKey[0] === serverSDK.scope && query.queryKey[2] === "agents",
+      refetchType: "none",
+    })
+    await Promise.allSettled(Object.entries(children.children).filter(([key]) => children.queriesEnabled(key)).map(async ([key, child]) => {
+      const data = await queryClient.fetchQuery(queryOptionsApi.agents(directoryKey(key)))
+      if (children.children[key] === child) child[1]("agent", data)
+    }))
+  }
   const unsub = serverSDK.event.listen((e) => {
     const directory = e.name
     const key = directoryKey(directory)
@@ -424,6 +438,10 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     session.apply(event)
 
     if (directory === "global") {
+      if (event.type === "global.agents.updated") {
+        void refreshAgents()
+        return
+      }
       applyGlobalEvent({
         event,
         project: globalStore.project,
@@ -436,7 +454,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
       if (event.type === "server.connected" || event.type === "global.disposed") {
         if (recent) return
         for (const directory of Object.keys(children.children)) {
-          queue.push(directory)
+          if (children.queriesEnabled(directory)) queue.push(directory)
         }
         if (isWebInterface(platform)) session.reconnect()
       }
@@ -444,7 +462,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     }
 
     const existing = children.children[key]
-    if (!existing) return
+    if (!existing || !children.queriesEnabled(key)) return
     children.mark(key)
     const [store, setStore] = existing
     if (refreshesVcs(event)) vcs.push(directory)
@@ -508,14 +526,12 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
 
   const updateConfigMutation = useMutation(() => ({
     mutationFn: (config: Config) => serverSDK.client.global.config.update({ config }),
-    onSuccess: () => {
-      bootstrap.refetch()
-      // Invalidate all provider queries so newly configured custom providers
-      // appear immediately in the available provider list across all directories.
-      queryClient.invalidateQueries({ queryKey: [serverSDK.scope, null, "providers"] })
-      queryClient.invalidateQueries({
-        predicate: (query) => query.queryKey[0] === serverSDK.scope && query.queryKey[2] === "providers",
-      })
+    onSuccess: (result, config) => {
+      if (result.error || !result.data) return
+      queryClient.setQueryData(queryOptionsApi.globalConfig().queryKey, result.data)
+      const modelSettings = new Set(["provider", "models", "model", "small_model", "enabled_providers", "disabled_providers"])
+      if (!Object.keys(config).every((key) => modelSettings.has(key))) void bootstrap.refetch()
+      if (Object.keys(config).some((key) => modelSettings.has(key))) void providerQueries.invalidate()
     },
   }))
 
@@ -529,6 +545,13 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
       return globalStore.error
     },
     child: children.child,
+    observeProviderDirectory: providerQueries.observe,
+    providerCatalog: {
+      get data() { return providerQuery.data },
+      get loading() { return providerQuery.isFetching },
+      get error() { return providerQuery.error },
+      refresh: () => providerQuery.refetch({ cancelRefetch: false, throwOnError: true }),
+    },
     peek: children.peek,
     cachedPath(directory: string) {
       // ServerSync owns its cache; a nested QueryProvider may use another client.

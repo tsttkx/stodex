@@ -4,12 +4,12 @@
 .web-history-head {
   position: absolute;
   inset: 0 0 auto;
-  padding-top: 50px;
+  padding-top: 8px;
   pointer-events: none;
 }
 .web-history-head [data-slot="session-history-loading"] {
   position: sticky;
-  top: 50px;
+  top: 8px;
   margin-inline: auto;
   width: 16px;
   height: 16px;

@@ -45,6 +45,7 @@ export function createChildStoreManager(input: {
   const disposers = new Map<string, () => void>()
   const mcpDirectories = new Set<string>()
   const mcpToggles = new Map<string, (enabled: boolean) => void>()
+  const readQueries = new Map<string, { enabled: () => boolean; activate: () => void }>()
 
   const markKey = (key: DirectoryKey) => {
     if (!key) return
@@ -118,6 +119,7 @@ export function createChildStoreManager(input: {
     lifecycle.delete(key)
     mcpDirectories.delete(key)
     mcpToggles.delete(key)
+    readQueries.delete(key)
     const dispose = disposers.get(key)
     if (dispose) {
       dispose()
@@ -145,7 +147,7 @@ export function createChildStoreManager(input: {
     }
   }
 
-  function ensureChild(directory: string) {
+  function ensureChild(directory: string, metadataOnly = false) {
     const key = directoryKey(directory)
     if (!key) console.error("No directory provided")
     if (!children[key]) {
@@ -182,9 +184,12 @@ export function createChildStoreManager(input: {
           const initialMeta = meta[0].value
           const initialIcon = icon[0].value
           const [mcpEnabled, setMcpEnabled] = createSignal(false)
+          const [queriesEnabled, setQueriesEnabled] = createSignal(!metadataOnly)
+          readQueries.set(key, { enabled: queriesEnabled, activate: () => setQueriesEnabled(true) })
 
-          const pathQuery = useQuery(() => input.queryOptions.path(key))
+          const pathQuery = useQuery(() => ({ ...input.queryOptions.path(key), enabled: queriesEnabled() }))
           const directoryAvailable = () =>
+            queriesEnabled() &&
             !pathQuery.isLoading &&
             !!pathQuery.data &&
             (!pathQuery.data.directoryStatus || pathQuery.data.directoryStatus === "available")
@@ -199,7 +204,8 @@ export function createChildStoreManager(input: {
           const lspQuery = useQuery(() => ({ ...input.queryOptions.lsp(key), enabled: directoryAvailable() }))
           const providerQuery = useQuery(() => ({
             ...input.queryOptions.providers(key),
-            enabled: directoryAvailable() || (!pathQuery.isLoading && pathQuery.data?.directoryStatus === "missing"),
+            enabled: directoryAvailable() ||
+              (queriesEnabled() && !pathQuery.isLoading && pathQuery.data?.directoryStatus === "missing"),
           }))
           const referenceQuery = useQuery(() => ({
             ...input.queryOptions.references(key),
@@ -296,6 +302,7 @@ export function createChildStoreManager(input: {
 
       runWithOwner(input.owner, init)
     }
+    if (!metadataOnly) readQueries.get(key)?.activate()
     markKey(key)
     const childStore = children[key]
     if (!childStore) throw new Error(input.translate("error.childStore.storeCreateFailed"))
@@ -304,8 +311,9 @@ export function createChildStoreManager(input: {
 
   function child(directory: string, options: ChildOptions = {}) {
     const key = directoryKey(directory)
-    const childStore = ensureChild(directory)
+    const childStore = ensureChild(directory, options.metadataOnly)
     pinForOwner(key)
+    if (options.metadataOnly) return childStore
     if (options.mcp) enableMcp(directory, key, childStore)
     const shouldBootstrap = options.bootstrap ?? true
     if (shouldBootstrap && childStore[0].status === "loading") {
@@ -316,7 +324,8 @@ export function createChildStoreManager(input: {
 
   function peek(directory: string, options: ChildOptions = {}) {
     const key = directoryKey(directory)
-    const childStore = ensureChild(directory)
+    const childStore = ensureChild(directory, options.metadataOnly)
+    if (options.metadataOnly) return childStore
     if (options.mcp) enableMcp(directory, key, childStore)
     const shouldBootstrap = options.bootstrap ?? true
     if (shouldBootstrap && childStore[0].status === "loading") {
@@ -347,7 +356,7 @@ export function createChildStoreManager(input: {
 
   function projectMeta(directory: string, patch: ProjectMeta) {
     const key = directoryKey(directory)
-    const [store, setStore] = ensureChild(directory)
+    const [store, setStore] = ensureChild(directory, true)
     const cached = metaCache.get(key)
     if (!cached) return
     const previous = store.projectMeta ?? {}
@@ -365,7 +374,7 @@ export function createChildStoreManager(input: {
 
   function projectIcon(directory: string, value: string | undefined) {
     const key = directoryKey(directory)
-    const [store, setStore] = ensureChild(directory)
+    const [store, setStore] = ensureChild(directory, true)
     const cached = iconCache.get(key)
     if (!cached) return
     if (store.icon === value) return
@@ -375,6 +384,7 @@ export function createChildStoreManager(input: {
 
   return {
     children,
+    queriesEnabled: (directory: string) => readQueries.get(directoryKey(directory))?.enabled() === true,
     ensureChild,
     child,
     peek,

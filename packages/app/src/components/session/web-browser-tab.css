@@ -103,14 +103,14 @@
   display: grid;
   padding: 5px;
   border: 1px solid var(--border-weaker-base);
-  border-radius: 12px;
+  border-radius: var(--menu-surface-radius);
   background: var(--v2-background-bg-base);
   box-shadow: 0 5px 18px #0002;
 }
 .sidebar-browser-menu :is(button, a) {
   text-align: start;
   padding: 6px 10px;
-  border-radius: 6px;
+  border-radius: var(--menu-item-radius);
   font-size: 12px;
   color: var(--text-base);
 }

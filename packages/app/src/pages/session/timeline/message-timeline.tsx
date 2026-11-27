@@ -1,4 +1,7 @@
+import { DisclosurePanel } from "@/components/disclosure-panel"
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import {
+  batch,
   createEffect,
   createMemo,
   createSignal,
@@ -8,6 +11,7 @@ import {
   onCleanup,
   onMount,
   Show,
+  untrack,
   type Accessor,
   type JSX,
 } from "solid-js"
@@ -95,10 +99,11 @@ import { filterVirtualIndexes } from "./virtual-items"
 import { observeTimelineOffset } from "./observe-offset"
 import { same } from "@/utils/same"
 import { WebPromptRail } from "./web-prompt-rail"
+import { createResponseFeedback, WebResponseActions, WebUserMessageActions } from "./web-response-actions"
 import { firstReplyText, isIndexedPrompt, readOlderPrompts } from "./web-prompt-index"
 import "@/components/web-loading-ring.css"
 import { WebContextGroup, WebImageActivity, WebProcessGroup, WebThinkingStep, WebToolStep } from "./web-process-group"
-import { isWebCompactionContext, isWebMemoryNotification, webMemoryUpdate } from "./web-process-rows"
+import { isWebCompactionContext, isWebMemoryNotification } from "./web-process-rows"
 import { partTextKey } from "@stodex-ai/session-ui/message-part-text"
 import { isSentImage } from "./web-tool-files"
 
@@ -114,11 +119,14 @@ const isAssistantRow = (row: TimelineRow.TimelineRow) =>
   row._tag !== "TurnGap" && row._tag !== "CommentStrip" && row._tag !== "UserMessage" && row._tag !== "TurnDivider"
 
 const timelineFallbackItemSize = 60
-const historyGutter = 224
+// Enough room for the 16px loading ring and 8px on each side.
+const historyGutter = 32
+type ReadingPosition = { key: VirtualItem["key"]; top: number; offset: number }
 const timelineCache = new Map<
   string,
   {
     measurements: VirtualItem[]
+    reading?: ReadingPosition
     toolOpen: Record<string, boolean | undefined>
     replySpace?: { messageID: string; size: number; height?: number }
   }
@@ -150,6 +158,24 @@ function TimelineDiffSummaryRow(props: {
   const overflow = createMemo(() => Math.max(0, props.diffs.length - maxFiles))
   const pending = () => props.diffs.some((diff) => diff.pending)
   const visible = createMemo(() => (showAll() ? props.diffs : props.diffs.slice(0, maxFiles)))
+
+  const fileRow = (diff: SummaryDiff) => (
+    <button
+      type="button"
+      data-slot="session-turn-diff-trigger"
+      disabled={pending()}
+      title={diff.file}
+      onClick={() => props.onOpenReview?.(diff.file)}
+    >
+      <span data-slot="session-turn-diff-path">
+        <span data-slot="session-turn-diff-directory">{/[\\/]/.test(diff.file) ? `\u202A${getDirectory(diff.file)}\u202C` : ""}</span>
+        <span data-slot="session-turn-diff-filename">{getFilename(diff.file)}</span>
+      </span>
+      <span data-slot="session-turn-diff-meta">
+        <Show when={!diff.pending}><DiffChanges changes={diff} /></Show>
+      </span>
+    </button>
+  )
 
   if (props.web)
     return (
@@ -188,19 +214,7 @@ function TimelineDiffSummaryRow(props: {
             <Show when={props.onUndo}>
               <button type="button" onClick={props.onUndo}>
                 {language.t("command.session.undo")}{" "}
-                <svg
-                  width="14"
-                  height="14"
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.1"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M5 3 2 6l3 3M2 6h7a4 4 0 0 1 0 8H7" />
-                </svg>
+                <InterfaceIcon name="undo-2" size={14} />
               </button>
             </Show>
             <button type="button" class="web-change-summary" disabled={pending()} onClick={() => props.onOpenReview?.(props.diffs[0]?.file)}>
@@ -210,25 +224,12 @@ function TimelineDiffSummaryRow(props: {
         </div>
         <Show when={props.diffs.length > 1}>
           <div data-component="session-turn-diffs-content">
-            <For each={visible()}>
-              {(diff) => (
-                <button
-                  type="button"
-                  data-slot="session-turn-diff-trigger"
-                  disabled={pending()}
-                  title={diff.file}
-                  onClick={() => props.onOpenReview?.(diff.file)}
-                >
-                  <span data-slot="session-turn-diff-path">
-                    <span data-slot="session-turn-diff-directory">{`\u202A${getDirectory(diff.file)}\u202C`}</span>
-                    <span data-slot="session-turn-diff-filename">{getFilename(diff.file)}</span>
-                  </span>
-                  <span data-slot="session-turn-diff-meta">
-                    <Show when={!diff.pending}><DiffChanges changes={diff} /></Show>
-                  </span>
-                </button>
-              )}
-            </For>
+            <For each={props.diffs.slice(0, maxFiles)}>{fileRow}</For>
+            <Show when={overflow() > 0}>
+              <DisclosurePanel open={showAll()}>
+                <For each={props.diffs.slice(maxFiles)}>{fileRow}</For>
+              </DisclosurePanel>
+            </Show>
             <Show when={overflow() > 0}>
               <button
                 type="button"
@@ -239,20 +240,7 @@ function TimelineDiffSummaryRow(props: {
                 {showAll()
                   ? i18n.t("ui.sessionTurn.diffs.showLess")
                   : language.t("web.changes.moreFiles", { count: overflow() })}
-                <svg
-                  width="16"
-                  height="16"
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.5"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  classList={{ "rotate-180": showAll() }}
-                  aria-hidden="true"
-                >
-                  <path d="m4 6 4 4 4-4" />
-                </svg>
+                <InterfaceIcon name="chevron-down" classList={{ "rotate-180": showAll() }} />
               </button>
             </Show>
           </div>
@@ -349,7 +337,26 @@ function TimelineDiffView(props: { diff: SummaryDiff }) {
   )
 }
 
+export type TimelineViewport = (el: HTMLElement) => {
+  height: number
+  contentHeight: number
+  scrollRange: number
+  offset: number
+} | undefined
+
+export type TimelineControls = {
+  content: HTMLDivElement
+  initiallyPaused?: boolean
+  reveal: (id: string) => boolean
+  end: () => void
+  capture: () => void
+  restore: (done: boolean) => void
+  viewport: TimelineViewport
+}
+
 export function MessageTimeline(props: {
+  sessionID: string
+  hasMessageTarget: () => boolean
   actions?: UserActions
   onOpenReview?: (file?: string, turn?: { messageID: string; diffs: SummaryDiff[] }) => void
   floatingComposerChanges?: boolean
@@ -359,25 +366,21 @@ export function MessageTimeline(props: {
   onOpenAgent?: (id: string) => void
   canvasItems?: () => readonly { id: string; at: number }[]
   renderCanvas?: (id: string, open: Accessor<boolean>, change: (open: boolean) => void) => JSX.Element
-  setScrollRef: (el: HTMLDivElement | undefined) => void
+  bindViewport: (el: HTMLDivElement, controls: TimelineControls | undefined) => void
   onScheduleScrollState: (el: HTMLDivElement) => void
-  onAutoScrollHandleScroll: () => void
+  onAutoScrollHandleScroll: (top: number) => void
   onMarkScrollGesture: (target?: EventTarget | null) => void
   hasScrollGesture: () => boolean
   onUserScroll: () => void
-  onHistoryScroll: (manual?: boolean, towardHistory?: boolean) => void
+  onHistoryScroll: (manual?: boolean, towardHistory?: boolean, top?: number) => void
   onAutoScrollInteraction: (event: MouseEvent) => void
   onPauseAutoScroll: () => void
   shouldAnchorBottom: () => boolean
   centered: boolean
-  setContentRef: (el: HTMLDivElement) => void
   userMessages: UserMessage[]
   promptLabel: (id: string, parts?: PartType[]) => string
   onSelectPrompt: (id: string) => void
   anchor: (id: string) => string
-  setRevealMessage?: (fn: (id: string) => void) => void
-  setScrollToEnd?: (fn: () => void) => void
-  setHistoryAnchor?: (handlers: { capture: () => void; restore: (done: boolean) => void }) => void
 }) {
   let touchGesture: number | undefined
 
@@ -394,11 +397,13 @@ export function MessageTimeline(props: {
   const ownerSessionKey = sessionKey()
   const cached = timelineCache.get(ownerSessionKey)
   const initialMeasurements = cached?.measurements
-  const coldBottomMount = !initialMeasurements?.length && props.shouldAnchorBottom()
   const platform = usePlatform()
 
   const [listRoot, setListRoot] = createSignal<HTMLDivElement>()
-  const sessionID = createMemo(() => params.id)
+  // This instance and its size cache belong to the keyed transcript, including
+  // during the router transition that is preparing its replacement.
+  const sessionID = () => props.sessionID
+  const feedback = createResponseFeedback(() => serverSDK().scope, () => sdk().directory, sessionID)
   const sessionStatus = createMemo(() => {
     const id = sessionID()
     if (!id) return idle
@@ -460,6 +465,9 @@ export function MessageTimeline(props: {
     return language.t("command.session.new")
   })
   const webLayout = () => isWebInterface(platform) && settings.general.newLayoutDesigns()
+  const initialReading = webLayout() && !props.hasMessageTarget() ? cached?.reading : undefined
+  let reading = initialReading
+  let restoredReading = false
   const compaction = createMemo(() => {
     const id = sessionID()
     const value = webLayout() && id ? sync().data.session_compaction?.[id] : undefined
@@ -488,6 +496,7 @@ export function MessageTimeline(props: {
     status: sessionStatus,
     showReasoningSummaries: settings.general.showReasoningSummaries,
     groupProcess: webLayout,
+    directory: () => sdk().directory,
     compacting,
     canvasItems: props.canvasItems,
     savedRecap: (id) => {
@@ -584,9 +593,19 @@ export function MessageTimeline(props: {
   let prependAnchor: { key: string; offset: number } | undefined
   let prependAnchorFrame: number | undefined
   const [prepend, setPrepend] = createStore({ loading: false, indicator: false })
+  let overscanFrame: number | undefined
+  const [renderOverscan, setRenderOverscan] = createSignal(webLayout() ? 3 : 20)
+  const fillOverscan = () => {
+    if (overscanFrame !== undefined || renderOverscan() >= 20) return
+    overscanFrame = requestAnimationFrame(() => {
+      overscanFrame = undefined
+      setRenderOverscan(size => Math.min(20, size + 2))
+      fillOverscan()
+    })
+  }
   const clearPrependAnchor = () => {
     firstReadingTurn = undefined
-    setPrepend({ loading: false, indicator: false })
+    if (prepend.loading || prepend.indicator) setPrepend({ loading: false, indicator: false })
     prependAnchor = undefined
     if (prependAnchorFrame === undefined) return
     cancelAnimationFrame(prependAnchorFrame)
@@ -660,7 +679,6 @@ export function MessageTimeline(props: {
   }
 
   const [toolOpen, setToolOpen] = createStore<Record<string, boolean | undefined>>(cached?.toolOpen ?? {})
-  const [renderOverscan, setRenderOverscan] = createSignal(initialMeasurements?.length || coldBottomMount ? 6 : 20)
   const itemKey = createMemo(() => {
     const rows = timelineRows()
     return (index: number) => (rows[index] ? TimelineRow.key(rows[index]) : `removed:${index}`)
@@ -668,12 +686,34 @@ export function MessageTimeline(props: {
   let resizePinnedIndexes: number[] = []
   let resizePinFrame: number | undefined
   let virtualContent: HTMLDivElement | undefined
+  let pendingMeasureScroll: (() => void) | undefined
+  let measureScrollFrame: number | undefined
+  let observedOffset = 0
+  let publishOffset: ((offset: number, scrolling: boolean) => void) | undefined
+  const flushMeasureScroll = () => {
+    if (measureScrollFrame !== undefined) cancelAnimationFrame(measureScrollFrame)
+    measureScrollFrame = undefined
+    const write = pendingMeasureScroll
+    pendingMeasureScroll = undefined
+    write?.()
+  }
   const virtualizer = createVirtualizer<HTMLDivElement, HTMLDivElement>({
     get count() {
       return timelineRows().length
     },
     getScrollElement: () => listRoot() ?? null,
-    observeElementOffset: observeTimelineOffset,
+    observeElementOffset: (instance, notify) => {
+      const publish = (offset: number, scrolling: boolean) => {
+        observedOffset = offset
+        notify(offset, scrolling)
+      }
+      publishOffset = publish
+      const detach = observeTimelineOffset(instance, publish, handleListScroll)
+      return () => {
+        if (publishOffset === publish) publishOffset = undefined
+        detach?.()
+      }
+    },
     onChange: (instance) => {
       const range = instance.range
       if (!webLayout()) return
@@ -687,22 +727,64 @@ export function MessageTimeline(props: {
       }
       setReadingTurns(ids)
     },
-    initialOffset: () => (props.shouldAnchorBottom() ? Number.MAX_SAFE_INTEGER : 0),
+    initialOffset: () => webLayout()
+      ? initialReading?.offset ?? (props.hasMessageTarget() ? 0 : Number.MAX_SAFE_INTEGER)
+      : props.shouldAnchorBottom() ? Number.MAX_SAFE_INTEGER : 0,
     initialMeasurementsCache: initialMeasurements,
     estimateSize: (index) => {
       if (!webLayout()) return timelineFallbackItemSize
-      const tag = timelineRows()[index]?._tag
+      const row = timelineRows()[index]
+      const tag = row?._tag
       if (tag === "TurnGap") return 24
       if (tag === "CanvasWorkflow") return 36
+      if (row?._tag === "AssistantPart" && row.group.type === "part") {
+        const ref = row.group.ref
+        const part = untrack(() => getMsgPart(ref.messageID, ref.partID))
+        if (part?.type === "text") {
+          // Treating a multi-line table or code block as a single line mounts
+          // several screens of replies before ResizeObserver can correct the range.
+          const text = untrack(() => part.text).slice(0, 4096)
+          const lines = text.split("\n", 40).length
+          return Math.max(timelineFallbackItemSize, 16 + lines * 24)
+        }
+      }
       return tag === "Thinking" || tag === "Footer" ? 48 : timelineFallbackItemSize
     },
     // Document-flow rows retain fractional heights, including at browser zoom levels.
-    measureElement: (element, entry, instance) =>
-      entry?.borderBoxSize?.[0]?.blockSize ?? measureElement(element, entry, instance),
+    measureElement: (element, entry, instance) => {
+      const size = entry?.borderBoxSize?.[0]?.blockSize
+      if (size !== undefined) return size
+      if (!entry && webLayout() && instance.scrollRect?.height) {
+        // Row mounts can precede the native scroll event. Use the measured or estimated size
+        // until the observer delivers the actual box before paint, even in that first frame.
+        const index = instance.indexFromElement(element)
+        return instance.itemSizeCache.get(instance.options.getItemKey(index)) ?? instance.options.estimateSize(index)
+      }
+      return measureElement(element, entry, instance)
+    },
     scrollToFn: (offset, options, instance) => {
-      // Expose the computed range before core writes an anchor correction so the browser does not clamp it to the old height.
-      if (virtualContent) virtualContent.style.height = `${instance.getTotalSize()}px`
-      elementScroll(offset, options, instance)
+      // Prepending a page has already changed the virtual range. Commit its new
+      // extent and native offset together, before that range can be painted.
+      const height = instance.scrollRect?.height
+      const jump = webLayout() && height && Math.abs(offset + (options.adjustments ?? 0) - observedOffset) >= height
+      if (!webLayout() || !virtualContent || options.behavior !== undefined || options.adjustments === undefined || jump) {
+        pendingMeasureScroll = undefined
+        const extent = `${instance.getTotalSize()}px`
+        if (virtualContent && virtualContent.style.height !== extent) virtualContent.style.height = extent
+        elementScroll(offset, options, instance)
+        // A rail jump or a large prepend can leave the entire painted range.
+        // Publish the actual clamped offset in the same turn as the native write.
+        if (jump && options.behavior !== "smooth" && instance.scrollElement?.isConnected) {
+          const top = instance.scrollElement.scrollTop
+          if (Math.abs(top - observedOffset) > 1) publishOffset?.(top, instance.isScrolling)
+        }
+        return
+      }
+      // ResizeObserver sees the committed scroll range after layout. Writing scrollTop
+      // in the prepend microtask forces layout while newly mounted rows are still changing.
+      const base = observedOffset
+      pendingMeasureScroll = () => elementScroll(offset + observedOffset - base, options, instance)
+      if (measureScrollFrame === undefined) measureScrollFrame = requestAnimationFrame(flushMeasureScroll)
     },
     get getItemKey() {
       return itemKey()
@@ -726,7 +808,7 @@ export function MessageTimeline(props: {
     },
     get overscan() {
       // Keep the cold-mount expansion in the virtual index memo's dependencies.
-      return webLayout() ? 6 : renderOverscan()
+      return renderOverscan()
     },
     get paddingStart() {
       return historySpace()
@@ -737,14 +819,21 @@ export function MessageTimeline(props: {
     rangeExtractor: (range): number[] => {
       const id = !webLayout() || props.shouldAnchorBottom() ? activeMessageID() : undefined
       const active = id ? (messageLastRowIndex().get(id) ?? -1) : -1
-      const window = defaultRangeExtractor(range)
       const height = listRoot() && webLayout() ? virtualizer.scrollRect?.height : 0
-      // Six short rows are inexpensive, but six code listings or tables can be
-      // many screens high. Keep adjacent rows for reversal and measurement.
+      // In a short archive, reversing the wheel repeatedly remounted exactly
+      // the same Markdown, file cards and action icons. Retain mounted rows,
+      // but never recreate an offscreen row just because its height was cached
+      // during an earlier visit.
+      const retainMeasured = height && range.count <= 64 && virtualizer.getTotalSize() <= height * 6
+      const window = defaultRangeExtractor(retainMeasured ? { ...range, overscan: range.count } : range)
+      // Reserve a viewport on each side for native wheel scrolling. A run of
+      // short tool rows needs more neighbours than a run of tall Markdown blocks.
       const indexes = height
         ? window.filter((index) => {
             if (index >= range.startIndex - 3 && index <= range.endIndex + 3) return true
             const item = virtualizer.measurementsCache[index]
+            if (retainMeasured && item && virtualizer.elementsCache.get(item.key)?.isConnected) return true
+            if (index < range.startIndex - range.overscan || index > range.endIndex + range.overscan) return false
             const edge = virtualizer.measurementsCache[index < range.startIndex ? range.startIndex : range.endIndex]
             return !item || !edge || (index < range.startIndex ? edge.start - item.end : item.start - edge.end) < height
           })
@@ -827,10 +916,20 @@ export function MessageTimeline(props: {
     resizeAnchorFrame = requestAnimationFrame(() => {
       resizeAnchorFrame = undefined
       if (!props.shouldAnchorBottom() || props.hasScrollGesture()) return
-      virtualizer.scrollToEnd()
+      const viewport = listRoot()
+      const height = virtualizer.scrollRect?.height
+      if (!webLayout() || !virtualContent || !viewport || !height) return virtualizer.scrollToEnd()
+      // A measurement already supplies the extent. Targeting the last index
+      // starts another reconciliation loop that reads scrollHeight during layout.
+      const total = virtualizer.getTotalSize()
+      const end = Math.max(0, total - height)
+      if (Math.abs(end - observedOffset) < 1) return
+      const pixels = `${total}px`
+      if (virtualContent.style.height !== pixels) virtualContent.style.height = pixels
+      viewport.scrollTop = end
     })
   }
-  virtualizer.resizeItem = (index, size) => {
+  const applyRowSize = (index: number, size: number) => {
     const item = virtualizer.measurementsCache[index]
     const previous = item ? (virtualizer.itemSizeCache.get(item.key) ?? item.size) : undefined
     const root = listRoot()
@@ -854,12 +953,51 @@ export function MessageTimeline(props: {
     resizeItem(index, size)
     if (root && size !== previous && props.shouldAnchorBottom()) anchorResizedBottom()
   }
+  const measuredRows = new Map<VirtualItem["key"], { index: number; size: number }>()
+  let measurementFrame: number | undefined
+  virtualizer.resizeItem = (index, size) => {
+    const item = virtualizer.measurementsCache[index]
+    if (!item || !webLayout()) return applyRowSize(index, size)
+    if (size === (virtualizer.itemSizeCache.get(item.key) ?? item.size) && !measuredRows.has(item.key)) return
+    // A new range mounts more observed rows. Updating the Solid adapter inside
+    // ResizeObserver repeatedly lays out those ranges within the same paint.
+    if (measurementFrame === undefined) measurementFrame = requestAnimationFrame(() => {
+      measurementFrame = undefined
+      batch(() => {
+        // Core retains each size and accumulates scroll corrections. Publish the
+        // resulting range once instead of reconciling the entire Solid store per row.
+        const options = virtualizer.options
+        const notify = options.onChange
+        let changed: Virtualizer<HTMLDivElement, HTMLDivElement> | undefined
+        options.onChange = instance => { changed = instance }
+        try {
+          for (const [key, measured] of measuredRows) {
+            const current = virtualizer.measurementsCache[measured.index]?.key === key
+              ? measured.index
+              : virtualItemByKey().get(key)?.index
+            if (current !== undefined) applyRowSize(current, measured.size)
+          }
+        } finally {
+          measuredRows.clear()
+          options.onChange = notify
+        }
+        if (changed) notify(changed, false)
+      })
+    })
+    measuredRows.set(item.key, { index, size })
+  }
+  onCleanup(() => {
+    if (measurementFrame !== undefined) cancelAnimationFrame(measurementFrame)
+    measuredRows.clear()
+  })
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item) => {
     if (props.shouldAnchorBottom()) return false
     // Remeasured rows above the viewport must preserve the reading position in
     // both directions. Skipping upward scrolls lets old height estimates move
     // already visible text after the wheel gesture has stopped.
     const offset = virtualizer.getLogicalScrollOffset()
+    // At the start of the complete transcript, the document edge is the anchor.
+    if (webLayout() && !historySpace() && offset <= 1) return false
     const turnStart = firstReadingTurn && messageRowIndex().get(firstReadingTurn)
     // In the loading gutter the first readable row sits below the viewport edge.
     // Rows inserted into that gap must preserve the original text as they grow.
@@ -901,34 +1039,76 @@ export function MessageTimeline(props: {
     () => new Map(virtualizer.getVirtualItems().map((item) => [item.key, item] as const)),
   )
   const virtualRowKeys = createMemo(() => virtualizer.getVirtualItems().map((item) => item.key as string), [], { equals: same })
+  const virtualGaps = createMemo(() => {
+    if (!webLayout()) return
+    const items = virtualizer.getVirtualItems()
+    const gaps = new Map<VirtualItem["key"], number>()
+    for (let i = 1; i < items.length; i++) {
+      if (items[i].index !== items[i - 1].index + 1) gaps.set(items[i].key, items[i].start - items[i - 1].end)
+    }
+    return gaps.size ? gaps : undefined
+  })
   const naturalTail = createMemo(() => {
     // Keep the live end in document flow while its Markdown settles. Older
     // windows use measured offsets so resizing a row cannot move the reader.
     if (!webLayout()) return false
     const items = virtualizer.getVirtualItems()
     const last = items.at(-1)
-    return !!last && last.index === timelineRows().length - 1 && last.index - items[0].index + 1 === items.length
+    return !!last && last.index === timelineRows().length - 1 && last.index - items[0].index + 1 === items.length &&
+      (items[0].index === 0 || props.shouldAnchorBottom())
   })
-  createEffect(() => {
-    props.setRevealMessage?.((id) => {
-      const index = messageRowIndex().get(id)
-      if (index === undefined) return
-      virtualizer.scrollToIndex(index, { align: "center" })
+  const viewportMetrics: TimelineViewport = (el) => {
+    const height = virtualizer.scrollRect?.height
+    if (!height || !webLayout() || el !== virtualizer.scrollElement) return
+    const total = virtualizer.getTotalSize() + (showHeader() ? 64 : 0)
+    return { height, contentHeight: total - historySpace(), scrollRange: Math.max(0, total - height), offset: virtualizer.getLogicalScrollOffset() }
+  }
+  const reveal = (id: string) => {
+    const start = messageRowIndex().get(id)
+    if (start === undefined || !virtualizer.scrollElement?.isConnected) return false
+    const index = start + Number(timelineRows()[start]?._tag === "TurnGap")
+    virtualizer.scrollToIndex(index, { align: "start" })
+    return true
+  }
+  // A router transition can construct a second transcript while its DOM is detached.
+  // Publish the scroller and its commands as one unit, only once it is on screen.
+  const bindViewport = () => {
+    const root = listRoot()
+    if (!root?.isConnected || !virtualContent || !root.contains(virtualContent)) return
+    props.bindViewport(root, {
+      content: virtualContent,
+      initiallyPaused: webLayout() ? !!initialReading || props.hasMessageTarget() : undefined,
+      reveal,
+      end: () => virtualizer.scrollToEnd(),
+      capture: capturePrependAnchor,
+      restore: restorePrependAnchor,
+      viewport: viewportMetrics,
     })
-    props.setScrollToEnd?.(() => virtualizer.scrollToEnd())
-    props.setHistoryAnchor?.({ capture: capturePrependAnchor, restore: restorePrependAnchor })
-  })
+    if (initialReading && !restoredReading && virtualizer.scrollElement === root && !props.hasMessageTarget()) {
+      const index = timelineRows().findIndex(row => TimelineRow.key(row) === initialReading.key)
+      const item = virtualizer.measurementsCache[index]
+      if (item) {
+        restoredReading = true
+        virtualizer.scrollToOffset(item.start - initialReading.top, { behavior: "instant" })
+      }
+    }
+  }
 
-  let overscanFrame: number | undefined
-  onMount(() => {
-    overscanFrame = requestAnimationFrame(() => {
-      if (props.shouldAnchorBottom()) virtualizer.scrollToEnd()
-      overscanFrame = requestAnimationFrame(() => {
-        overscanFrame = undefined
-        if (renderOverscan() < 20) setRenderOverscan(20)
-        if (props.shouldAnchorBottom()) virtualizer.scrollToEnd()
+  createEffect(on(listRoot, root => {
+    if (root && virtualContent) {
+      bindViewport()
+      const observer = new ResizeObserver(entries => {
+        if (entries.some(entry => entry.target === root)) bindViewport()
+        if (webLayout()) flushMeasureScroll()
       })
-    })
+      observer.observe(root)
+      if (webLayout()) observer.observe(virtualContent)
+      onCleanup(() => observer.disconnect())
+    }
+  }))
+  onMount(() => {
+    fillOverscan()
+    if (props.shouldAnchorBottom()) anchorResizedBottom()
   })
 
   const maybeAnchorBottom = () => {
@@ -937,26 +1117,23 @@ export function MessageTimeline(props: {
     if (resizePinFrame !== undefined) cancelAnimationFrame(resizePinFrame)
     clearPrependAnchor()
     if (prependAnchorFrame !== undefined) cancelAnimationFrame(prependAnchorFrame)
-    virtualizer.scrollToEnd()
+    anchorResizedBottom()
   }
 
-  let measuredSessionKey = sessionKey()
   createEffect(() => {
-    const key = sessionKey()
     timelineRows().length
-    if (measuredSessionKey !== key) {
-      measuredSessionKey = key
-      virtualizer.measure()
-    }
     maybeAnchorBottom()
   })
 
   onCleanup(() => {
     if (resizeAnchorFrame !== undefined) cancelAnimationFrame(resizeAnchorFrame)
+    if (measureScrollFrame !== undefined) cancelAnimationFrame(measureScrollFrame)
+    pendingMeasureScroll = undefined
     clearPrependAnchor()
     timelineCache.delete(ownerSessionKey)
     timelineCache.set(ownerSessionKey, {
       measurements: virtualizer.takeSnapshot(),
+      reading,
       toolOpen: { ...toolOpen },
       replySpace: replySpace.messageID
         ? { messageID: replySpace.messageID, size: replySpace.size, height: replySpace.height }
@@ -965,9 +1142,6 @@ export function MessageTimeline(props: {
     while (timelineCache.size > 16) timelineCache.delete(timelineCache.keys().next().value!)
     if (resizePinFrame !== undefined) cancelAnimationFrame(resizePinFrame)
     if (overscanFrame !== undefined) cancelAnimationFrame(overscanFrame)
-    props.setRevealMessage?.(() => {})
-    props.setScrollToEnd?.(() => {})
-    props.setHistoryAnchor?.({ capture: () => {}, restore: () => {} })
   })
 
   const [title, setTitle] = createStore({
@@ -996,25 +1170,26 @@ export function MessageTimeline(props: {
     root.addEventListener("scrollend", endHistoryGesture)
     previousHistoryTop = root.scrollTop
     setListRoot(root)
-    props.setScrollRef(root)
+    bindViewport()
   }
 
-  const requestGestureHistory = () => {
-    props.onHistoryScroll(true)
+  const requestGestureHistory = (top: number) => {
+    props.onHistoryScroll(true, true, top)
     // capturePrependAnchor runs synchronously only when there really is a page to load.
     if (prepend.loading) setPrepend("indicator", true)
     endHistoryGesture()
   }
   const markListGesture = (root: HTMLDivElement, delta: number, source: EventTarget | null = root) => {
     endHistoryGesture()
-    if (scrollWheelOwner(root, source, delta) !== root) return
+    if (scrollWheelOwner(root, source, delta) !== root) return false
     props.onMarkScrollGesture(root)
-    if (delta >= 0) return
-    const top = root.scrollTop
-    if (top + delta >= historyLoadDistance) return
-    if (top < historyLoadDistance) return requestGestureHistory()
-    // Wait for the viewport to actually cross the boundary (e.g. smooth Home).
-    historyGestureTop = top
+    if (delta < 0) {
+      const top = webLayout() && virtualizer.scrollElement === root ? virtualizer.getLogicalScrollOffset() : root.scrollTop
+      if (top < historyLoadDistance) requestGestureHistory(top)
+      // Input can precede a clamped native scroll. Use the actual scroll event to request history.
+      else historyGestureTop = top
+    }
+    return true
   }
   const handleListWheel = (event: WheelEvent & { currentTarget: HTMLDivElement }) => {
     if (!prepend.loading) clearPrependAnchor()
@@ -1024,8 +1199,18 @@ export function MessageTimeline(props: {
       deltaMode: event.deltaMode,
       rootHeight: event.deltaMode === 2 ? root.clientHeight : 0,
     })
-    if (!delta) return
-    if (!event.ctrlKey && !event.defaultPrevented) markListGesture(root, delta, event.target)
+    if (!delta || event.ctrlKey || event.defaultPrevented || !markListGesture(root, delta, event.target)) return
+    const height = virtualizer.scrollRect?.height
+    if (!webLayout() || !height || !event.cancelable || event.shiftKey ||
+      Math.abs(event.deltaX) > 0 || Math.abs(delta) < height * 0.7) return
+    // A fast wheel step still belongs to the compositor when the destination
+    // is mounted. Only synchronize a jump that would expose a virtual spacer.
+    const top = Math.max(0, Math.min(virtualizer.getTotalSize() - height, observedOffset + delta))
+    const middle = virtualizer.getVirtualItemForOffset(top + height / 2)
+    if (middle && virtualizer.elementsCache.get(middle.key)?.isConnected) return
+    event.preventDefault()
+    root.scrollBy({ top: delta, behavior: "instant" })
+    if (Math.abs(root.scrollTop - observedOffset) > 1) publishOffset?.(root.scrollTop, true)
   }
 
   const handleListTouchStart = (event: TouchEvent) => {
@@ -1074,30 +1259,41 @@ export function MessageTimeline(props: {
       props.onPauseAutoScroll()
       props.onMarkScrollGesture(root)
       root.scrollTo({ top: 0, behavior: "instant" })
-      requestGestureHistory()
+      requestGestureHistory(0)
       return
     }
     const delta = key === "home" ? -Infinity : key === "up" ? -40 : key === "page-up" ? -root.clientHeight * 0.8 : 1
     markListGesture(root, delta)
   }
 
-  const handleListScroll = (event: Event & { currentTarget: HTMLDivElement }) => {
+  function handleListScroll(root: HTMLDivElement, top: number) {
+    if (sessionKey() !== ownerSessionKey) return
     if (prepend.loading) updatePrependAnchor()
-    props.onScheduleScrollState(event.currentTarget)
-    const top = event.currentTarget.scrollTop
+    props.onScheduleScrollState(root)
     const towardHistory = top < previousHistoryTop && props.hasScrollGesture()
     previousHistoryTop = top
-    if (historyGestureTop !== undefined && top < historyGestureTop && top < historyLoadDistance) requestGestureHistory()
-    else props.onHistoryScroll(false, towardHistory)
-    if (!props.hasScrollGesture()) return
-    props.onUserScroll()
-    props.onAutoScrollHandleScroll()
-    props.onMarkScrollGesture(event.currentTarget)
+    if (historyGestureTop !== undefined && top < historyGestureTop && top < historyLoadDistance) requestGestureHistory(top)
+    else props.onHistoryScroll(false, towardHistory, top)
+    if (props.hasScrollGesture()) {
+      restoredReading = true
+      props.onUserScroll()
+      props.onAutoScrollHandleScroll(top)
+      props.onMarkScrollGesture(root)
+    }
+    if (!webLayout()) return
+    if (props.shouldAnchorBottom()) {
+      reading = undefined
+      return
+    }
+    const item = virtualizer.getVirtualItemForOffset(top + (virtualizer.scrollRect?.height ?? 0) / 2)
+    if (item) reading = { key: item.key, top: item.start - top, offset: top }
   }
 
   onCleanup(() => {
+    pendingMeasureScroll = undefined
     listRoot()?.removeEventListener("scrollend", endHistoryGesture)
-    props.setScrollRef(undefined)
+    const root = listRoot()
+    if (root) props.bindViewport(root, undefined)
   })
 
   const viewShare = () => {
@@ -1475,21 +1671,25 @@ export function MessageTimeline(props: {
     return end - message.time.created
   }
 
-  const continuedWebTurns = projection.continuedWebTurns
 
-  const webMemoryUpdates = createMemo(() => {
-    const result = new Map<string, string[]>()
-    if (!webLayout()) return result
-    assistantMessagesByParent().forEach((messages) => {
-      const memory = webMemoryUpdate(messages.flatMap((message) => getMsgParts(message.id)))
-      if (memory) result.set(memory.anchor, memory.paths)
+  const webTimingReply = (userMessageID: string) =>
+    assistantMessagesByParent().get(userMessageID)?.findLast((reply) => {
+      const parts = getMsgParts(reply.id)
+      return !parts.length || !parts.every(isWebMemoryNotification)
     })
-    return result
+  const settledWebTimingReplyID = createMemo<string | undefined>((previous) => {
+    if (!webLayout()) return
+    // The next run can report busy before its user message becomes visible.
+    if (sessionStatus().type !== "idle") return previous
+    const latest = props.userMessages.at(-1)
+    if (!latest) return
+    const reply = webTimingReply(latest.id)
+    return reply?.time.completed === undefined ? previous : reply.id
   })
 
   const assistantCopyPartID = (userMessageID: string) => {
     if (workingTurn(userMessageID)) return null
-    if (webLayout() && continuedWebTurns().has(userMessageID)) return null
+    if (webLayout() && (projection.webTurnTail().get(userMessageID) ?? userMessageID) !== userMessageID) return null
     const messages = assistantMessagesByParent().get(userMessageID) ?? emptyAssistantMessages
 
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -1580,7 +1780,7 @@ export function MessageTimeline(props: {
             {(part) => {
               const content = (expanded?: boolean) => (
                 <>
-                  <Show when={webMemoryUpdates().get(partTextKey(part()))}>
+                  <Show when={row().memoryPaths}>
                     {(paths) => <WebMemoryNotice paths={paths()} />}
                   </Show>
                   <Show when={!webLayout() || !isWebMemoryNotification(part())}>
@@ -1774,15 +1974,18 @@ export function MessageTimeline(props: {
         const images = createMemo(() => (webLayout() ? parts().filter(isSentImage) : []))
         const timing = createMemo(() => {
           const turn = userMessageRow().userMessageID
-          if (!webLayout() || notification() || workingTurn(turn)) return
-          const replies = assistantMessagesByParent().get(turn)
-          const last = replies?.findLast((reply) => {
-            const parts = getMsgParts(reply.id)
-            return !parts.length || !parts.every(isWebMemoryNotification)
-          })
+          if (!webLayout() || notification()) return
+          const tail = projection.webTurnTail().get(turn) ?? turn
+          const last = webTimingReply(tail)
           if (!last || last.time.completed === undefined) return
-          const ms = turnDurationMs(turn)
-          if (ms === undefined) return
+          if (
+            tail === props.userMessages.at(-1)?.id &&
+            sessionStatus().type !== "idle" &&
+            last.id !== settledWebTimingReplyID()
+          ) return
+          const start = message()?.time.created
+          if (start === undefined || last.time.completed < start) return
+          const ms = last.time.completed - start
           const total = Math.round(ms / 1000)
           const duration = [
             total >= 60 ? durationFormats().minute.format(Math.floor(total / 60)) : "",
@@ -1808,6 +2011,7 @@ export function MessageTimeline(props: {
                           message={message()}
                           parts={images().length ? parts().filter((part) => !isSentImage(part)) : parts()}
                           actions={props.actions}
+                          renderUserActions={webLayout() ? actions => <WebUserMessageActions {...actions} /> : undefined}
                           useV2Actions={settings.general.newLayoutDesigns()}
                         />
                       }
@@ -1950,7 +2154,7 @@ export function MessageTimeline(props: {
         return (
           <TimelineRowFrame row={footer}>
             <div data-slot="session-turn-message-container" class="w-full px-4 md:px-5">
-              <div class="web-response-footer" aria-hidden={footer().pending || undefined}>
+              <div class="web-response-footer" data-after-changes={footer().afterChanges || undefined} aria-hidden={footer().pending || undefined}>
                 <Show when={!footer().pending && message()}>
                   {(message) => (
                     <Show when={part()}>
@@ -1958,6 +2162,19 @@ export function MessageTimeline(props: {
                         <TextPartActions
                           part={part()}
                           message={message()}
+                          renderActions={(actions) => (
+                            <WebResponseActions
+                              text={actions.text}
+                              meta={actions.meta()}
+                              copied={actions.copied()}
+                              onCopy={actions.copy}
+                              anchor={props.anchor(footer().userMessageID)}
+                              rating={feedback.rating(message().id)}
+                              ready={feedback.ready()}
+                              timestamp={footer().afterChanges ? message().time.created : undefined}
+                              onRate={(rating) => feedback.toggle(message().id, rating)}
+                            />
+                          )}
                           turnDurationMs={turnDurationMs(footer().userMessageID)}
                           useV2Actions={settings.general.newLayoutDesigns()}
                         />
@@ -2021,7 +2238,7 @@ export function MessageTimeline(props: {
                   })
                 }
                 onUndo={
-                  props.actions?.revert
+                  props.actions?.revert && (!webLayout() || projection.lastHumanID() === diffSummaryRow().userMessageID)
                     ? () =>
                         props.actions?.revert?.({ sessionID: sessionID()!, messageID: diffSummaryRow().userMessageID })
                     : undefined
@@ -2062,6 +2279,7 @@ export function MessageTimeline(props: {
     const initialItem = virtualItemByKey().get(props.rowKey)!
     const initialRow = timelineRowByKey().get(props.rowKey)!
     const item = createMemo(() => virtualItemByKey().get(props.rowKey) ?? initialItem)
+    const gap = createMemo(() => virtualGaps()?.get(props.rowKey))
     const row = createMemo(() => timelineRowByKey().get(props.rowKey) ?? initialRow)
     const asyncFile = () => {
       const value = row()
@@ -2074,7 +2292,9 @@ export function MessageTimeline(props: {
 
     onMount(() => virtualizer.measureElement(element))
 
-    createEffect(
+    // Web rows and their observer registrations are keyed by message. When a
+    // preceding page shifts the index, the observer reads the updated data-index.
+    if (!webLayout()) createEffect(
       on(
         () => item().index,
         () => {
@@ -2092,13 +2312,15 @@ export function MessageTimeline(props: {
       <div
         data-timeline-key={props.rowKey}
         style={{
-          position: naturalTail() ? undefined : "absolute",
-          top: naturalTail() ? undefined : `${item().start - (showHeader() ? 64 : 0)}px`,
-          left: naturalTail() ? undefined : "0",
+          position: webLayout() ? undefined : "absolute",
+          top: webLayout() ? undefined : `${item().start - (showHeader() ? 64 : 0)}px`,
+          left: webLayout() ? undefined : "0",
+          "margin-top": gap() ? `${gap()}px` : undefined,
           width: "100%",
           height: naturalTail() ? undefined : `${item().size}px`,
           overflow: naturalTail() ? undefined : "clip",
-          display: naturalTail() ? "flow-root" : undefined,
+          display: webLayout() ? "flow-root" : undefined,
+          contain: webLayout() ? (naturalTail() ? "layout" : "size layout") : undefined,
         }}
       >
         <div
@@ -2108,8 +2330,6 @@ export function MessageTimeline(props: {
           data-index={item().index}
           style={{
             "min-height": ready() ? undefined : `${initialItem.size}px`,
-            "content-visibility": webLayout() && !naturalTail() ? "auto" : undefined,
-            "contain-intrinsic-block-size": webLayout() && !naturalTail() ? `auto ${initialItem.size}px` : undefined,
           }}
         >
           <TimelineRowView
@@ -2492,7 +2712,10 @@ export function MessageTimeline(props: {
               label={(id) =>
                 messageByID().has(id) ? props.promptLabel(id) : (olderPrompts()?.prompts.get(id)?.label ?? "")
               }
-              select={props.onSelectPrompt}
+              select={(id) => {
+                bindViewport()
+                props.onSelectPrompt(id)
+              }}
               excerpt={(id) => {
                 for (const reply of assistantMessagesByParent().get(id) ?? []) {
                   const text = firstReplyText(getMsgParts(reply.id))
@@ -2545,8 +2768,9 @@ export function MessageTimeline(props: {
         </Show>
       </div>
       <ScrollView
+        thumbMetrics={viewportMetrics}
         viewportRef={bindListRoot}
-        passiveWheel
+        passiveWheel={!webLayout()}
         onThumbScroll={markListGesture}
         onWheel={handleListWheel}
         onTouchStart={handleListTouchStart}
@@ -2556,7 +2780,6 @@ export function MessageTimeline(props: {
         onPointerDown={handleListPointerDown}
         onPointerMove={handleListPointerMove}
         onKeyDown={handleListKeyDown}
-        onScroll={handleListScroll}
         onClick={props.onAutoScrollInteraction}
         class="relative min-w-0 w-full h-full"
         style={{
@@ -2669,12 +2892,13 @@ export function MessageTimeline(props: {
           data-timeline-virtual-content
           ref={(element) => {
             virtualContent = element
-            props.setContentRef(element)
           }}
           style={{
             height: `${virtualizer.getTotalSize()}px`,
+            "min-height": historySpace() && props.shouldAnchorBottom() ? "100%" : undefined,
             position: "relative",
             width: "100%",
+            contain: webLayout() ? "size layout" : undefined,
           }}
         >
           {/* Keep consecutive replies together while large Markdown blocks are measured. */}
@@ -2691,10 +2915,12 @@ export function MessageTimeline(props: {
           </Show>
           <div
             style={
-              naturalTail()
+              webLayout()
                 ? {
                     position: "absolute",
-                    ...(replySpace.messageID || virtualizer.getVirtualItems()[0]?.index === 0 || sessionStatus().type !== "idle"
+                    // All consecutive rows share this origin. Prepending a page or measuring
+                    // a tall reply moves the group once without repositioning every sibling.
+                    ...(!naturalTail() || !props.shouldAnchorBottom() || replySpace.messageID || sessionStatus().type !== "idle"
                       ? { top: `${(virtualizer.getVirtualItems()[0]?.start ?? 0) - (showHeader() ? 64 : 0)}px` }
                       : { bottom: `${tailSpace()}px` }),
                     left: "0",

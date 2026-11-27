@@ -1449,12 +1449,13 @@ const layer = Layer.effect(
       }),
     )
 
+    const reload = () => InstanceState.invalidateAll(state)
     yield* events.subscribe(ModelsDev.Event.Refreshed).pipe(
-      Stream.runForEach(() => InstanceState.invalidateAll(state)),
+      Stream.runForEach(reload),
       Effect.forkScoped({ startImmediately: true }),
     )
     yield* discovery.changes.pipe(
-      Stream.runForEach(() => InstanceState.invalidateAll(state)),
+      Stream.runForEach(reload),
       Effect.forkScoped({ startImmediately: true }),
     )
 
@@ -1779,7 +1780,7 @@ const layer = Layer.effect(
       }
     })
 
-    return Service.of({ list, getProvider, getModel, getLanguage, closest, getSmallModel, defaultModel })
+    return Service.of({ reload, list, getProvider, getModel, getLanguage, closest, getSmallModel, defaultModel })
   }),
 )
 const smallModelFamilyPriority = ["gemini-flash", "gpt-nano", "claude-haiku"]

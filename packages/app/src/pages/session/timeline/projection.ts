@@ -4,7 +4,8 @@ import { createMemo, mapArray, type Accessor } from "solid-js"
 import { reuseTimelineRows } from "./row-reconciliation"
 import { Timeline, TimelineRow } from "./rows"
 import { webReplyFinished } from "./web-process-rows"
-import { webAgentNotification, webTaskNotification } from "@/utils/web-task-notification"
+import { webTurnSummaryRows } from "./web-turn-summary"
+import { webTaskNotification } from "@/utils/web-task-notification"
 import { same } from "@/utils/same"
 
 export { reuseTimelineRows } from "./row-reconciliation"
@@ -18,6 +19,7 @@ export function createTimelineProjection(input: {
   status: Accessor<SessionStatus>
   showReasoningSummaries: Accessor<boolean>
   savedRecap?: (messageID: string) => string | undefined
+  directory?: Accessor<string>
   groupProcess?: Accessor<boolean>
   compacting?: Accessor<boolean>
   canvasItems?: Accessor<readonly { id: string; at: number }[]>
@@ -71,6 +73,9 @@ export function createTimelineProjection(input: {
   })
   const messageRowMemos = createMemo(
     mapArray(input.userMessages, (userMessage, indexAccessor) => {
+      // Prepending a history page changes every index, but only the former
+      // first turn gains a gap. Keep the other turn projections intact.
+      const hasPrevious = createMemo(() => indexAccessor() > 0)
       const replies = createMemo(
         () => assistantMessagesByParent().get(userMessage.id) ?? emptyAssistantMessages,
         undefined,
@@ -82,7 +87,7 @@ export function createTimelineProjection(input: {
           userMessage,
           input.parts,
           replies(),
-          indexAccessor(),
+          hasPrevious(),
           input.showReasoningSummaries(),
           active() ? input.status().type : "idle",
           active(),
@@ -105,54 +110,50 @@ export function createTimelineProjection(input: {
       })
     }),
   )
-  const continuedWebTurns = createMemo(
-    () =>
-      new Set(
-        input.groupProcess?.()
-          ? input
-              .userMessages()
-              .slice(0, -1)
-              .filter((current, index) => {
-                const next = input.userMessages()[index + 1]
-                const notice = webTaskNotification(next, input.parts(next.id))
-                return notice && (webAgentNotification(next.id, notice) ||
-                  assistantMessagesByParent().get(current.id)?.at(-1)?.finish === "tool-calls")
-              })
-              .map((message) => message.id)
-          : [],
-      ),
-  )
+  const notifications = createMemo(() => new Set(input.groupProcess?.()
+    ? input.userMessages().filter(user => webTaskNotification(user, input.parts(user.id))).map(user => user.id)
+    : []))
+  const lastHumanID = createMemo(() => input.userMessages().findLast(user => !notifications().has(user.id))?.id)
   const webTurnTail = createMemo(() => {
     const tails = new Map<string, string>()
-    let owner: string | undefined
     const users = input.userMessages()
-    for (const [index, user] of users.entries()) {
-      if (index === 0 || !continuedWebTurns().has(users[index - 1].id)) owner = user.id
-      if (owner) tails.set(owner, user.id)
+    let tail: string | undefined
+    for (let index = users.length - 1; index >= 0; index--) {
+      const id = users[index].id
+      if (!tail || !notifications().has(users[index + 1]?.id)) tail = id
+      tails.set(id, tail)
     }
     return tails
   })
   const rows = createMemo((previous: TimelineRow.TimelineRow[] | undefined) => {
     const items = input.canvasItems?.()
-    const groupRows = (memo: () => TimelineRow.TimelineRow[]) =>
-      memo().filter((row) => row._tag !== "Footer" || !continuedWebTurns().has(row.userMessageID))
-    if (!items?.length) return reuseTimelineRows(previous, messageRowMemos().flatMap(groupRows))
     const users = input.userMessages()
     const byTurn = new Map<string, TimelineRow.CanvasWorkflow[]>()
-    for (const item of items) {
+    for (const item of items ?? []) {
       const userMessageID = (users.findLast((user) => user.time.created <= item.at) ?? users[0])?.id ?? ""
-      const group = byTurn.get(userMessageID) ?? []
+      // An automatic notification can own the final reply to the same human turn.
+      // Keep the card below that reply during both streaming and history hydration.
+      const tail = webTurnTail().get(userMessageID) ?? userMessageID
+      const group = byTurn.get(tail) ?? []
       group.push(new TimelineRow.CanvasWorkflow({ userMessageID, itemID: item.id }))
-      byTurn.set(userMessageID, group)
+      byTurn.set(tail, group)
     }
-    const next = messageRowMemos().flatMap((memo, index) => {
-      const group = groupRows(memo)
+    const chunks = messageRowMemos().map((memo, index) => {
+      const group = memo()
       const cards = byTurn.get(users[index].id)
       if (!cards) return group
-      const footer = group.findIndex((row) => row._tag === "DiffSummary" || row._tag === "Error" || row._tag === "Footer")
-      group.splice(footer < 0 ? group.length : footer, 0, ...cards)
-      return group
+      const footer = group.findIndex((row) =>
+        row._tag === "Thinking" || row._tag === "Retry" || row._tag === "DiffSummary" ||
+        row._tag === "Error" || row._tag === "Footer",
+      )
+      const indexOfCards = footer < 0 ? group.length : footer
+      return [...group.slice(0, indexOfCards), ...cards, ...group.slice(indexOfCards)]
     })
+    const next = input.groupProcess?.()
+      ? webTurnSummaryRows(chunks.map((rows, index) => ({
+          id: users[index].id, notification: notifications().has(users[index].id), rows,
+        })), input.status().type === "idle" ? undefined : activeMessageID(), input.directory?.() ?? "")
+      : chunks.flat()
     next.push(...(byTurn.get("") ?? []))
     return reuseTimelineRows(previous, next)
   })
@@ -191,10 +192,10 @@ export function createTimelineProjection(input: {
   })
 
   return {
-    continuedWebTurns,
     webTurnTail,
     activeMessageID,
     assistantMessagesByParent,
+    lastHumanID,
     lastAssistantGroupKey,
     lastProcessKey,
     messageByID,

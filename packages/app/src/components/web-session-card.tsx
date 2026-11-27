@@ -1,3 +1,4 @@
+import { DisclosurePanel } from "@/components/disclosure-panel"
 import { WebLoading } from "@/components/web-loading"
 import { useCommand } from "@/context/command"
 import { createMemo, createUniqueId, For, Show, type ParentProps } from "solid-js"
@@ -163,7 +164,7 @@ export function WebSessionCard(
             </DropdownMenu.Portal>
           </DropdownMenu>
         </header>
-        <div id={changesID} hidden={!props.changesExpanded}>
+        <DisclosurePanel id={changesID} open={!!props.changesExpanded}>
           <button
             type="button"
             class="web-session-card-row"
@@ -184,7 +185,7 @@ export function WebSessionCard(
               )}
             </Show>
           </button>
-        </div>
+        </DisclosurePanel>
       </Show>
       <WebSessionOutputs
         files={deliverables().files}
@@ -230,11 +231,11 @@ export function WebSessionCard(
             </div>
           )}
         </For>
-        <Show when={selectedShell()}>
+        <DisclosurePanel open={!!selectedShell()}>
           <pre class="web-session-card-output" data-scrollable>
             {output.isPending ? <WebLoading /> : output.data || language.t("web.sessionCard.noOutput")}
           </pre>
-        </Show>
+        </DisclosurePanel>
       </WebSessionCardSection>
       <WebSessionCardSection
         name="sources"

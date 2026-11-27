@@ -1,3 +1,4 @@
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { For } from "solid-js"
 import { useLanguage } from "@/context/language"
 import { WebSessionCardIcon } from "./web-session-card-icon"
@@ -9,17 +10,7 @@ export function WebMemoryNotice(props: { paths: string[] }) {
       <summary>
         <WebSessionCardIcon kind="memory" />
         <span>{language.t("web.activity.memoryUpdated")}</span>
-        <svg
-          class="web-memory-chevron"
-          width="12"
-          height="12"
-          viewBox="0 0 12 12"
-          fill="none"
-          stroke="currentColor"
-          aria-hidden="true"
-        >
-          <path d="m4.5 3 3 3-3 3" />
-        </svg>
+        <InterfaceIcon name="chevron-right" size={12} class="web-memory-chevron" />
       </summary>
       <ul>
         <For each={props.paths}>

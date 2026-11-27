@@ -590,13 +590,20 @@ type Endpoint6_0Input = {
   readonly sessionID: Endpoint6_0Request["params"]["sessionID"]
   readonly limit?: Endpoint6_0Request["query"]["limit"]
   readonly order?: Endpoint6_0Request["query"]["order"]
+  readonly assistantContent?: Endpoint6_0Request["query"]["assistantContent"]
   readonly promptLimit?: Endpoint6_0Request["query"]["promptLimit"]
   readonly cursor?: Endpoint6_0Request["query"]["cursor"]
 }
 const Endpoint6_0 = (raw: RawClient["server.message"]) => (input: Endpoint6_0Input) =>
   raw["session.messages"]({
     params: { sessionID: input["sessionID"] },
-    query: { limit: input["limit"], order: input["order"], promptLimit: input["promptLimit"], cursor: input["cursor"] },
+    query: {
+      limit: input["limit"],
+      order: input["order"],
+      assistantContent: input["assistantContent"],
+      promptLimit: input["promptLimit"],
+      cursor: input["cursor"],
+    },
   }).pipe(Effect.mapError(mapClientError))
 
 const adaptGroup6 = (raw: RawClient["server.message"]) => ({ list: Endpoint6_0(raw) })
@@ -871,11 +878,12 @@ type Endpoint14_1Input = {
   readonly location?: Endpoint14_1Request["query"]["location"]
   readonly name: Endpoint14_1Request["payload"]["name"]
   readonly mode: Endpoint14_1Request["payload"]["mode"]
+  readonly scope?: Endpoint14_1Request["payload"]["scope"]
 }
 const Endpoint14_1 = (raw: RawClient["server.skill"]) => (input: Endpoint14_1Input) =>
   raw["skill.updateMode"]({
     query: { location: input["location"] },
-    payload: { name: input["name"], mode: input["mode"] },
+    payload: { name: input["name"], mode: input["mode"], scope: input["scope"] },
   }).pipe(Effect.mapError(mapClientError))
 
 const adaptGroup14 = (raw: RawClient["server.skill"]) => ({ list: Endpoint14_0(raw), updateMode: Endpoint14_1(raw) })

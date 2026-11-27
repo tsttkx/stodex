@@ -48,7 +48,7 @@
   overflow-y: auto;
   padding: 4px;
   border: 1px solid var(--border-weaker-base);
-  border-radius: 12px;
+  border-radius: var(--menu-surface-radius);
   background: var(--background-base);
   box-shadow: 0 5px 18px #00000014;
 }

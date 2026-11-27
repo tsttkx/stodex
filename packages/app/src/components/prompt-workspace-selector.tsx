@@ -4,6 +4,7 @@ import { Icon } from "@stodex-ai/ui/icon"
 import { Icon as IconV2 } from "@stodex-ai/ui/v2/icon"
 import { getFilename } from "@stodex-ai/core/util/path"
 import { useLanguage } from "@/context/language"
+import { directoryIdentity } from "@/utils/web-directory-status"
 
 export function PromptWorkspaceSelector(props: {
   value: string
@@ -15,7 +16,10 @@ export function PromptWorkspaceSelector(props: {
 }) {
   const language = useLanguage()
   let pending: string | undefined
-  const selected = () => (props.value === props.projectRoot ? "main" : props.value)
+  const root = () => directoryIdentity(props.projectRoot)
+  const selected = () => (directoryIdentity(props.value) === root() ? "main" : props.value)
+  const workspaceLabel = (directory: string) =>
+    getFilename(directoryIdentity(directory)) === getFilename(root()) ? directory : getFilename(directory)
   const icon = () => {
     if (selected() === "main") return "monitor"
     if (selected() === "create") return "workspace-new"
@@ -34,14 +38,14 @@ export function PromptWorkspaceSelector(props: {
   const label = () => {
     if (selected() === "main") return language.t("session.new.workspace.triggerLocal")
     if (props.value === "create") return language.t("workspace.new")
-    return getFilename(props.value)
+    return workspaceLabel(props.value)
   }
 
   return (
     <>
       <span class="hidden select-none opacity-50 sm:inline mx-1">/</span>
       <MenuV2 placement="bottom" gutter={4} onOpenChange={onOpenChange}>
-        <MenuV2.Trigger class="flex h-7 min-w-0 max-w-[203px] items-center gap-1.5 rounded-sm px-1.5 hover:bg-v2-overlay-simple-overlay-hover focus-visible:bg-v2-overlay-simple-overlay-hover focus-visible:outline-none data-[expanded]:bg-v2-overlay-simple-overlay-pressed data-[expanded]:text-v2-text-text-muted">
+        <MenuV2.Trigger title={selected() === "main" ? props.projectRoot : selected() === "create" ? label() : props.value} class="flex h-7 min-w-0 max-w-[203px] items-center gap-1.5 rounded-sm px-1.5 hover:bg-v2-overlay-simple-overlay-hover focus-visible:bg-v2-overlay-simple-overlay-hover focus-visible:outline-none data-[expanded]:bg-v2-overlay-simple-overlay-pressed data-[expanded]:text-v2-text-text-muted">
           <IconV2 name={icon()} class="shrink-0 text-v2-icon-icon-muted" />
           <span class="min-w-0 truncate">{label()}</span>
           <Icon name="chevron-down" size="small" class="shrink-0 text-v2-icon-icon-muted" />
@@ -78,8 +82,8 @@ export function PromptWorkspaceSelector(props: {
                       {(workspace) => (
                         <MenuV2.Item onSelect={() => select(workspace)}>
                           <IconV2 name="workspace-isolated" />
-                          <span class="min-w-0 flex-1 truncate">{getFilename(workspace)}</span>
-                          <Show when={selected() === workspace}>
+                          <span class="min-w-0 flex-1 truncate" title={workspace}>{workspaceLabel(workspace)}</span>
+                          <Show when={directoryIdentity(selected()) === directoryIdentity(workspace)}>
                             <Icon name="check" size="small" class="shrink-0" />
                           </Show>
                         </MenuV2.Item>
@@ -96,7 +100,7 @@ export function PromptWorkspaceSelector(props: {
         {(branch) => (
           <>
             <span class="hidden select-none opacity-50 sm:inline mx-1">/</span>
-            <div class="flex h-7 min-w-0 max-w-[220px] items-center gap-1.5 px-2 text-[13px] font-[440] leading-5 tracking-[-0.04px]">
+            <div title={branch()} class="flex h-7 min-w-0 max-w-[220px] items-center gap-1.5 px-2 text-[13px] font-[440] leading-5 tracking-[-0.04px]">
               <Icon name="branch" size="small" class="shrink-0 text-v2-icon-icon-muted" />
               <span class="min-w-0 truncate">{branch()}</span>
             </div>

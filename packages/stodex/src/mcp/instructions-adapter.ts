@@ -290,9 +290,11 @@ export const toolsNode = (input: AdapterInput) =>
               const schemas = entries.length
                 ? yield* Effect.promise(() => import("@modelcontextprotocol/sdk/types.js"))
                 : undefined
-              const Output = schemas && Schema.declare<CallToolResult>(
-                (input): input is CallToolResult => schemas.CallToolResultSchema.safeParse(input).success,
-              )
+              const Output =
+                schemas &&
+                Schema.declare<CallToolResult>(
+                  (input): input is CallToolResult => schemas.CallToolResultSchema.safeParse(input).success,
+                )
               const result = new Map(
                 entries.map(([name, source]) => {
                   const cached = cache.get(prefix + name)
@@ -376,11 +378,13 @@ export const toolsNode = (input: AdapterInput) =>
                         let lastProgressAt = -Infinity
                         let background = false
                         const elicitations = new Set<Promise<unknown>>()
+                        const querySignal = source.server === "computer-control" ? yield* MCPTools.QuerySignal : undefined
                         const run = Effect.tryPromise({
                           try: async (signal) => {
                             const serverName = source.server ?? "MCP"
                             const context = {
                               sessionID: toolContext.sessionID,
+                              querySignal,
                               ask: (
                                 questions: Parameters<MCP.ElicitationContext["ask"]>[0],
                                 requestSignal?: AbortSignal,
@@ -529,7 +533,8 @@ export const toolsNode = (input: AdapterInput) =>
                             }).pipe(Effect.andThen(file?.prepare.pipe(Effect.orDie) ?? Effect.void)),
                             onComplete: (info) => {
                               if (info.metadata?.background !== true) return Effect.void
-                              const failure = info.error || (info.status === "cancelled" ? "Task was cancelled" : undefined)
+                              const failure =
+                                info.error || (info.status === "cancelled" ? "Task was cancelled" : undefined)
                               const write = file && failure ? file.complete(failure).pipe(Effect.ignore) : Effect.void
                               return write.pipe(Effect.andThen(toolContext.onBackgroundTask!(info)))
                             },
@@ -542,8 +547,14 @@ export const toolsNode = (input: AdapterInput) =>
                                       const content = JSON.stringify(output)
                                       if (file) {
                                         yield* file.complete(content)
-                                        return { output: Buffer.byteLength(content) <= ToolOutputStore.MAX_BYTES ? content : `Full output: ${file.path}`,
-                                          outputFile: file.path, failed: output.isError === true }
+                                        return {
+                                          output:
+                                            Buffer.byteLength(content) <= ToolOutputStore.MAX_BYTES
+                                              ? content
+                                              : `Full output: ${file.path}`,
+                                          outputFile: file.path,
+                                          failed: output.isError === true,
+                                        }
                                       }
                                       const persisted = yield* outputStore.persist({
                                         sessionID: toolContext.sessionID,

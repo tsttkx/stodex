@@ -137,8 +137,14 @@ describe("createChildStoreManager", () => {
     try {
       if (!manager) throw new Error("manager required")
 
+      const [metadata] = manager.child("/project", { metadataOnly: true })
+      const pathQuery = querySingles.findLast((query) => query().queryKey?.[1] === "path")!
+      expect(pathQuery().enabled).toBe(false)
+      expect(bootstraps).toEqual([])
       const [store] = manager.child("/project")
 
+      expect(store).toBe(metadata)
+      expect(pathQuery().enabled).toBe(true)
       expect(store.status).toBe("loading")
       expect(store.limit).toBe(5)
       expect(bootstraps).toEqual(["/project"])

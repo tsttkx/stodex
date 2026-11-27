@@ -1,8 +1,39 @@
-import type { Part } from "@stodex-ai/sdk/v2"
+import type { Part, ToolPart } from "@stodex-ai/sdk/v2"
 import { extractTag } from "@stodex-ai/schema/task-notification-display"
 import type { webTaskNotification } from "./web-task-notification"
 
+const computerSteps = {
+  list_windows: "web.activity.computer.windows",
+  inspect_window: "web.activity.computer.inspect",
+  move_pointer: "web.activity.computer.move",
+  click_control: "web.activity.computer.click",
+  set_text: "web.activity.computer.type",
+  capture_window: "web.activity.computer.capture",
+} as const
+
+function computerOperation(tool: string) {
+  return /^(?:mcp__computer[-_]control__|computer[-_]control_)([a-z][a-z0-9_]*)$/i.exec(tool)?.[1].toLowerCase()
+}
+
+export function webComputerStep(part: ToolPart) {
+  if (part.tool === "skill" && part.state.input.name === "computer-control") return "web.activity.computer.prepare"
+  const operation = computerOperation(part.tool)
+  if (!operation) return
+  return Object.hasOwn(computerSteps, operation)
+    ? computerSteps[operation as keyof typeof computerSteps]
+    : "web.activity.computer"
+}
+
+export function webComputerProcess(tools: ToolPart[]) {
+  if (!tools.length) return false
+  // A computer-control skill can use helper tools (e.g. a shell wait before a retry).
+  // The disclosure retains each call in order, including its output and errors.
+  if (webComputerStep(tools[0]) === "web.activity.computer.prepare" && tools.some(tool => computerOperation(tool.tool))) return true
+  return tools.every(tool => webComputerStep(tool) !== undefined)
+}
+
 export function webActivityKind(tool: string) {
+  if (computerOperation(tool)) return "computer" as const
   const name = tool.toLowerCase().replaceAll(/[_-]/g, "")
   if (name.startsWith("canvasworkflow")) return "workflow" as const
   if (["edit", "write", "applypatch"].includes(name)) return "edit" as const

@@ -124,8 +124,16 @@ import type {
   GlobalEventResponses,
   GlobalHealthErrors,
   GlobalHealthResponses,
+  GlobalMediaModelsGetErrors,
+  GlobalMediaModelsGetResponses,
+  GlobalMediaModelsUpdateErrors,
+  GlobalMediaModelsUpdateResponses,
   GlobalUpgradeErrors,
   GlobalUpgradeResponses,
+  HookAgent,
+  HookCommand,
+  HookHttp,
+  HookPrompt,
   InstanceDisposeErrors,
   InstanceDisposeResponses,
   LocationRef,
@@ -192,12 +200,38 @@ import type {
   PermissionRuleset,
   PermissionV2Reply,
   PermissionV2Source,
+  PluginAddMarketErrors,
+  PluginAddMarketResponses,
+  PluginBrowserErrors,
+  PluginBrowserResponses,
+  PluginCreateResourcesErrors,
+  PluginCreateResourcesResponses,
+  PluginDetailsErrors,
+  PluginDetailsResponses,
   PluginInstallErrors,
   PluginInstallResponses,
   PluginListErrors,
   PluginListResponses,
+  PluginMarketDetailsErrors,
+  PluginMarketDetailsResponses,
+  PluginMarketErrors,
+  PluginMarketResponses,
+  PluginMarketsErrors,
+  PluginMarketsResponses,
+  PluginRemoveMarketErrors,
+  PluginRemoveMarketResponses,
+  PluginResourceOriginsErrors,
+  PluginResourceOriginsResponses,
+  PluginSetBrowserErrors,
+  PluginSetBrowserResponses,
+  PluginSubmissionErrors,
+  PluginSubmissionResponses,
+  PluginToggleErrors,
+  PluginToggleResponses,
   PluginUninstallErrors,
   PluginUninstallResponses,
+  PluginUnlistErrors,
+  PluginUnlistResponses,
   ProjectCommands,
   ProjectCurrentErrors,
   ProjectCurrentResponses,
@@ -572,6 +606,8 @@ import type {
   WorkbenchCheckErrors,
   WorkbenchCheckResponses,
   WorkbenchId,
+  WorkbenchImportMediaErrors,
+  WorkbenchImportMediaResponses,
   WorkbenchInitializeLibraryErrors,
   WorkbenchInitializeLibraryResponses,
   WorkbenchKind,
@@ -587,7 +623,11 @@ import type {
   WorkbenchLibraryUploadResponses,
   WorkbenchListErrors,
   WorkbenchListResponses,
+  WorkbenchMediaPlayErrors,
+  WorkbenchMediaPlayResponses,
   WorkbenchNodeId,
+  WorkbenchPreviewMediaErrors,
+  WorkbenchPreviewMediaResponses,
   WorkbenchPublicationErrors,
   WorkbenchPublicationResponses,
   WorkbenchPublishErrors,
@@ -1819,6 +1859,66 @@ export class Experimental extends HeyApiClient {
   }
 }
 
+export class MediaModels extends HeyApiClient {
+  /**
+   * Read video and audio model settings
+   */
+  public get<ThrowOnError extends boolean = false>(options?: Options<never, ThrowOnError>) {
+    return (options?.client ?? this.client).get<
+      GlobalMediaModelsGetResponses,
+      GlobalMediaModelsGetErrors,
+      ThrowOnError
+    >({ url: "/global/media-models", ...options })
+  }
+
+  /**
+   * Save one video or audio model
+   */
+  public update<ThrowOnError extends boolean = false>(
+    parameters?: {
+      task?: "video" | "transcription" | "speech"
+      mode?: "local" | "api"
+      baseURL?: string
+      model?: string
+      voice?: string
+      apiKey?: string
+      clearKey?: boolean
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "body", key: "task" },
+            { in: "body", key: "mode" },
+            { in: "body", key: "baseURL" },
+            { in: "body", key: "model" },
+            { in: "body", key: "voice" },
+            { in: "body", key: "apiKey" },
+            { in: "body", key: "clearKey" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).patch<
+      GlobalMediaModelsUpdateResponses,
+      GlobalMediaModelsUpdateErrors,
+      ThrowOnError
+    >({
+      url: "/global/media-models",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+}
+
 export class Config extends HeyApiClient {
   /**
    * Get global configuration
@@ -1916,6 +2016,11 @@ export class Global extends HeyApiClient {
         ...params.headers,
       },
     })
+  }
+
+  private _mediaModels?: MediaModels
+  get mediaModels(): MediaModels {
+    return (this._mediaModels ??= new MediaModels({ client: this.client }))
   }
 
   private _config?: Config
@@ -3885,6 +3990,429 @@ export class Mcp extends HeyApiClient {
 
 export class Plugin extends HeyApiClient {
   /**
+   * Locate configured resources and their contributing plugins
+   */
+  public resourceOrigins<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<
+      PluginResourceOriginsResponses,
+      PluginResourceOriginsErrors,
+      ThrowOnError
+    >({
+      url: "/plugin/resources/origins",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Create local skills, slash commands, MCP servers or hooks
+   */
+  public createResources<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      scope?: "project" | "global"
+      resources?: Array<
+        | {
+            kind: "skill" | "command"
+            name: string
+            description: string
+            content: string
+          }
+        | {
+            kind: "command-markdown"
+            name: string
+            content: string
+          }
+        | {
+            kind: "skill-directory"
+            directory: string
+          }
+        | {
+            kind: "mcp"
+            name: string
+            config: McpLocalConfig | McpRemoteConfig | McpWebSocketConfig
+          }
+        | {
+            kind: "hook"
+            event:
+              | "PreToolUse"
+              | "PostToolUse"
+              | "PostToolUseFailure"
+              | "PermissionDenied"
+              | "Notification"
+              | "UserPromptSubmit"
+              | "SessionStart"
+              | "SessionEnd"
+              | "Stop"
+              | "StopFailure"
+              | "SubagentStart"
+              | "SubagentStop"
+              | "PreCompact"
+              | "PostCompact"
+              | "PermissionRequest"
+              | "Setup"
+              | "TeammateIdle"
+              | "TaskCreated"
+              | "TaskCompleted"
+              | "Elicitation"
+              | "ElicitationResult"
+              | "ConfigChange"
+              | "WorktreeCreate"
+              | "WorktreeRemove"
+              | "InstructionsLoaded"
+              | "CwdChanged"
+              | "FileChanged"
+            matcher: string
+            config: HookCommand | HookPrompt | HookAgent | HookHttp
+          }
+      >
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "scope" },
+            { in: "body", key: "resources" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      PluginCreateResourcesResponses,
+      PluginCreateResourcesErrors,
+      ThrowOnError
+    >({
+      url: "/plugin/resources",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * List additional marketplace sources
+   */
+  public markets<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<PluginMarketsResponses, PluginMarketsErrors, ThrowOnError>({
+      url: "/plugin/markets",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Preview the public manifest of an authored resource plugin
+   */
+  public submission<ThrowOnError extends boolean = false>(
+    parameters: {
+      directory?: string
+      workspace?: string
+      id: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "id" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<PluginSubmissionResponses, PluginSubmissionErrors, ThrowOnError>({
+      url: "/plugin/submission",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Subscribe to a marketplace
+   */
+  public addMarket<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      location?: string
+      acknowledged?: true
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "location" },
+            { in: "body", key: "acknowledged" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<PluginAddMarketResponses, PluginAddMarketErrors, ThrowOnError>({
+      url: "/plugin/markets/add",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Remove a marketplace subscription
+   */
+  public removeMarket<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      id?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "id" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<PluginRemoveMarketResponses, PluginRemoveMarketErrors, ThrowOnError>({
+      url: "/plugin/markets/remove",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Read sidebar browser availability
+   */
+  public browser<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<PluginBrowserResponses, PluginBrowserErrors, ThrowOnError>({
+      url: "/plugin/builtin/browser",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Enable or disable the built-in sidebar browser
+   */
+  public setBrowser<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      enabled?: boolean
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "enabled" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<PluginSetBrowserResponses, PluginSetBrowserErrors, ThrowOnError>({
+      url: "/plugin/builtin/browser",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Enable or disable an installed plugin in its configuration source
+   */
+  public toggle<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      source?: string
+      spec?: string
+      enabled?: boolean
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "source" },
+            { in: "body", key: "spec" },
+            { in: "body", key: "enabled" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<PluginToggleResponses, PluginToggleErrors, ThrowOnError>({
+      url: "/plugin/toggle",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Read or refresh one public marketplace
+   */
+  public market<ThrowOnError extends boolean = false>(
+    parameters: {
+      directory?: string
+      workspace?: string
+      source: string
+      refresh?: "true"
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "source" },
+            { in: "query", key: "refresh" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<PluginMarketResponses, PluginMarketErrors, ThrowOnError>({
+      url: "/plugin/market",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Inspect a marketplace plugin and its host requirements
+   */
+  public marketDetails<ThrowOnError extends boolean = false>(
+    parameters: {
+      directory?: string
+      workspace?: string
+      source: string
+      name: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "source" },
+            { in: "query", key: "name" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<PluginMarketDetailsResponses, PluginMarketDetailsErrors, ThrowOnError>({
+      url: "/plugin/market/details",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
    * List configured plugins by exact source
    */
   public list<ThrowOnError extends boolean = false>(
@@ -3913,6 +4441,36 @@ export class Plugin extends HeyApiClient {
   }
 
   /**
+   * Read a local plugin's declarations without loading the plugin
+   */
+  public details<ThrowOnError extends boolean = false>(
+    parameters: {
+      directory?: string
+      workspace?: string
+      folder: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "folder" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<PluginDetailsResponses, PluginDetailsErrors, ThrowOnError>({
+      url: "/plugin/details",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
    * Install a plugin using the CLI installer
    */
   public install<ThrowOnError extends boolean = false>(
@@ -3922,6 +4480,7 @@ export class Plugin extends HeyApiClient {
       spec?: string
       scope?: "project" | "global"
       force?: boolean
+      revision?: string
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -3935,6 +4494,7 @@ export class Plugin extends HeyApiClient {
             { in: "body", key: "spec" },
             { in: "body", key: "scope" },
             { in: "body", key: "force" },
+            { in: "body", key: "revision" },
           ],
         },
       ],
@@ -3978,6 +4538,43 @@ export class Plugin extends HeyApiClient {
     )
     return (options?.client ?? this.client).post<PluginUninstallResponses, PluginUninstallErrors, ThrowOnError>({
       url: "/plugin/uninstall",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Remove an authored plugin from the personal marketplace
+   */
+  public unlist<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      id?: string
+      revision?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "id" },
+            { in: "body", key: "revision" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<PluginUnlistResponses, PluginUnlistErrors, ThrowOnError>({
+      url: "/plugin/unlist",
       ...options,
       ...params,
       headers: {
@@ -7030,6 +7627,84 @@ export class WebMemory extends HeyApiClient {
 
 export class Workbench extends HeyApiClient {
   /**
+   * Import a workflow image or video
+   */
+  public importMedia<ThrowOnError extends boolean = false>(
+    parameters: {
+      directory?: string
+      workspace?: string
+      name: string
+      body?: Blob | File
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "name" },
+            { key: "body", map: "body" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      WorkbenchImportMediaResponses,
+      WorkbenchImportMediaErrors,
+      ThrowOnError
+    >({
+      bodySerializer: null,
+      url: "/web/workbench/media",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/octet-stream",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Create a short-lived preview for one project artifact
+   */
+  public previewMedia<ThrowOnError extends boolean = false>(
+    parameters: {
+      directory?: string
+      workspace?: string
+      path: string
+      name?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "path" },
+            { in: "query", key: "name" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      WorkbenchPreviewMediaResponses,
+      WorkbenchPreviewMediaErrors,
+      ThrowOnError
+    >({
+      url: "/web/workbench/media/preview",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
    * List project library items, visual workflows and work experience
    */
   public list<ThrowOnError extends boolean = false>(
@@ -7485,13 +8160,14 @@ export class Workbench extends HeyApiClient {
   }
 
   /**
-   * List visual runs or read a visual run in the current project directory
+   * List visual runs in this project or across registered projects for one workflow
    */
   public runs<ThrowOnError extends boolean = false>(
     parameters?: {
       directory?: string
       workspace?: string
       id?: WorkbenchId
+      scope?: "workflow"
       runId?: string
       snapshot?: "true"
     },
@@ -7505,6 +8181,7 @@ export class Workbench extends HeyApiClient {
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
             { in: "query", key: "id" },
+            { in: "query", key: "scope" },
             { in: "query", key: "runId" },
             { in: "query", key: "snapshot" },
           ],
@@ -7550,6 +8227,36 @@ export class Workbench extends HeyApiClient {
         ...options?.headers,
         ...params.headers,
       },
+    })
+  }
+}
+
+export class WorkbenchMedia extends HeyApiClient {
+  /**
+   * Stream the media artifact authorized by a preview ticket
+   */
+  public play<ThrowOnError extends boolean = false>(
+    parameters: {
+      ticket: string
+      download?: "1"
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "ticket" },
+            { in: "query", key: "download" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<WorkbenchMediaPlayResponses, WorkbenchMediaPlayErrors, ThrowOnError>({
+      url: "/web/workbench/media/play",
+      ...options,
+      ...params,
     })
   }
 }
@@ -9156,6 +9863,7 @@ export class Session4 extends HeyApiClient {
       sessionID: string
       limit?: number
       order?: "asc" | "desc"
+      assistantContent?: "text"
       promptLimit?: number
       cursor?: string
     },
@@ -9169,6 +9877,7 @@ export class Session4 extends HeyApiClient {
             { in: "path", key: "sessionID" },
             { in: "query", key: "limit" },
             { in: "query", key: "order" },
+            { in: "query", key: "assistantContent" },
             { in: "query", key: "promptLimit" },
             { in: "query", key: "cursor" },
           ],
@@ -9873,7 +10582,7 @@ export class Skill extends HeyApiClient {
   /**
    * Change skill mode
    *
-   * Persist a skill's invocation mode for the requested project without restarting its sessions.
+   * Set a user-wide default or a project override for skill invocation. The default write scope is project.
    */
   public updateMode<ThrowOnError extends boolean = false>(
     parameters?: {
@@ -9883,6 +10592,7 @@ export class Skill extends HeyApiClient {
       }
       name?: string
       mode?: SkillMode
+      scope?: "project" | "global"
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -9894,6 +10604,7 @@ export class Skill extends HeyApiClient {
             { in: "query", key: "location" },
             { in: "body", key: "name" },
             { in: "body", key: "mode" },
+            { in: "body", key: "scope" },
           ],
         },
       ],
@@ -10625,6 +11336,11 @@ export class StodexClient extends HeyApiClient {
   private _workbench?: Workbench
   get workbench(): Workbench {
     return (this._workbench ??= new Workbench({ client: this.client }))
+  }
+
+  private _workbenchMedia?: WorkbenchMedia
+  get workbenchMedia(): WorkbenchMedia {
+    return (this._workbenchMedia ??= new WorkbenchMedia({ client: this.client }))
   }
 
   private _webHooks?: WebHooks

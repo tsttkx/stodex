@@ -43,6 +43,7 @@ export type FatalRendererError = {
 }
 
 export type ElectronAPI = {
+  materialsStorage: (action: "status" | "choose" | "cancel", title?: string) => Promise<{ directory: string; pending?: string; error?: string }>
   killSidecar: () => Promise<void>
   installCli: () => Promise<string>
   awaitInitialization: () => Promise<ServerReadyData>

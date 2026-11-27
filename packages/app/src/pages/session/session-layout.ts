@@ -1,5 +1,7 @@
 import { useParams, useSearchParams } from "@solidjs/router"
-import { createMemo } from "solid-js"
+import { createEffect, createMemo } from "solid-js"
+import { useQuery } from "@tanstack/solid-query"
+import { browserPluginQuery } from "@/utils/browser-plugin"
 import { useLayout } from "@/context/layout"
 import { SessionRouteKey, SessionStateKey } from "@/utils/server-scope"
 import { useSDK } from "@/context/sdk"
@@ -24,13 +26,21 @@ export const useSessionLayout = () => {
   const { params, sessionKey, workspaceKey } = useSessionKey()
   const tabs = createMemo(() => layout.tabs(sessionKey))
   const view = createMemo(() => layout.view(sessionKey))
+  const sdk = useServerSDK()
+  const browser = useQuery(() => browserPluginQuery(sdk().client, sdk().scope))
+  const browserEnabled = () => browser.data !== false
+  createEffect(() => {
+    if (!browserEnabled()) for (const tab of tabs().all()) if (tab.startsWith("browser:")) tabs().close(tab)
+  })
   return {
     params,
     sessionKey,
     workspaceKey,
     tabs,
     view,
+    browserEnabled,
     openBrowserTab() {
+      if (!browserEnabled()) return
       const tab = `browser:${uuid()}`
       tabs().open(tab)
       view().reviewPanel.open()

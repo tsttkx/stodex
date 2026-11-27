@@ -69,6 +69,7 @@
         "fflate": "0.8.2",
         "fuzzysort": "catalog:",
         "ghostty-web": "github:anomalyco/ghostty-web#513463a6f1190253057e8a3f0dac8f6ee8393553",
+        "lucide-solid": "1.77.0",
         "luxon": "catalog:",
         "marked": "catalog:",
         "marked-shiki": "catalog:",
@@ -418,6 +419,7 @@
         "@solidjs/meta": "catalog:",
         "@solidjs/router": "0.15.4",
         "@stodex-ai/app": "workspace:*",
+        "@stodex-ai/core": "workspace:*",
         "@stodex-ai/ui": "workspace:*",
         "@types/bun": "catalog:",
         "@types/node": "catalog:",
@@ -622,15 +624,9 @@
       "version": "1.17.15",
       "dependencies": {
         "@ai-sdk/provider": "3.0.8",
-        "@stodex-ai/sdk": "workspace:*",
-        "effect": "catalog:",
-        "zod": "catalog:",
-      },
-      "devDependencies": {
-        "@tsconfig/node22": "catalog:",
-        "@types/node": "catalog:",
-        "@typescript/native-preview": "catalog:",
-        "typescript": "catalog:",
+        "@stodex-ai/sdk": "1.17.15",
+        "effect": "4.0.0-beta.83",
+        "zod": "4.1.8",
       },
     },
     "packages/protocol": {
@@ -1040,6 +1036,7 @@
       "name": "@stodex-ai/ui",
       "version": "1.17.15",
       "dependencies": {
+        "@fontsource-variable/noto-sans-sc": "5.3.1",
         "@kobalte/core": "catalog:",
         "@pierre/diffs": "catalog:",
         "@shikijs/stream": "catalog:",
@@ -1736,6 +1733,8 @@
     "@floating-ui/react-dom": ["@floating-ui/react-dom@2.1.8", "https://mirrors.cloud.tencent.com/npm/@floating-ui/react-dom/-/react-dom-2.1.8.tgz", { "dependencies": { "@floating-ui/dom": "^1.7.6" }, "peerDependencies": { "react": ">=16.8.0", "react-dom": ">=16.8.0" } }, "sha512-cC52bHwM/n/CxS87FH0yWdngEZrjdtLW/qVruo68qg+prK7ZQ4YGdut2GyDVpoGeAYe/h899rVeOVm6Oi40k2A=="],
 
     "@floating-ui/utils": ["@floating-ui/utils@0.2.11", "https://mirrors.cloud.tencent.com/npm/@floating-ui/utils/-/utils-0.2.11.tgz", {}, "sha512-RiB/yIh78pcIxl6lLMG0CgBXAZ2Y0eVHqMPYugu+9U0AeT6YBeiJpf7lbdJNIugFP5SIjwNRgo4DhR1Qxi26Gg=="],
+
+    "@fontsource-variable/noto-sans-sc": ["@fontsource-variable/noto-sans-sc@5.3.1", "https://mirrors.cloud.tencent.com/npm/@fontsource-variable/noto-sans-sc/-/noto-sans-sc-5.3.1.tgz", {}, "sha512-UB96JJ17HyD5ehEU7Em0hDdh7fvTMB4B4Hzmq5c4QaNwwSLqTrdM2S+coySeBqCkXwh0DxqXT0b0wMrmzorFpQ=="],
 
     "@fontsource/ibm-plex-mono": ["@fontsource/ibm-plex-mono@5.2.5", "https://mirrors.cloud.tencent.com/npm/@fontsource/ibm-plex-mono/-/ibm-plex-mono-5.2.5.tgz", {}, "sha512-G09N3GfuT9qj3Ax2FDZvKqZttzM3v+cco2l8uXamhKyXLdmlaUDH5o88/C3vtTHj2oT7yRKsvxz9F+BXbWKMYA=="],
 
@@ -4448,6 +4447,8 @@
     "lru.min": ["lru.min@1.1.4", "https://mirrors.cloud.tencent.com/npm/lru.min/-/lru.min-1.1.4.tgz", {}, "sha512-DqC6n3QQ77zdFpCMASA1a3Jlb64Hv2N2DciFGkO/4L9+q/IpIAuRlKOvCXabtRW6cQf8usbmM6BE/TOPysCdIA=="],
 
     "lru_map": ["lru_map@0.4.1", "https://mirrors.cloud.tencent.com/npm/lru_map/-/lru_map-0.4.1.tgz", {}, "sha512-I+lBvqMMFfqaV8CJCISjI3wbjmwVu/VyOoU7+qtu9d7ioW5klMgsTTiUOUp+DJvfTTzKXoPbyC6YfgkNcyPSOg=="],
+
+    "lucide-solid": ["lucide-solid@1.77.0", "https://mirrors.cloud.tencent.com/npm/lucide-solid/-/lucide-solid-1.77.0.tgz", { "peerDependencies": { "solid-js": "^1.4.7" } }, "sha512-VHbTICLAwYdSbhlLJp1mEfOS1gjWL8MEXyGbqgh4oFd/si6RTBCM4B8B8D3T5ag2fDUJtUr2xEVJq4zdFSt0og=="],
 
     "luxon": ["luxon@3.6.1", "https://mirrors.cloud.tencent.com/npm/luxon/-/luxon-3.6.1.tgz", {}, "sha512-tJLxrKJhO2ukZ5z0gyjY1zPh3Rh88Ej9P7jNrZiHMUXHae1yvI2imgOZtL1TO8TW6biMMKfTtAOoEJANgtWBMQ=="],
 

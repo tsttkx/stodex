@@ -40,6 +40,9 @@ import { McpCatalog } from "./catalog"
 import { McpRuntime } from "./runtime"
 import { McpPolicy } from "./policy"
 import { McpEvent } from "@stodex-ai/schema/mcp-event"
+import { SessionEvent } from "@stodex-ai/schema/session-event"
+import { SessionStatusEvent } from "@stodex-ai/schema/session-status-event"
+import { desktopFeedbackCapability, desktopFeedbackEnded } from "./computer-feedback-protocol"
 import { McpBrowser } from "./browser"
 import type { WebSocketTransport } from "./websocket-transport"
 import { Question } from "@/question"
@@ -101,6 +104,7 @@ type ElicitationHandler = (
 
 export interface ElicitationContext {
   readonly sessionID: SessionID
+  readonly querySignal?: AbortSignal
   readonly ask: (
     questions: ReadonlyArray<{
       readonly header: string
@@ -388,6 +392,27 @@ const layer = Layer.effect(
     const activeClients = new WeakSet<MCPClient>()
     const isolatedClients = new Map<MCPClient, Set<MCPClient>>()
     const retiredClients = new WeakSet<MCPClient>()
+    const desktopTurns = new Map<string, { client: MCPClient; turn: string; signal: AbortSignal; end: () => void }>()
+    const stopDesktopFeedback = async (sessionID: string, turn?: string) => {
+      const owner = desktopTurns.get(sessionID)
+      if (!owner || (turn && owner.turn !== turn)) return
+      desktopTurns.delete(sessionID)
+      owner.signal.removeEventListener("abort", owner.end)
+      await owner.client.notification({
+        method: desktopFeedbackEnded, params: { turn: owner.turn },
+      }).catch(error => console.warn("Could not release desktop feedback", error instanceof Error ? error.message : String(error)))
+    }
+    const unsubscribeDesktop = yield* events.listen(event => {
+      if (!desktopTurns.size) return Effect.void
+      if (event.type === SessionStatusEvent.Status.type && Schema.is(SessionStatusEvent.Status)(event) &&
+          event.data.status.type !== "busy") return Effect.promise(() => stopDesktopFeedback(event.data.sessionID))
+      if (event.type === SessionEvent.Tool.Input.Started.type && Schema.is(SessionEvent.Tool.Input.Started)(event) &&
+          !/^(?:mcp__)?computer[-_]control_{1,2}/.test(event.data.name)) return Effect.promise(() => stopDesktopFeedback(event.data.sessionID))
+      return Effect.void
+    })
+    yield* Effect.addFinalizer(() => unsubscribeDesktop.pipe(Effect.andThen(
+      Effect.promise(() => Promise.all(Array.from(desktopTurns.keys(), id => stopDesktopFeedback(id)))),
+    )))
     const connectionAttempts = new WeakMap<SessionState, Map<string, object>>()
     const clientKeys = new WeakMap<MCPClient, string>()
     const elicitationKey = (client: MCPClient, elicitationID: string) => {
@@ -1324,6 +1349,7 @@ const layer = Layer.effect(
 
     const sessionMutex = KeyedMutex.makeUnsafe<string>()
     const releaseSessionUnlocked = Effect.fn("MCP.releaseSessionUnlocked")(function* (sessionID: string) {
+      if (desktopTurns.has(sessionID)) yield* Effect.promise(() => stopDesktopFeedback(sessionID))
       const s = yield* getState()
       const session = s.sessions.get(sessionID)
       if (!session) return
@@ -1556,6 +1582,23 @@ const layer = Layer.effect(
               )
               const { CallToolResultSchema } = await import("@modelcontextprotocol/sdk/types.js")
               options?.signal?.throwIfAborted()
+              if (!isolated && clientName === "computer-control" && typeof context !== "string" && context.querySignal &&
+                  selected.getServerCapabilities()?.experimental?.[desktopFeedbackCapability]) {
+                const signal = context.querySignal
+                signal.throwIfAborted()
+                let owner = desktopTurns.get(context.sessionID)
+                if (owner?.client !== selected || owner.signal !== signal) {
+                  if (owner) void stopDesktopFeedback(context.sessionID, owner.turn)
+                  const turn = crypto.randomUUID()
+                  const end = () => { void stopDesktopFeedback(context.sessionID, turn) }
+                  owner = { client: selected, turn, signal, end }
+                  desktopTurns.set(context.sessionID, owner)
+                  signal.addEventListener("abort", end, { once: true })
+                }
+                return await selected.callTool({
+                  name: def.name, arguments: args, _meta: { [desktopFeedbackCapability]: owner.turn },
+                }, CallToolResultSchema, options)
+              }
               return await selected.callTool({ name: def.name, arguments: args }, CallToolResultSchema, options)
             } finally {
               if (!isolated || selected !== client) elicitationContexts.delete(selected)

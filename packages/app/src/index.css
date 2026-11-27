@@ -4,6 +4,51 @@
 @import "tw-animate-css";
 @import "./scrollports.css";
 
+/* Use the same popup in the application shell, editors and portalled dialogs. */
+@supports (appearance: base-select) {
+  select:not([multiple]):is(:not([size]), [size="1"]),
+  select:not([multiple]):is(:not([size]), [size="1"])::picker(select) {
+    appearance: base-select;
+  }
+  select:not([multiple]):is(:not([size]), [size="1"]) {
+    align-items: center;
+    gap: 8px;
+    &::picker-icon {
+      color: var(--text-weak);
+      font-size: 0.8em;
+    }
+    &::picker(select) {
+      box-sizing: border-box;
+      min-inline-size: max(9rem, anchor-size(width));
+      max-inline-size: calc(100vw - 24px);
+      max-block-size: min(55dvh, 320px);
+      overflow: auto;
+      margin-block: 4px;
+      padding: 4px;
+      border: 1px solid var(--border-weaker-base);
+      border-radius: var(--menu-surface-radius);
+      color: var(--text-base);
+      background: var(--v2-background-bg-base);
+      box-shadow: 0 6px 20px rgb(0 0 0 / 10%), 0 1px 3px rgb(0 0 0 / 5%);
+      font: 400 13px/20px var(--font-family-sans);
+    }
+    option {
+      min-height: 30px;
+      padding: 5px 8px;
+      border-radius: var(--menu-item-radius);
+      font: inherit;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    option:is(:checked, :hover, :focus-visible) {
+      color: var(--text-strong);
+      background: var(--surface-base-hover);
+    }
+    option:focus-visible { outline: 1px solid var(--border-focus); outline-offset: -1px; }
+    option::checkmark { order: 1; margin-inline-start: auto; }
+  }
+}
+
 [data-custom-transcript-size] [data-component="session-timeline"] {
   :is([data-component="user-message"], [data-component="markdown"]) {
     font-size: var(--web-message-font-size);

@@ -1,12 +1,12 @@
-import { WebLoading } from "@/components/web-loading"
-import { createEffect, createMemo, For, Show, type JSX } from "solid-js"
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
+import { createEffect, createMemo, For, Show, type JSX, type ParentProps } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Portal } from "solid-js/web"
-import { useParams } from "@solidjs/router"
+import { useParams, useSearchParams } from "@solidjs/router"
 import { createMediaQuery } from "@solid-primitives/media"
 import { HoverCard } from "@kobalte/core/hover-card"
 import { useQueryClient } from "@tanstack/solid-query"
-import { WebSessionDetailsPopover } from "./web-session-details-popover"
+import { usePlatform } from "@/context/platform"
 import { createSessionHeaderOverlay, dismissSessionHeaderOverlay } from "./web-session-header-overlay"
 import { MenuV2 } from "@stodex-ai/ui/v2/menu-v2"
 import { Icon } from "@stodex-ai/ui/v2/icon"
@@ -32,8 +32,9 @@ import { WebBrowserSidebar } from "./session/web-workbench-content"
 import "./web-subagents.css"
 import "./web-session-header.css"
 
-export function WebSessionHeader() {
+export function WebSessionHeader(props: ParentProps) {
   const params = useParams()
+  const [query] = useSearchParams<{ activity?: string }>()
   const language = useLanguage()
   const command = useCommand()
   const sdk = useSDK()
@@ -44,7 +45,9 @@ export function WebSessionHeader() {
   const queries = useQueryClient()
   const mount = useTitlebarRightMount()
   const browserMount = useTitlebarRightMount("stodex-web-browser-sidebar")
-  const desktop = createMediaQuery("(min-width: 768px)")
+  const platform = usePlatform()
+  const wide = createMediaQuery("(min-width: 768px)")
+  const desktop = () => platform.platform === "desktop" || wide()
   const panel = useSessionLayout()
   const browserTabs = createMemo(() =>
     panel
@@ -73,7 +76,7 @@ export function WebSessionHeader() {
   }
   const context = () => global.ensureServerCtx(server().server)
   const session = () => (params.id ? context().sync.session.get(params.id) : undefined)
-  const [state, setState] = createStore({ menu: false, details: false, preview: false, busy: false })
+  const [state, setState] = createStore({ menu: false, preview: false, busy: false })
   let header: HTMLDivElement | undefined
   const menuChange = createSessionHeaderOverlay(
     () => header,
@@ -95,7 +98,7 @@ export function WebSessionHeader() {
   createEffect(() => {
     params.id
     server().scope
-    setState({ menu: false, details: false, preview: false })
+    setState({ menu: false, preview: false })
   })
   const failure = (error: unknown) =>
     showToast({ title: language.t("common.requestFailed"), description: formatServerError(error, language.t) })
@@ -141,11 +144,13 @@ export function WebSessionHeader() {
     }).finally(() => setState("busy", false))
   }
   const copy = (value: string) => void navigator.clipboard.writeText(value).catch(failure)
+  const canShare = () => !!session() && command.options.some(item => item.id === "session.share" && !item.disabled)
   command.register("web-session-header", () => [
     {
       id: "web.tab.new",
       title: language.t("web.header.newTab"),
       keybind: "mod+shift+b",
+      disabled: !panel.browserEnabled(),
       onSelect: panel.openBrowserTab,
     },
     {
@@ -164,13 +169,13 @@ export function WebSessionHeader() {
     },
   ])
   return (
-    <Show when={mount()}>
+    <Show when={query.activity !== "agents" && mount()}>
       {(target) => (
         <Portal mount={target()}>
           <div ref={header} class="web-session-header" data-component="web-session-header">
             <MenuV2 placement="bottom-end" gutter={8} open={state.menu} onOpenChange={menuChange}>
               <MenuV2.Trigger class="web-header-button" aria-label={language.t("common.moreOptions")}>
-                <Icon name="outline-dots" />
+                <InterfaceIcon name="ellipsis" />
               </MenuV2.Trigger>
               <MenuV2.Portal>
                 <MenuV2.Content class="web-session-menu">
@@ -211,9 +216,7 @@ export function WebSessionHeader() {
                   </MenuV2.Item>
                   <MenuV2.Separator />
                   <MenuV2.Item
-                    disabled={
-                      !session() || !command.options.some((item) => item.id === "session.share" && !item.disabled)
-                    }
+                    disabled={!canShare()}
                     onSelect={() => command.trigger("session.share")}
                   >
                     <HeaderIcon kind="share" />
@@ -268,28 +271,15 @@ export function WebSessionHeader() {
                 </MenuV2.Content>
               </MenuV2.Portal>
             </MenuV2>
-            <div id="stodex-session-details-toggle">
-              <WebSessionDetailsPopover
-                draft
-                disabled={!!params.id}
-                open={state.details}
-                onOpenChange={(value) => setState("details", value)}
-              >
-                <div class="web-session-card">
-                  <header>
-                    <span>
-                      {sdk()
-                        .directory.replace(/[\\/]+$/, "")
-                        .split(/[\\/]/)
-                        .at(-1)}
-                    </span>
-                  </header>
-                  <p class="web-header-empty">{params.id ? <WebLoading /> : language.t("web.header.empty")}</p>
-                </div>
-              </WebSessionDetailsPopover>
-            </div>
+            <Show when={params.id}>
+              <button type="button" class="web-header-button" data-action="share-session"
+                aria-label={language.t("session.share.action.share")} title={language.t("session.share.action.share")}
+                disabled={!canShare()} onClick={() => command.trigger("session.share")}>
+                <InterfaceIcon name="upload" />
+              </button>
+            </Show>
+            {props.children}
             <Show when={(!params.id || !desktop() || !panel.view().reviewPanel.opened()) && !browserOpen()}>
-              <span class="web-header-divider" aria-hidden="true" />
               <Show
                 when={openTabs().length}
                 fallback={
@@ -300,9 +290,10 @@ export function WebSessionHeader() {
                     <button
                       class="web-header-button"
                       aria-label={language.t("web.header.newTab")}
+                      disabled={!panel.browserEnabled()}
                       onClick={panel.openBrowserTab}
                     >
-                      <HeaderIcon kind="new" />
+                      <RightPanelIcon />
                     </button>
                   </Tooltip>
                 }
@@ -324,7 +315,7 @@ export function WebSessionHeader() {
                     data-action="open-workbench-tabs"
                     onClick={() => openWorkbench()}
                   >
-                    <span class="web-tab-count">{openTabs().length}</span>
+                    <RightPanelIcon />
                   </HoverCard.Trigger>
                   <HoverCard.Portal>
                     <HoverCard.Content
@@ -412,44 +403,21 @@ function HeaderSubmenu(props: { label: JSX.Element; disabled?: boolean; children
   )
 }
 
-function HeaderIcon(props: { kind: "pin" | "new" | "clock" | "share" | "side" | "window" | "external" }) {
+const headerGlyphs = {
+  pin: "pin", clock: "history", share: "upload",
+  side: "circle-plus", window: "app-window", external: "arrow-up-right",
+} as const
+
+function HeaderIcon(props: { kind: keyof typeof headerGlyphs }) {
+  return <InterfaceIcon name={headerGlyphs[props.kind]} />
+}
+
+function RightPanelIcon() {
   return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1.1"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      aria-hidden="true"
-    >
-      <Show when={props.kind === "pin"}>
-        <path d="m9.5 1.5 5 5-2 1-2 3-1.5 1.5-5-5L5.5 6l3-2 1-2.5ZM6.5 9.5l-4 4" />
-      </Show>
-      <Show when={props.kind === "new"}>
-        <rect x="2.5" y="2.5" width="11" height="11" rx="2.5" />
-        <path d="M5.5 8h5M8 5.5v5" />
-      </Show>
-      <Show when={props.kind === "side"}>
-        <circle cx="8" cy="8" r="6" />
-        <path d="M5 8h6M8 5v6" />
-      </Show>
-      <Show when={props.kind === "window"}>
-        <rect x="5" y="2" width="9" height="10" rx="2" />
-        <path d="M3 5H2v9h9v-1" />
-      </Show>
-      <Show when={props.kind === "external"}>
-        <path d="M4 12 12 4M5 4h7v7" />
-      </Show>
-      <Show when={props.kind === "clock"}>
-        <circle cx="8" cy="8" r="6" />
-        <path d="M8 4v4l-2 2" />
-      </Show>
-      <Show when={props.kind === "share"}>
-        <path d="M8 10V1m-3 3 3-3 3 3M3 7v7h10V7" />
-      </Show>
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"
+      data-header-icon="right-panel" aria-hidden="true">
+      <rect x="1.75" y="2.5" width="12.5" height="11" rx="3.2" />
+      <path d="M10 2.8v10.4" />
     </svg>
   )
 }

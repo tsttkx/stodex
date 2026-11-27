@@ -5,6 +5,9 @@ import { mockStodexServer } from "../utils/mock-server"
 import { installSseTransport } from "../utils/sse-transport"
 
 async function setup(page: Page) {
+  await page.addInitScript((server) => {
+    localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [server] }))
+  }, fixture.serverKey)
   await installSseTransport(page, { server: fixture.serverKey })
   await mockStodexServer(page, {
     directory: fixture.directory,
@@ -15,6 +18,7 @@ async function setup(page: Page) {
   })
   const state = {
     fail: false,
+    skillResponse: { data: [] } as { data?: unknown[] },
     gate: undefined as Promise<void> | undefined,
     entries: [
       {
@@ -63,6 +67,15 @@ async function setup(page: Page) {
     async (route) => {
       const request = route.request()
       const url = new URL(request.url())
+      if (url.pathname === "/plugin/markets") return route.fulfill({ json: [] })
+      if (url.pathname === "/plugin/builtin/browser") return route.fulfill({ json: true })
+      if (url.pathname === "/plugin/market") return route.fulfill({ json: {
+        entries: url.searchParams.get("source") === "stodex" ? [{ name: "video-agent-kit", displayName: "Video Agent Kit", directory: "plugins/video-agent-kit", description: "Video editing in Stodex", publisher: "tsttkx", url: "https://github.com/tsttkx/stodex-plugins/tree/main/plugins/video-agent-kit" }] : [],
+        updatedAt: Date.now(),
+      } })
+      if (url.pathname === "/plugin/market/details") return route.fulfill({ json: {
+        installable: true, revision: "a".repeat(40), skills: ["video-agent"], commands: ["video-edit"], agents: [], servers: [], unavailable: [], requires: [],
+      } })
       if (request.method() === "GET")
         return route.fulfill({ json: { directory: fixture.directory, entries: state.entries, errors: state.errors } })
       const body = request.postDataJSON() as Record<string, unknown>
@@ -87,6 +100,10 @@ async function setup(page: Page) {
     },
   )
   await page.route(
+    (url) => url.pathname === "/api/skill",
+    (route) => route.fulfill({ json: state.skillResponse }),
+  )
+  await page.route(
     (url) => url.pathname === "/config/reload-plugins",
     (route) => {
       state.reloads++
@@ -107,7 +124,7 @@ async function setup(page: Page) {
       return route.fulfill({ json: [] })
     },
   )
-  await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${fixture.sourceID}`)
+  await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${fixture.sourceID}`, { waitUntil: "domcontentloaded" })
   return state
 }
 
@@ -116,6 +133,11 @@ async function open(page: Page, slash = "plugins", send = false) {
   await editor.fill(`/${slash}`)
   if (send) await page.locator('[data-action="prompt-submit"]').click()
   if (!send) await editor.press("Enter")
+  if (slash === "marketplace") {
+    const market = page.locator('[data-component="plugin-market"]')
+    await expect(market.getByRole("heading", { name: "Plugin marketplace", exact: true })).toBeVisible()
+    return market
+  }
   const panel = page.locator('[data-component="web-plugins"]')
   await expect(panel).toBeVisible()
   await expect(panel.getByRole("button", { name: "Refresh", exact: true })).toBeEnabled()
@@ -129,11 +151,14 @@ for (const slash of ["plugin", "plugins", "marketplace"]) {
     }) => {
       const state = await setup(page)
       const panel = await open(page, slash, send)
-      await expect(
-        panel.getByRole("tab", { name: slash === "marketplace" ? "Marketplaces" : "Discover", exact: true }),
-      ).toHaveAttribute("aria-selected", "true")
-      await expect(panel).toContainText(slash === "marketplace" ? "No marketplace service" : "No plugin catalog")
-      await page.keyboard.press("Escape")
+      if (slash === "marketplace") {
+        await expect(panel.getByRole("button", { name: "Stodex", exact: true })).toHaveAttribute("aria-pressed", "true")
+        await expect(panel.locator('[data-plugin-id="market:stodex/video-agent-kit"]')).toBeVisible()
+        await page.locator('[data-action="activity-home"]').click()
+      } else {
+        await expect(panel.getByRole("tab", { name: "Installed", exact: true })).toHaveAttribute("aria-selected", "true")
+        await page.keyboard.press("Escape")
+      }
       await expect(panel).toHaveCount(0)
       expect(state.executions).toEqual([])
       expect(state.writes).toEqual([])
@@ -146,9 +171,7 @@ for (const send of [false, true]) {
     page,
   }) => {
     const state = await setup(page)
-    const editor = page.locator('[data-component="prompt-input"]')
-    await editor.fill("/new")
-    await editor.press("Enter")
+    await page.locator(".web-sidebar-actions").getByRole("button", { name: "New session", exact: true }).click()
     await expect(page).toHaveURL(/\/new-session\?draftId=/)
     const before = page.url()
     const panel = await open(page, "plugins", send)
@@ -160,6 +183,143 @@ for (const send of [false, true]) {
     expect(state.writes).toEqual([])
   })
 }
+
+test("Marketplace stays usable with an older skill response and refresh clears the error", async ({ page }) => {
+  const state = await setup(page)
+  state.skillResponse = {}
+  const market = await open(page, "marketplace")
+  await expect(market.getByRole("alert")).toContainText("skill list")
+  await market.getByRole("searchbox").fill("Video Agent Kit")
+  await expect(market.locator(".market-row")).toHaveCount(1)
+  state.skillResponse = { data: [] }
+  await market.getByRole("button", { name: "Refresh plugins" }).click()
+  await expect(market.getByRole("alert")).toHaveCount(0)
+  await expect(market.locator(".market-row")).toContainText("Video Agent Kit")
+})
+
+test("Marketplace lists computer and browser control and hides the rest of the bundled skills", async ({ page }) => {
+  const state = await setup(page)
+  state.skillResponse = { data: [
+    { name: "computer-control", location: "<built-in>" },
+    { name: "customize-stodex", location: "/builtin/customize-stodex" },
+    { name: "future-internal-skill", location: "<built-in>" },
+    { name: "my-notes", location: fixture.directory + "/.stodex/skills/my-notes/SKILL.md" },
+  ] }
+  const market = await open(page, "marketplace")
+  await market.getByRole("button", { name: "Manage plugins", exact: true }).click()
+  const manager = market.locator('[data-component="plugin-management"]')
+  for (const name of ["Computer control", "Browser control"]) {
+    await expect(manager.locator(".market-summary").filter({ hasText: name })).toBeVisible()
+  }
+  await expect(manager).not.toContainText("customize-stodex")
+  await expect(manager).not.toContainText("future-internal-skill")
+  const computer = manager.locator('[data-plugin-id="skill:computer-control"] .market-summary')
+  await computer.click()
+  await expect(market.getByRole("article", { name: "Computer control" })).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(computer).toBeFocused()
+  await manager.getByRole("button", { name: "Back to marketplace" }).click()
+  await market.getByRole("searchbox").fill("control")
+  await expect(market.locator(".market-row")).toHaveCount(2)
+  await expect(market.locator(".market-row").getByRole("button", { name: "Install", exact: true })).toHaveCount(0)
+  await market.getByRole("searchbox").fill("future-internal-skill")
+  await expect(market.locator(".market-row")).toHaveCount(0)
+  await market.getByRole("button", { name: "Personal", exact: true }).click()
+  await market.getByRole("searchbox").fill("my-notes")
+  await expect(market.locator(".market-row")).toHaveCount(1)
+})
+
+test("Marketplace keeps a personal listing across navigation and groups editable origins independently", async ({ page }) => {
+  const state = await setup(page)
+  const market = await open(page, "marketplace")
+  const dialog = market.getByRole("dialog")
+  await market.getByRole("button", { name: "Market sources", exact: true }).click()
+  await market.getByRole("button", { name: "Import existing plugin", exact: true }).click()
+  await dialog.getByRole("textbox", { name: "Name", exact: true }).fill("My formatter")
+  await dialog.getByLabel("Package name or local path").fill("my-formatter")
+  await dialog.getByRole("button", { name: "Import", exact: true }).click()
+  await expect(market.locator('[data-plugin-id="my-formatter"]')).toContainText("My formatter")
+  await page.locator('[data-action="activity-home"]').click()
+  await page.locator('[data-action="activity-plugins"]').click()
+  await market.getByRole("button", { name: "Personal", exact: true }).click()
+  await expect(market.locator('[data-plugin-id="my-formatter"]')).toContainText("My formatter")
+  await market.locator('[data-plugin-id="fixture-plugin"]').locator(".market-summary").click()
+  const origins = market.getByRole("article").locator(".market-origin")
+  await expect(origins).toHaveCount(2)
+  await origins.filter({ hasText: "D:/isolated-user/stodex.json" }).getByRole("button", { name: "Remove" }).click()
+  await expect(origins).toHaveCount(1)
+  await expect(origins).toContainText(fixture.directory)
+  expect(state.writes.map((write) => write.body.source)).toEqual(["D:/isolated-user/stodex.json"])
+})
+
+test("Marketplace shows a confirmed install while the server is still loading plugin dependencies", async ({ page }) => {
+  const state = await setup(page)
+  const market = await open(page, "marketplace")
+  const spec = "market:stodex/video-agent-kit"
+  const row = market.locator(`[data-plugin-id="${spec}"]`)
+  await row.locator(".market-summary").click()
+  const install = market.getByRole("article").getByRole("button", { name: "Install", exact: true })
+  await expect(install).toBeEnabled()
+  const read = Promise.withResolvers<void>()
+  const source = fixture.directory + "/.stodex/stodex.json"
+  await page.route((url) => url.pathname === "/plugin", async (route) => {
+    await read.promise
+    return route.fulfill({ json: { directory: fixture.directory, entries: [
+      ...state.entries, { spec, source, kind: "server", scope: "project", editable: true },
+    ], errors: [] } })
+  })
+  try {
+    await install.click()
+    const detail = market.getByRole("article")
+    await expect(detail).toContainText("Configuration saved")
+    await expect(detail).toContainText(source)
+    await expect(detail.getByRole("button", { name: "Remove" })).toHaveCount(0)
+    read.resolve()
+    await expect(detail.getByRole("button", { name: "Remove" })).toBeEnabled()
+    expect(state.writes).toHaveLength(1)
+  } finally {
+    read.resolve()
+  }
+})
+
+test("A release opens in a full-page detail and Back restores the same catalog view", async ({ page }) => {
+  const state = await setup(page)
+  const market = await open(page, "marketplace")
+  const search = market.getByRole("searchbox")
+  await search.fill("Video Agent Kit")
+  const trigger = market.locator('[data-plugin-id="market:stodex/video-agent-kit"] .market-summary')
+  await trigger.click()
+  const detail = market.getByRole("article", { name: "Video Agent Kit" })
+  await expect(detail).toBeVisible()
+  await expect(market.getByRole("dialog")).toHaveCount(0)
+  await expect(search).toBeHidden()
+  await expect(detail.locator('[data-contribution="skills"] li')).toHaveCount(1)
+  await expect(detail.locator('[data-contribution="commands"] li')).toHaveCount(1)
+  await expect(detail.locator('[data-contribution="agents"], [data-contribution="mcp"]')).toHaveCount(0)
+  await expect(detail.getByText("tsttkx")).toBeVisible()
+  await expect(detail.getByRole("button", { name: "Install", exact: true })).toBeEnabled()
+  for (const width of [390, 900, 1440]) {
+    await page.setViewportSize({ width, height: 850 })
+    await expect.poll(() => detail.evaluate((article) => {
+      const rect = article.parentElement!.getBoundingClientRect()
+      const body = article.getBoundingClientRect()
+      return Math.max(Math.abs(body.left - rect.left - (rect.right - body.right)), body.width - 848,
+        Math.abs(article.querySelector("h1")!.getBoundingClientRect().left - body.left),
+        Math.abs(article.querySelector(".market-detail-action")!.getBoundingClientRect().right - body.right))
+    })).toBeLessThanOrEqual(1)
+  }
+  await market.getByRole("navigation", { name: "Breadcrumb" }).getByRole("button", { name: "Back to marketplace" }).click()
+  await expect(trigger).toBeFocused()
+  await expect(search).toHaveValue("Video Agent Kit")
+  await page.goForward()
+  await expect(detail).toBeVisible()
+  await page.reload()
+  await expect(detail).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(market.getByRole("heading", { name: "Plugin marketplace", exact: true })).toBeVisible()
+  expect(state.writes).toHaveLength(0)
+  expect(state.executions).toHaveLength(0)
+})
 
 test("Installed plugins retain exact sources/options, search, read-only state and detail back navigation", async ({
   page,
@@ -250,10 +410,10 @@ test("Closing during a write does not close or contaminate a newly opened manage
     await page.keyboard.press("Escape")
     await page.keyboard.press("Escape")
     await expect(panel).toHaveCount(0)
-    await open(page, "marketplace")
+    const market = await open(page, "marketplace")
     gate.resolve()
-    await expect(panel.getByRole("tab", { name: "Marketplaces", exact: true })).toHaveAttribute("aria-selected", "true")
-    await expect(panel.getByRole("alert")).toHaveCount(0)
+    await expect(market.getByRole("button", { name: "Stodex", exact: true })).toHaveAttribute("aria-pressed", "true")
+    await expect(market).not.toContainText("Fixture plugin write rejected")
   } finally {
     gate.resolve()
   }

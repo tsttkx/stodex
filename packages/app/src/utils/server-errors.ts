@@ -52,6 +52,10 @@ export function isConflictError(error: unknown) {
   return typeof value === "object" && value !== null && "_tag" in value && value._tag === "ConflictError"
 }
 
+export function isConfigInvalidError(error: unknown) {
+  return isConfigInvalidErrorLike(unwrapNamedError(error))
+}
+
 // Client-synthesized session not-found errors share one constructor and
 // predicate so the message contract cannot drift between the sync store
 // (server-session.ts), the route lineage (session-lineage.ts), and the

@@ -54,12 +54,13 @@ export interface Settings {
 
 export const monoDefault = "System Mono"
 export const messageFontSizes = ["default", ...Array.from({ length: 13 }, (_, i) => String(12 + i))]
-export const sansDefault = "System Sans"
+export const sansDefault = "Noto Sans SC"
 export const terminalDefault = "JetBrainsMono Nerd Font Mono"
 
 const monoFallback =
   'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace'
-const sansFallback = 'ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
+const sansFallback =
+  '"Noto Sans SC", "Noto Sans SC Variable", "Noto Sans CJK SC", "Inter", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif'
 const terminalFallback =
   '"JetBrainsMono Nerd Font Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace'
 

@@ -15,6 +15,7 @@ import { Tools } from "@stodex-ai/core/tool/tools"
 import { ToolRegistry } from "@stodex-ai/core/tool/registry"
 import { makeLocationNode } from "@stodex-ai/core/effect/app-node"
 import { WorkbenchTools } from "@/workbench/tools"
+import { knownWorkbench, sharedKind, sharedPath, sharedWorkbench } from "@/workbench/shared"
 import { listWorkbench, publishWorkbench, readWorkbench } from "@/workbench/store"
 import { checkCanvasWorkflow, compileWorkflow } from "@/workbench/workflow"
 import { workbenchConversations } from "@/workbench/conversation"
@@ -41,6 +42,10 @@ export const layer = Layer.effectDiscard(
     const events = yield* EventV2.Service
     const global = yield* Global.Service
     const workbenchConversation = yield* workbenchConversations
+    const database = yield* Database.Service
+    const catalog = knownWorkbench(global.data, location.directory).pipe(Effect.provideService(Database.Service, database))
+    const definitions = () => sharedPath(global.data)
+    const documents = () => WorkbenchTools.itemDirectory(definitions())
     const folder = WorkbenchTools.itemDirectory(location.directory)
     const attempt = <Value>(work: () => Promise<Value>) => Effect.tryPromise({
       try: work,
@@ -117,6 +122,7 @@ export const layer = Layer.effectDiscard(
             input: WorkbenchTools.ReadInput,
             output: WorkbenchTools.ReadOutput,
             execute: (input, context) => Effect.gen(function* () {
+              if (sharedKind(input.kind)) yield* catalog
               const target = yield* attempt(() => WorkbenchTools.readTarget(global.data, location.directory, input))
               return yield* allowed("read", context, WorkbenchTools.itemResource(target.directory, input.id),
                 () => WorkbenchTools.read(target, input), undefined, WorkbenchTools.itemDirectory(target.directory))
@@ -136,27 +142,31 @@ export const layer = Layer.effectDiscard(
           "edit",
         ),
         canvas_workflow_list: Tool.withPermission(Tool.make({
-          description: "List canvas workflow drafts and publications in the current project folder. Follow cursor for more entries. The list is independent of Static and Dynamic workflows.",
-          searchHint: "list canvas workflows current project",
+          description: "List canvas workflow drafts and publications across projects. Follow cursor for more entries. The list is independent of Static and Dynamic workflows.",
+          searchHint: "list personal canvas workflows",
           shouldDefer: true,
           input: Schema.Struct({ cursor: Schema.optional(Workbench.ID) }),
           output: Workbench.Listing,
-          execute: (input, context) => allowed("read", context, folder, () => listWorkbench(location.directory, input.cursor, "workflow")),
+          execute: (input, context) => Effect.gen(function* () {
+            yield* authorize("read", context, documents(), undefined, documents())
+            const directory = yield* catalog
+            return yield* attempt(() => listWorkbench(directory, input.cursor, "workflow"))
+          }),
         }), "read"),
         canvas_workflow_get: Tool.withPermission(Tool.make({
-          description: "Read a canvas workflow definition and revision by its ID in the current project folder. Use the returned revision when updating the draft.",
+          description: "Read a canvas workflow definition and revision by its ID across projects. Use the returned revision when updating the draft.",
           searchHint: "read canvas workflow graph",
           shouldDefer: true,
           input: CanvasID,
           output: Workbench.Item,
-          execute: (input, context) => allowed("read", context, path.join(folder, `${input.id}.json`), async () => {
-            const item = await readWorkbench(location.directory, input.id)
+          execute: (input, context) => allowed("read", context, path.join(documents(), `${input.id}.json`), async () => {
+            const item = await readWorkbench(await sharedWorkbench(global.data, location.directory), input.id)
             if (item.data.kind !== "workflow") throw new Error("This item is not a canvas workflow")
             return item
           }),
         }), "read"),
         canvas_workflow_create: Tool.withPermission(Tool.make({
-          description: "Create a shared canvas workflow draft in this folder and associate it with this conversation. Provide title, description and graph. Shared resources and experience can be read with workspace_read. Saving does not run the workflow.",
+          description: "Create a shared canvas workflow draft and record this conversation as its source. Provide title, description and graph. Shared resources and experience can be read with workspace_read. Saving does not run the workflow.",
           searchHint: "create author visual workflow canvas",
           shouldDefer: true,
           input: Schema.Struct(CanvasFields),
@@ -189,14 +199,14 @@ export const layer = Layer.effectDiscard(
           input: Schema.Struct({ id: Workbench.ID, expectedRevision: Schema.String }),
           output: Workbench.Publication,
           execute: (input, context) => Effect.gen(function* () {
-            const scriptName = yield* allowed("read", context, path.join(folder, `${input.id}.json`), async () => {
-              const item = await readWorkbench(location.directory, input.id)
+            const scriptName = yield* allowed("read", context, path.join(documents(), `${input.id}.json`), async () => {
+              const item = await readWorkbench(await sharedWorkbench(global.data, location.directory), input.id)
               if (item.revision !== input.expectedRevision) throw new Error("The draft changed. Read its latest revision before publishing.")
               return compileWorkflow(item).name
             })
-            const script = path.join(location.directory, ".stodex", "workflows", `${scriptName}.js`)
-            const result = yield* allowed("edit", context, script, () => publishWorkbench(location.directory, input.id, input.expectedRevision))
-            yield* updated(input.id, "change")
+            const script = path.join(definitions(), ".stodex", "workflows", `${scriptName}.js`)
+            const result = yield* allowed("edit", context, script, () => publishWorkbench(definitions(), input.id, input.expectedRevision))
+            yield* updated(input.id, "change", definitions())
             return result
           }),
         }), "edit"),
@@ -250,7 +260,7 @@ export const layer = Layer.effectDiscard(
           }))),
         }), "read"),
         canvas_workflow_save_result: Tool.withPermission(Tool.make({
-          description: "Save the actual recorded canvas output as a personal library page, or provide reusable steps and their conditions to create a project experience draft with the real run as its source. Returns a shared item ID for workspace_read, workspace_write or SendMessage. Retrying the same destination reuses the item and preserves any edits.",
+          description: "Save the actual recorded canvas output as a personal library page, or provide reusable steps and their conditions to create a reusable personal experience draft with the real run as its source. Returns a shared item ID for workspace_read, workspace_write or SendMessage. Retrying the same destination reuses the item and preserves any edits.",
           searchHint: "save handoff share canvas output library experience 交付 资料空间 工作经验",
           shouldDefer: true,
           input: Schema.Struct({

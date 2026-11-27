@@ -3609,7 +3609,13 @@ const layer = Layer.effect(
                 )
               : effect,
           () => worktrees.leave(input.sessionID).pipe(Effect.orDie),
-        ).pipe(Effect.scoped),
+        ).pipe(
+          Effect.provideServiceEffect(MCPTools.QuerySignal, Effect.acquireRelease(
+            Effect.sync(() => new AbortController()),
+            controller => Effect.sync(() => controller.abort()),
+          ).pipe(Effect.map(controller => controller.signal))),
+          Effect.scoped,
+        ),
     )
 
     const legacyQuery = (input: QueryParams) => query(input).pipe(Effect.asVoid)

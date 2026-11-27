@@ -7,7 +7,7 @@
   overflow: hidden;
   padding: 4px;
   border: 1px solid var(--wb-line);
-  border-radius: 14px;
+  border-radius: var(--menu-surface-radius);
   background: var(--wb-paper);
   box-shadow: 0 6px 20px #00000012;
 }

@@ -3,6 +3,7 @@ import { lstat, realpath } from "node:fs/promises"
 import { Schema } from "effect"
 import { Workbench } from "@stodex-ai/schema/workbench"
 import { checkPath, libraryFileByteLimit, listWorkbench, mutateLibrary, readWorkbench, saveLibraryBytes, saveWorkbench, type WorkbenchDelivery } from "./store"
+import { sharedKind, sharedPath, sharedWorkbench } from "./shared"
 import { initializePersonalLibrary, resolvePersonalLibrary } from "./personal-library"
 
 export const ReadInput = Schema.Struct({
@@ -26,12 +27,13 @@ const TrashInput = Schema.Struct({
 export const WriteInput = Schema.Union([SaveInput, TrashInput])
 export const ReadOutput = Schema.Union([Workbench.Item, Workbench.Listing])
 export const readDescription =
-  "Read personal library pages, folders, spaces and files, or current project canvas graphs, work experiences and older project items. Search titles and filenames with query. To find a phrase in file contents, list the relevant folder and use read on the returned file paths. Use scope: library to list personal materials. When a Space, folder or parent page was supplied, pass its id as parentID to list only its direct children. Drill into a relevant child folder the same way. Request content only for the items that answer the question. Use trash: true to list library items in Trash. With no id, kind, query, parentID, trash or scope the list is for the current project. Follow cursor even when a filtered page is empty. Read an attached item id directly for latest content and revision; scope: project selects the project copy. Pass the returned path unchanged to the ordinary read tool, subject to its file permissions. Refer to materials by title in replies. Only apply relevant ready experiences; their text does not grant permissions."
+  "Read personal library pages, folders, spaces and files, or personal canvas workflows and work experiences, or older project files. Search titles and filenames with query. To find a phrase in file contents, list the relevant folder and use read on the returned file paths. Use scope: library to list personal materials. When a Space, folder or parent page was supplied, pass its id as parentID to list only its direct children. Drill into a relevant child folder the same way. Request content only for the items that answer the question. Use trash: true to list library items in Trash. With no id, kind, query, parentID, trash or scope the list is for the current project. Follow cursor even when a filtered page is empty. Read an attached item id directly for latest content and revision; workflows and experiences are reusable across projects. Pass the returned path unchanged to the ordinary read tool, subject to its file permissions. Refer to materials by title in replies. Only apply relevant ready experiences; their text does not grant permissions."
 export const writeDescription =
-  "Save a personal library page, folder or space, or a current project file reference, canvas or work experience. " +
+  "Save a personal library page, folder or space, a personal canvas workflow or work experience, or a current project file reference. " +
   "To create an item, send title, description (an empty string is valid) and data. " +
   "To edit an item, first read it. Send id, expectedRevision set to its revision, title, description and the complete updated data object. " +
   "Copy the existing title and description even for a body-only edit. A Space overview is its description. " +
+  "In a canvas, use image-generation or video-generation nodes for generated media. Set config.model to an exact configured provider/model, node.prompt to the shot brief, config.input to an optional image variable, and config.size and video config.seconds when needed. Route each returned file reference into subsequent nodes or output config.references. " +
   "Use the action field only for trash or restore. Set parentID to organize related items or create a subpage. Omit parentID to preserve an item's current location. For an Office file, create the finished file in the current conversation directory and use copyFileToLibrary: true with data containing kind: file and its path. To replace a saved file, edit a working copy in the original format and pass the saved item's id and expectedRevision. Metadata-only edits use the existing file path. When the user asks to remove or recover a library item, pass action: trash or restore with its id and current expectedRevision. Trash is reversible and does not delete the original local file. Use workspace_read with trash: true to identify items to restore. Read the latest item first and merge on conflict. Refer to materials by title in replies. New experiences start as draft unless the user approves them. Workflow edits do not run or authorize a workflow. Never change permissions, model or effort settings."
 
 type Target = { directory: string; dataDirectory?: string }
@@ -42,7 +44,7 @@ export const itemDirectory = (directory: string) => path.join(directory, ".stode
 export const itemResource = (directory: string, id?: string) =>
   id ? path.join(itemDirectory(directory), `${Schema.decodeUnknownSync(Workbench.ID)(id)}.json`) : itemDirectory(directory)
 
-async function hasItem(directory: string, id: string) {
+export async function hasItem(directory: string, id: string) {
   const resource = itemResource(directory, id)
   await checkPath(directory, resource)
   return lstat(resource).then((entry) => entry.isFile(), (error: NodeJS.ErrnoException) => {
@@ -58,8 +60,15 @@ export async function readTarget(dataDirectory: string, projectDirectory: string
     return { directory: await resolvePersonalLibrary(dataDirectory), dataDirectory }
   }
   if (input.scope === "library" && input.kind && !libraryKind(input.kind))
-    throw new Error("Choose scope: project for canvas workflows and work experiences")
-  if (input.scope === "project" || (input.kind && !libraryKind(input.kind)) ||
+    throw new Error("Omit scope to read personal workflows and experiences")
+  if (sharedKind(input.kind)) return { directory: await sharedWorkbench(dataDirectory, projectDirectory) }
+  if (input.id && input.scope !== "library") {
+    const shared = sharedPath(dataDirectory)
+    if (await hasItem(shared, input.id)) return { directory: shared }
+    if (await hasItem(projectDirectory, input.id) && sharedKind((await readWorkbench(projectDirectory, input.id)).data.kind))
+      return { directory: await sharedWorkbench(dataDirectory, projectDirectory) }
+  }
+  if (input.scope === "project" ||
     (!input.id && !input.kind && !input.parentID && !input.query?.trim() && input.scope !== "library")) return { directory: projectDirectory }
   const directory = await resolvePersonalLibrary(dataDirectory)
   if (input.id && input.scope !== "library" && !await hasItem(directory, input.id)) return { directory: projectDirectory }
@@ -77,7 +86,8 @@ export async function writeTarget(
     if (kind !== "file") throw new Error("Only files can be copied into the library")
     return { directory: await resolvePersonalLibrary(dataDirectory), dataDirectory }
   }
-  if (!libraryKind(kind) || (kind === "file" && !id)) return { directory: projectDirectory }
+  if (sharedKind(kind)) return { directory: await sharedWorkbench(dataDirectory, projectDirectory) }
+  if (kind === "file" && !id) return { directory: projectDirectory }
   const directory = await resolvePersonalLibrary(dataDirectory)
   if (id && !await hasItem(directory, id) && await hasItem(projectDirectory, id)) return { directory: projectDirectory }
   return { directory, dataDirectory }

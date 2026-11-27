@@ -1,5 +1,19 @@
 import { describe, expect, test } from "bun:test"
-import { normalizeWheelDelta, shouldMarkBoundaryGesture } from "./message-gesture"
+import { normalizeWheelDelta, scrollHistoryPageSize, shouldMarkBoundaryGesture } from "./message-gesture"
+
+test("batch projected history while preserving legacy and mixed paging", () => {
+  expect(scrollHistoryPageSize("projected=next")).toBe(64)
+  expect(scrollHistoryPageSize("projected=next&legacy=id")).toBe(16)
+  expect(scrollHistoryPageSize("legacy=id")).toBe(16)
+  expect(scrollHistoryPageSize()).toBe(16)
+})
+
+test("a cold scroll loads a small adjoining page before expanding an established native transcript", () => {
+  const viewport = { contentHeight: 1800, height: 800 }
+  expect(scrollHistoryPageSize("projected=next", viewport)).toBe(8)
+  expect(scrollHistoryPageSize("projected=next&legacy=id", viewport)).toBe(16)
+  expect(scrollHistoryPageSize("projected=next", { ...viewport, contentHeight: 5500 })).toBe(64)
+})
 
 describe("normalizeWheelDelta", () => {
   test("converts line mode to px", () => {

@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test"
+import { expect, test, type Locator, type Page } from "@playwright/test"
 import {
   assistantMessage,
   historyMessages,
@@ -68,9 +68,23 @@ async function openConversation(
   return { viewport, group, header, dock, timeline }
 }
 
+async function toggleInPlace(button: Locator) {
+  const position = await button.evaluateHandle(el => {
+    let top = 0
+    el.addEventListener("pointerdown", () => { top = el.getBoundingClientRect().top }, { once: true })
+    return () => Math.abs(el.getBoundingClientRect().top - top)
+  })
+  await button.click()
+  await button.evaluate(async () => {
+    for (let frame = 0; frame < 35; frame++) await new Promise(requestAnimationFrame)
+  })
+  expect(await position.evaluate(drift => drift())).toBeLessThan(2)
+  await position.dispose()
+}
+
 for (const reducedMotion of [false, true]) {
-  test(`process opens and reopens above the composer (reduced motion ${reducedMotion})`, async ({ page }, info) => {
-    const { group, header, dock, viewport } = await openConversation(page, { reducedMotion })
+  test(`process opens and reopens in place (reduced motion ${reducedMotion})`, async ({ page }, info) => {
+    const { group, header, viewport } = await openConversation(page, { reducedMotion })
     const samples = []
     for (let visit = 0; visit < 2; visit++) {
       if (visit) {
@@ -93,37 +107,25 @@ for (const reducedMotion of [false, true]) {
         await expect(header).toBeInViewport()
       }
       const top = await viewport.evaluate((el) => el.scrollTop)
-      await header.click()
+      await toggleInPlace(header)
       await expect(header).toHaveAttribute("aria-expanded", "true")
-      await expect
-        .poll(
-          async () =>
-            (await group.boundingBox())!.y + (await group.boundingBox())!.height - (await dock.boundingBox())!.y,
-        )
-        .toBeLessThanOrEqual(-6)
       samples.push({ visit, before: top, after: await viewport.evaluate((el) => el.scrollTop) })
     }
     await info.attach("expansion-scroll", { body: JSON.stringify(samples), contentType: "application/json" })
   })
 }
 
-test("nested reasoning and command details reveal their lower edge", async ({ page }) => {
-  const { group, header, dock } = await openConversation(page)
+test("nested reasoning and commands open at the clicked row", async ({ page }) => {
+  const { group, header } = await openConversation(page)
   await header.click()
   const reasoning = group.locator(".assistant-process-step-label")
-  await reasoning.click()
+  await toggleInPlace(reasoning)
   const lastLine = group.getByText("Check freshness step 24.", { exact: true })
-  await expect(lastLine).toBeInViewport()
+  await expect(lastLine).toBeVisible()
   const command = group.locator('[data-tool-part-id="prt_reveal_03_date"]')
-  await command.locator(".web-tool-row").click()
+  await toggleInPlace(command.locator(".web-tool-row"))
   const output = command.locator(".web-tool-detail")
   await expect(output).toBeVisible()
-  await expect
-    .poll(
-      async () =>
-        (await output.boundingBox())!.y + (await output.boundingBox())!.height - (await dock.boundingBox())!.y,
-    )
-    .toBeLessThanOrEqual(-6)
 })
 
 test("an already visible disclosure opens without moving the reading position", async ({ page }) => {
@@ -164,17 +166,12 @@ test("a wheel gesture cancels the pending automatic reveal", async ({ page }) =>
 })
 
 test("revealing the latest tool keeps stream following paused", async ({ page }) => {
-  const { header, group, dock, timeline, viewport } = await openConversation(page, { working: true })
+  const { header, group, timeline, viewport } = await openConversation(page, { working: true })
   await header.click()
   const command = group.locator('[data-tool-part-id="prt_reveal_03_date"]')
-  await command.locator(".web-tool-row").click()
+  await toggleInPlace(command.locator(".web-tool-row"))
   const output = command.locator(".web-tool-detail")
-  await expect
-    .poll(
-      async () =>
-        (await output.boundingBox())!.y + (await output.boundingBox())!.height - (await dock.boundingBox())!.y,
-    )
-    .toBeLessThanOrEqual(-6)
+  await expect(output).toBeVisible()
   await page.evaluate(async () => {
     for (let frame = 0; frame < 20; frame++) await new Promise(requestAnimationFrame)
   })
@@ -200,21 +197,11 @@ test("the hidden latest button cannot intercept clicks or keyboard focus", async
     .click()
 })
 
-test("a nested file read reveals its output within the process viewport", async ({ page }) => {
-  const { header, group, dock } = await openConversation(page, { read: true })
+test("a nested file read opens without displacing its trigger", async ({ page }) => {
+  const { header, group } = await openConversation(page, { read: true })
   await header.click()
   const read = group.locator('[data-timeline-part-id="prt_reveal_03_date"]')
-  await read.locator(".web-tool-row").click()
+  await toggleInPlace(read.locator(".web-tool-row"))
   const output = read.locator(".web-tool-output")
   await expect(output).toBeVisible()
-  await page.evaluate(async () => {
-    for (let frame = 0; frame < 35; frame++) await new Promise(requestAnimationFrame)
-  })
-  await expect
-    .poll(async () => {
-      const bounds = (await output.boundingBox())!
-      const container = (await group.locator(".assistant-process-steps").boundingBox())!
-      return bounds.y + bounds.height - Math.min(container.y + container.height, (await dock.boundingBox())!.y)
-    })
-    .toBeLessThanOrEqual(1)
 })

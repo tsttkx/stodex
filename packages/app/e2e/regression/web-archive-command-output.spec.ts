@@ -33,15 +33,17 @@ test("archived search opens a chat, rename retains its transcript and restore re
       })
     },
   )
-  await page.addInitScript(() => {
+  await page.addInitScript((server) => {
+    localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [server] }))
     localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } }))
     localStorage.setItem("stodex.global.dat:language", JSON.stringify({ locale: "en" }))
-  })
+  }, fixture.serverKey)
   await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`)
   await expect(page.getByText("Archive transcript proof", { exact: true })).toBeVisible()
   await page.getByRole("button", { name: "Search sessions", exact: true }).click()
   const dialog = page.getByRole("dialog")
   await expect(dialog.getByRole("link", { name: /Archived proof/ })).toHaveCount(0)
+  await dialog.getByRole("tab", { name: "Chats", exact: true }).click()
   await dialog.getByRole("checkbox", { name: "Archived chats", exact: true }).check()
   await dialog.getByRole("link", { name: /Archived proof/ }).click()
   await page
@@ -80,10 +82,11 @@ test("local command output retains line breaks and exact clipboard content", asy
       ],
     }),
   })
-  await page.addInitScript(() => {
+  await page.addInitScript((server) => {
+    localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [server] }))
     localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } }))
     localStorage.setItem("stodex.global.dat:language", JSON.stringify({ locale: "en" }))
-  })
+  }, fixture.serverKey)
   await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`)
   const part = page.locator('[data-timeline-part-id="prt_command"]')
   const paragraph = part.locator("p")
@@ -95,7 +98,9 @@ test("local command output retains line breaks and exact clipboard content", asy
   }))
   expect(dimensions.height).toBeGreaterThanOrEqual(dimensions.line * 4 - 1)
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"])
-  await part.getByRole("button", { name: "Copy response", exact: true }).click()
+  const footer = page.locator(".web-response-footer").last()
+  await footer.hover()
+  await footer.getByRole("button", { name: "Copy response", exact: true }).click()
   // Windows clipboard converts LF to CRLF; the logical text must be unchanged.
   await expect
     .poll(() => page.evaluate(async () => (await navigator.clipboard.readText()).replaceAll("\r\n", "\n")))

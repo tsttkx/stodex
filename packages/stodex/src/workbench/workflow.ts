@@ -134,6 +134,13 @@ function validateNode(node: Workbench.Node) {
   const invalid = (message: string) => new Error(`${node.title}: ${message}`)
   if ((node.description?.length ?? 0) > 2000) throw invalid("keep the node description under 2,000 characters")
   if (config.model !== undefined && (!config.model.trim() || config.model.length > 256)) throw invalid("enter a model ID")
+  if (node.kind === "image-generation" || node.kind === "video-generation") {
+    if (!config.model || !/^[^/\s]+\/\S+$/.test(config.model)) throw invalid("select a configured provider/model")
+    if (!node.prompt.trim()) throw invalid("enter a generation prompt")
+    if (config.size && !/^[1-9]\d{0,4}x[1-9]\d{0,4}$/.test(config.size)) throw invalid("enter the size as WIDTHxHEIGHT")
+    if (config.seconds !== undefined && (node.kind !== "video-generation" || !Number.isInteger(config.seconds) || config.seconds < 1))
+      throw invalid("enter a positive video duration in seconds")
+  }
   if (config.maxTokens !== undefined && config.maxTokens < 1) throw invalid("enter a positive output token limit")
   if (config.retry?.enabled && (!["code", "llm"].includes(node.kind) || config.retry.maxRetries > 10 || config.retry.intervalMs > 5000))
     throw invalid("use up to 10 retries with an interval of up to 5,000 ms on Code or LLM nodes")
@@ -157,6 +164,8 @@ function validateNode(node: Workbench.Node) {
     throw invalid("use distinct names for up to 24 fields")
   if (node.kind === "extract" && !fields.length) throw invalid("add at least one output field")
   for (const field of fields) {
+    if ((field.type === "image" || field.type === "video") && node.kind !== "start" && node.kind !== "output")
+      throw invalid("use media fields on a Start or Output node")
     if (field.widget && (field.type !== "string" || node.kind !== "start"))
       throw invalid("only text start fields have a text, paragraph or select control")
     if (field.widget === "select" && (!field.options?.length || field.options.some((value) => !value.trim()) ||
@@ -227,7 +236,7 @@ export function compileWorkflow(item: Pick<Workbench.Item, "data" | "id" | "revi
       steps: plan.root?.flat().map((id) => ({ id, title: rootNodes.get(id)!.title })) })}`,
     `export const meta = ${JSON.stringify({ name, description: item.description.trim() || item.title })}`,
     // Literal JSON cannot add executable code or introduce an import.
-    `return (${executeGraph.toString()})(JSON.parse(${JSON.stringify(JSON.stringify(graph))}), JSON.parse(${JSON.stringify(JSON.stringify(plan))}), { input: args, agent, phase, log, code: __stodexVisualCode, http: __stodexVisualHttp, delay: __stodexVisualDelay }, ${Boolean(step)})`,
+    `return (${executeGraph.toString()})(JSON.parse(${JSON.stringify(JSON.stringify(graph))}), JSON.parse(${JSON.stringify(JSON.stringify(plan))}), { input: args, agent, phase, log, code: __stodexVisualCode, http: __stodexVisualHttp, media: __stodexVisualMedia, delay: __stodexVisualDelay }, ${Boolean(step)})`,
     "",
   ].join("\n")
   return { name, source }
@@ -262,7 +271,7 @@ export function canvasRunOrigin(source: string): Workbench.RunOrigin | undefined
 
 export function canvasRunGraph(source: string): Workbench.Workflow | undefined {
   // Read the compiled graph argument as JSON. Historical view must never execute saved scripts.
-  const literal = /JSON\.parse\(("(?:[^"\\]|\\.)*")\), JSON\.parse\("(?:[^"\\]|\\.)*"\), \{ input: args, agent, phase, log, code: __stodexVisualCode, http: __stodexVisualHttp, delay: __stodexVisualDelay \}, (?:true|false)\)\s*$/.exec(source)?.[1]
+  const literal = /JSON\.parse\(("(?:[^"\\]|\\.)*")\), JSON\.parse\("(?:[^"\\]|\\.)*"\), \{ input: args, agent, phase, log, code: __stodexVisualCode, http: __stodexVisualHttp,(?: media: __stodexVisualMedia,)? delay: __stodexVisualDelay \}, (?:true|false)\)\s*$/.exec(source)?.[1]
   if (!literal) return
   const decodeJson = Schema.decodeUnknownOption(Schema.UnknownFromJsonString)
   const encoded = decodeJson(literal)

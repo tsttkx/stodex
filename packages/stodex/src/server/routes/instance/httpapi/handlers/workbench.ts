@@ -2,9 +2,11 @@ import { Effect, Layer, Stream } from "effect"
 import path from "node:path"
 import { EventV2 } from "@stodex-ai/core/event"
 import { Global } from "@stodex-ai/core/global"
+import { Database } from "@stodex-ai/core/database/database"
 import { AbsolutePath } from "@stodex-ai/core/schema"
 import { FileSystemWatcher } from "@stodex-ai/schema/filesystem-watcher"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
+import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { ConflictError } from "@stodex-ai/protocol/errors"
 import { LLMEvent } from "@stodex-ai/llm"
 import type { Agent } from "@/agent/agent"
@@ -26,8 +28,11 @@ import {
   uploadLibraryFile,
   WorkbenchConflict,
 } from "@/workbench/store"
+import { knownWorkbench, registeredWorkbenchDirectories, sharedKind, sharedPath, sharedWorkbench } from "@/workbench/shared"
+import { hasItem } from "@/workbench/tools"
 import { initializePersonalLibrary } from "@/workbench/personal-library"
 import { checkCanvasWorkflow } from "@/workbench/workflow"
+import { importWorkflowMedia, playWorkflowMedia, previewWorkflowMedia } from "@/workbench/media"
 import { WorkbenchError } from "../groups/workbench"
 import { InstanceHttpApi } from "../runtime-api"
 
@@ -54,17 +59,39 @@ const publishItem = Effect.fnUntraced(function* (directory: string, id: string, 
   )
 })
 
+// The ticket is scoped to a single file by the authenticated preview endpoint.
+export const workbenchPreviewHandlers = HttpApiBuilder.group(InstanceHttpApi, "workbench-media-preview", (handlers) =>
+  handlers.handleRaw("play", ({ query, request }) => Effect.promise(async () =>
+    HttpServerResponse.fromWeb(await playWorkflowMedia(query.ticket, request.headers.range, query.download === "1").catch(() => new Response(null, { status: 404 }))))),
+)
+
 export const workbenchHandlers = HttpApiBuilder.group(InstanceHttpApi, "workbench", (handlers) =>
   Effect.gen(function* () {
     const global = yield* Global.Service
     const provider = yield* Provider.Service
     const llm = yield* LLM.Service
     return handlers
+      .handleRaw("importMedia", ({ query, request }) =>
+        Effect.gen(function* () {
+          const directory = yield* InstanceState.directory
+          const source = yield* HttpServerRequest.toWeb(request).pipe(Effect.mapError(failure))
+          const media = yield* Effect.tryPromise({
+            try: () => importWorkflowMedia(directory, query.name, source.body, Number(request.headers["content-length"])),
+            catch: failure,
+          })
+          return HttpServerResponse.jsonUnsafe(media)
+        }),
+      )
+      .handle("previewMedia", ({ query }) => Effect.gen(function* () {
+        const directory = yield* InstanceState.directory
+        return yield* Effect.tryPromise({ try: () => previewWorkflowMedia(directory, query.path, query.name), catch: failure })
+      }))
       .handle("list", (ctx) =>
         Effect.gen(function* () {
           const instance = yield* InstanceState.context
+          const directory = sharedKind(ctx.query.kind) ? yield* knownWorkbench(global.data, instance.directory) : instance.directory
           return yield* Effect.tryPromise({
-            try: () => listWorkbench(instance.directory, ctx.query.cursor, ctx.query.kind, ctx.query.trash === "true"),
+            try: () => listWorkbench(directory, ctx.query.cursor, ctx.query.kind, ctx.query.trash === "true"),
             catch: failure,
           })
         }),
@@ -72,20 +99,29 @@ export const workbenchHandlers = HttpApiBuilder.group(InstanceHttpApi, "workbenc
       .handle("read", (ctx) =>
         Effect.gen(function* () {
           const instance = yield* InstanceState.context
-          return yield* Effect.tryPromise({
-            try: () => readWorkbench(instance.directory, ctx.query.id),
-            catch: failure,
-          })
+          const id = ctx.query.id
+          const local = yield* Effect.tryPromise({ try: async () => {
+            const shared = sharedPath(global.data)
+            if (await hasItem(shared, id)) return readWorkbench(shared, id)
+            if (!await hasItem(instance.directory, id)) return
+            const item = await readWorkbench(instance.directory, id)
+            if (!sharedKind(item.data.kind)) return item
+          }, catch: failure })
+          if (local) return local
+          const directory = yield* knownWorkbench(global.data, instance.directory)
+          return yield* Effect.tryPromise({ try: () => readWorkbench(directory, id), catch: failure })
         }),
       )
       .handle("save", (ctx) =>
         Effect.gen(function* () {
           const instance = yield* InstanceState.context
+          const directory = sharedKind(ctx.payload.data.kind)
+            ? yield* Effect.tryPromise({ try: () => sharedWorkbench(global.data, instance.directory), catch: failure }) : instance.directory
           const item = yield* Effect.tryPromise({
-            try: () => saveWorkbench(instance.directory, ctx.payload),
+            try: () => saveWorkbench(directory, ctx.payload),
             catch: writeFailure,
           })
-          yield* publishItem(instance.directory, item.id, ctx.payload.id ? "change" : "add")
+          yield* publishItem(directory, item.id, ctx.payload.id ? "change" : "add")
           return item
         }),
       )
@@ -172,19 +208,12 @@ export const workbenchHandlers = HttpApiBuilder.group(InstanceHttpApi, "workbenc
       .handle("publish", (ctx) =>
         Effect.gen(function* () {
           const instance = yield* InstanceState.context
+          const directory = yield* knownWorkbench(global.data, instance.directory)
           const publication = yield* Effect.tryPromise({
-            try: () => publishWorkbench(instance.directory, ctx.payload.id, ctx.payload.expectedRevision),
+            try: () => publishWorkbench(directory, ctx.payload.id, ctx.payload.expectedRevision),
             catch: writeFailure,
           })
-          const events = yield* EventV2.Service
-          yield* events.publish(
-            FileSystemWatcher.Event.Updated,
-            {
-              file: path.join(instance.directory, ".stodex", "workspace", "items", `${ctx.payload.id}.json`),
-              event: "change",
-            },
-            { location: { directory: AbsolutePath.make(instance.directory) } },
-          )
+          yield* publishItem(directory, ctx.payload.id, "change")
           return publication
         }),
       )
@@ -192,7 +221,7 @@ export const workbenchHandlers = HttpApiBuilder.group(InstanceHttpApi, "workbenc
         Effect.gen(function* () {
           const directory = yield* InstanceState.directory
           return yield* Effect.tryPromise({
-            try: async () => (await readPublication(directory, ctx.query.id))?.publication ?? null,
+            try: async () => (await readPublication(await sharedWorkbench(global.data, directory), ctx.query.id))?.publication ?? null,
             catch: failure,
           })
         }),
@@ -209,7 +238,17 @@ export const workbenchHandlers = HttpApiBuilder.group(InstanceHttpApi, "workbenc
       .handle("runs", (ctx) =>
         Effect.gen(function* () {
           const directory = yield* InstanceState.directory
-          const { listCanvasRuns } = yield* Effect.promise(() => import("@/workbench/runs"))
+          const { listCanvasRuns, listSharedCanvasRuns } = yield* Effect.promise(() => import("@/workbench/runs"))
+          if (ctx.query.scope === "workflow") {
+            const id = ctx.query.id
+            if (!id) return yield* new WorkbenchError({ message: "Select a workflow for its run history." })
+            const database = yield* Database.Service
+            const known = yield* registeredWorkbenchDirectories(database)
+            return yield* Effect.tryPromise({
+              try: () => listSharedCanvasRuns(directory, known, { ...ctx.query, id }),
+              catch: failure,
+            })
+          }
           return yield* Effect.tryPromise({
             try: () => listCanvasRuns(directory, ctx.query),
             catch: failure,
@@ -234,7 +273,7 @@ export const workbenchHandlers = HttpApiBuilder.group(InstanceHttpApi, "workbenc
             return yield* new WorkbenchError({ message: "Choose a host conversation in the current project" })
           const { prepareCanvasRun } = yield* Effect.promise(() => import("@/workbench/runs"))
           const input = yield* Effect.tryPromise({
-            try: () => prepareCanvasRun(directory, ctx.payload),
+            try: async () => prepareCanvasRun(await sharedWorkbench(global.data, directory), ctx.payload),
             catch: writeFailure,
           })
           const { relaunchDynamicWorkflow } = yield* Effect.promise(() => import("@/dynamic-workflow/relaunch"))

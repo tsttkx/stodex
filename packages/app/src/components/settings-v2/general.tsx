@@ -85,6 +85,7 @@ const playDemoSound = (id: string | undefined) => {
 
 export const SettingsGeneralV2: Component<{
   sessionID?: string
+  section?: "appearance" | "notifications"
 }> = (props) => {
   const theme = useTheme()
   const language = useLanguage()
@@ -123,6 +124,7 @@ export const SettingsGeneralV2: Component<{
   const themeOptions = createMemo<ThemeOption[]>(() => theme.ids().map((id) => ({ id, name: theme.name(id) })))
 
   const [shells] = createResource(
+    () => !props.section,
     () =>
       serverSdk()
         .client.pty.shells()
@@ -453,8 +455,6 @@ export const SettingsGeneralV2: Component<{
 
   const AppearanceSection = () => (
     <div class="settings-v2-section">
-      <h3 class="settings-v2-section-title">{language.t("settings.general.section.appearance")}</h3>
-
       <SettingsListV2>
         <SettingsRowV2
           title={language.t("settings.general.row.colorScheme.title")}
@@ -593,8 +593,6 @@ export const SettingsGeneralV2: Component<{
 
   const NotificationsSection = () => (
     <div class="settings-v2-section">
-      <h3 class="settings-v2-section-title">{language.t("settings.general.section.notifications")}</h3>
-
       <SettingsListV2>
         <SettingsRowV2
           title={language.t("settings.general.notifications.agent.title")}
@@ -763,29 +761,24 @@ export const SettingsGeneralV2: Component<{
   return (
     <>
       <div class="settings-v2-tab-header">
-        <h2 class="settings-v2-tab-title">{language.t("settings.tab.general")}</h2>
+        <h2 class="settings-v2-tab-title">{language.t(props.section ? `settings.general.section.${props.section}` : "settings.tab.general")}</h2>
       </div>
 
       <div class="settings-v2-tab-body">
-        <GeneralSection />
-
-        <AppearanceSection />
-
-        <Show when={isWebInterface(platform)}>
-          <WebRuntimeSettings />
+        <Show when={!props.section}>
+          <GeneralSection />
+          <Show when={isWebInterface(platform)}><WebRuntimeSettings /></Show>
+          <Show when={desktop()}><UpdatesSection /></Show>
+          <AdvancedSection />
         </Show>
-
-        <NotificationsSection />
-
-        <SoundsSection />
-
-        <Show when={desktop()}>
-          <UpdatesSection />
+        <Show when={props.section === "appearance"}>
+          <AppearanceSection />
+          <DisplaySection />
         </Show>
-
-        <DisplaySection />
-
-        <AdvancedSection />
+        <Show when={props.section === "notifications"}>
+          <NotificationsSection />
+          <SoundsSection />
+        </Show>
       </div>
     </>
   )

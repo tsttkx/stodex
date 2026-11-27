@@ -18,12 +18,14 @@ import { SettingsRowV2 } from "./parts/row"
 import { SettingsListV2 } from "./parts/list"
 import { SettingsSkills } from "./skills"
 
-export type WebCapabilityScope = { directory: string; client: StodexClient; sync: ServerSync; current?: () => boolean }
+export type WebCapabilityScope = { directory: string; client: StodexClient; sync: ServerSync; scope?: "project" | "global"; current?: () => boolean }
 
 export function SettingsCapabilities(props: {
   kind: "skills" | "mcp" | "computer-control"
   sessionID?: string
+  projectDirectory?: string
   capabilityScope?: WebCapabilityScope
+  onClose?: () => void
 }) {
   const sdk = useServerSDK()
   const sync = useServerSync()
@@ -50,6 +52,7 @@ export function SettingsCapabilities(props: {
   })
   const directory = createMemo(() => {
     if (props.capabilityScope) return props.capabilityScope.directory
+    if (props.projectDirectory) return props.projectDirectory
     if (props.sessionID) return sync().session.get(props.sessionID)?.directory
     const draft = tabs.store.find((tab) => tab.type === "draft" && tab.draftID === search.draftId)
     return draft?.type === "draft" ? draft.directory : undefined
@@ -81,7 +84,7 @@ export function SettingsCapabilities(props: {
     const owner = capabilityScope()
     if (!owner) throw new Error(language.t("web.skills.chooseDirectory"))
     const response = await owner.client.v2.skill.updateMode(
-      { location: { directory: owner.directory }, name, mode },
+      { location: { directory: owner.directory }, name, mode, scope: owner.scope ?? "project" },
       options,
     )
     if (!current() || capabilityScope() !== owner) return
@@ -288,6 +291,7 @@ export function SettingsCapabilities(props: {
                     configDirectory={skills()?.paths.config ?? ""}
                     directory={owner.directory}
                     onModeChange={setSkillMode}
+                    onClose={props.onClose}
                   />
                 )}
               </Show>

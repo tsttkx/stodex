@@ -70,6 +70,13 @@ for (const handoff of [false, true]) {
     await expect(row(page, other.id).locator(".web-running-ring")).toHaveCount(0)
     await row(page, root.id).hover()
     await expect(ring()).toBeVisible()
+    const spacing = await row(page, root.id).evaluate(link => {
+      const title = link.querySelector(".web-history-title")!.getBoundingClientRect()
+      const indicator = link.querySelector(".web-running-ring")!.getBoundingClientRect()
+      const actions = link.closest(".web-history-row")!.querySelector(".web-history-actions")!.getBoundingClientRect()
+      return [indicator.left - title.right, actions.left - indicator.right]
+    })
+    expect(Math.min(...spacing)).toBeGreaterThanOrEqual(3)
     await row(page, root.id).focus()
     await expect(ring()).toBeVisible()
     const overlap = await ring().evaluate((element) => {

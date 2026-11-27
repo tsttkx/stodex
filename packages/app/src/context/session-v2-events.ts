@@ -19,6 +19,15 @@ export function createSessionV2Events(input: {
   observe?: (sessionID: string, messageID: string, decided?: boolean) => void
 }) {
   const seen = new Set<string>()
+  // The sync store is sorted by ID. Background task notification IDs can sort
+  // after later human prompts. Match the chronological ownership used by history.
+  const promptAt = (sessionID: string, timestamp: number) => input.messages(sessionID)
+    .reduce<Extract<Message, { role: "user" }> | undefined>((latest, candidate) => {
+      if (candidate.role !== "user" || candidate.time.created > timestamp) return latest
+      if (!latest || candidate.time.created > latest.time.created ||
+        (candidate.time.created === latest.time.created && candidate.id.localeCompare(latest.id) > 0)) return candidate
+      return latest
+    }, undefined)?.id ?? ""
   const message = (sessionID: string, id: string, timestamp: number) => {
     const current = input.messages(sessionID).find((item) => item.id === id)
     if (current?.role === "assistant") return current
@@ -28,11 +37,7 @@ export function createSessionV2Events(input: {
       sessionID,
       role: "assistant",
       time: { created: timestamp },
-      parentID:
-        input
-          .messages(sessionID)
-          .filter((item) => item.role === "user")
-          .at(-1)?.id ?? "",
+      parentID: promptAt(sessionID, timestamp),
       agent: session?.agent ?? "general",
       mode: "",
       modelID: session?.model?.id ?? "unknown",
@@ -58,7 +63,10 @@ export function createSessionV2Events(input: {
       seen.add(raw.id)
       if (seen.size > 4096) seen.delete(seen.values().next().value!)
     }
-    const event = raw as Event
+    const properties = raw.properties
+    const event = (properties && typeof properties === "object" && "timestamp" in properties && typeof properties.timestamp === "string"
+      ? { ...raw, properties: { ...properties, timestamp: webCompactionTimestamp(properties.timestamp) } }
+      : raw) as Event
     if (event.type === "permission.v2.asked") {
       input.apply({ type: "permission.asked", properties: adaptV2PermissionRequest(event.properties) })
       return true
@@ -151,7 +159,7 @@ export function createSessionV2Events(input: {
             time: { created: webCompactionTimestamp(props.timestamp) },
           }], session)[0]!
           if (bundle.info.role === "assistant")
-            bundle.info.parentID = input.messages(props.sessionID).findLast(item => item.role === "user")?.id ?? ""
+            bundle.info.parentID = promptAt(props.sessionID, bundle.info.time.created)
           input.apply({ type: "message.updated", properties: { info: bundle.info } })
           bundle.parts.forEach(updatePart)
         }

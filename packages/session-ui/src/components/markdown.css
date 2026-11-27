@@ -387,3 +387,6 @@ body:not([data-new-layout]) [data-component="markdown"] {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+
+[data-component="markdown"] img[data-preview-image] { cursor: zoom-in; }
+[data-component="markdown"] img[data-preview-image]:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 3px; }

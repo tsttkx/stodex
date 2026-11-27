@@ -35,17 +35,47 @@ export async function prepareCanvasRun(directory: string, input: {
   }
 }
 
+type CanvasQuery = { id?: string; runId?: string; snapshot?: "true" }
+type CanvasRuns = { runs: (DynamicWorkflowRunProgress & { runDirectory: string })[]; snapshot?: Workbench.Workflow }
+
+// Use the owning project for snapshots, playback, and run controls even when the template is opened elsewhere.
+export async function listSharedCanvasRuns(current: string, known: Iterable<string>, query: CanvasQuery & { id: string }): Promise<CanvasRuns> {
+  const projects = new Map<string, string>()
+  for (const value of [current, ...known]) {
+    if (value === "/" || !path.isAbsolute(value)) continue
+    const directory = path.resolve(value)
+    const key = process.platform === "win32" ? directory.toLowerCase() : directory
+    if (!projects.has(key)) projects.set(key, directory)
+  }
+  const directories = [...projects.values()]
+  const merged = new Map<string, CanvasRuns["runs"][number]>()
+  for (let offset = 0; offset < directories.length; offset += 6) {
+    const pages = await Promise.all(directories.slice(offset, offset + 6).map(async directory => {
+      const folder = dynamicWorkflowRunsDirectory(directory)
+      // Skip offline projects and avoid permanently initializing empty stores for unrelated directories.
+      if (directory !== current && !(await lstat(folder).catch(() => undefined))?.isDirectory()) return
+      return listCanvasRuns(directory, query)
+    }))
+    for (const page of pages) {
+      if (!page) continue
+      if (query.runId && page.runs.length) return page
+      for (const run of page.runs) if (!merged.has(run.runId)) merged.set(run.runId, run)
+    }
+  }
+  return { runs: [...merged.values()].sort((a, b) => b.startedAt - a.startedAt || b.runId.localeCompare(a.runId)) }
+}
+
 export async function listCanvasRuns(
   directory: string,
-  query: { id?: string; runId?: string; snapshot?: "true" },
-): Promise<{ runs: DynamicWorkflowRunProgress[]; snapshot?: Workbench.Workflow }> {
+  query: CanvasQuery,
+): Promise<CanvasRuns> {
   const state = getDynamicWorkflowState(directory)
   if (query.runId) {
     await state.loaded
     const run = state.store.get(query.runId)
     if (!run?.canvas || (query.id && run.canvas.itemID !== query.id)) return { runs: [] }
     const snapshot = query.snapshot === "true" ? await readCanvasRunGraph(directory, run) : undefined
-    return { runs: [run], ...(snapshot ? { snapshot } : {}) }
+    return { runs: [{ ...run, runDirectory: directory }], ...(snapshot ? { snapshot } : {}) }
   }
   const runs = await state.listRuns()
   return {
@@ -54,6 +84,7 @@ export async function listCanvasRuns(
       .sort((left, right) => right.startedAt - left.startedAt || right.runId.localeCompare(left.runId))
       .map(({ returnValue, ...run }) => ({
         ...run,
+        runDirectory: directory,
         nodeTrace: run.nodeTrace?.map(({ input, output, ...metadata }) => metadata),
       })),
   }

@@ -220,26 +220,27 @@ test("native library opens local documents, downloads original bytes and remembe
     expect(created.ok()).toBe(true)
     const session = (await created.json()) as { id: string }
     expect((await request.post(`${server.url}/api/session/${session.id}/runtime/open`, { headers })).ok()).toBe(true)
-    await page.addInitScript(
+    await page.evaluate(
       (value) => {
         if (window === window.top) localStorage.setItem("stodex.desktop.window.desktop-library-test.last-active-url", value)
       },
-      `/server/${Buffer.from("sidecar").toString("base64url")}/session/${session.id}?activity=library`,
+      `/server/${Buffer.from("sidecar").toString("base64url")}/session/${session.id}`,
     )
-    const workbenchChunk = /\/assets\/page-[\w-]+\.js$/
     const loadWorkbench = Promise.withResolvers<void>()
-    await page.route(workbenchChunk, async (route) => {
+    const initializing = Promise.withResolvers<void>()
+    await page.route(url => url.pathname === "/web/workbench/library/initialize", async (route) => {
+      initializing.resolve()
       await loadWorkbench.promise
       await route.continue()
     }, { times: 1 })
     await page.reload({ waitUntil: "domcontentloaded" })
-    const application = page.locator("#stodex-web-application-surface")
-    const pending = application.locator('[data-component="web-application-loading"]')
+    const conversation = page.locator('[data-component="session-conversation"]')
     try {
-      await expect(pending).toBeVisible()
-      await expect(pending.getByRole("heading", { name: "资料空间", exact: true })).toBeVisible()
-      await expect(pending.getByRole("status")).toHaveCount(1)
-      await expect(application.locator('[data-component="session-composer"]')).toHaveCount(0)
+      await expect(conversation).toBeVisible()
+      await page.locator('[data-action="activity-library"]').click()
+      await initializing.promise
+      await expect(page.locator('.web-workbench-pending[role=status]')).toContainText("资料空间")
+      await expect(conversation).toBeVisible()
       await captureLibraryWindow(app, info.outputPath("Windows-Library-loading.png"))
     } finally {
       loadWorkbench.resolve()
@@ -919,7 +920,7 @@ test("native library opens local documents, downloads original bytes and remembe
         ["activity-workflows", '.wb-page[data-page="workflows"] h1'],
         ["activity-experience", '.wb-page[data-page="experience"] h1'],
         ["activity-library", '.wb-page[data-page="library"] h1'],
-        ["activity-tasks", '.activity-page[data-page="tasks"] h1'],
+        ["activity-plugins", '[data-component="plugin-market"] h1'],
         ["activity-usage", '.activity-page[data-page="usage"] h1'],
         ["activity-settings", ".settings-v2-page"],
         ["agent-manager", '[data-component="web-agent-manager"]'],

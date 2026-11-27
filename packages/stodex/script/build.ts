@@ -198,6 +198,7 @@ for (const item of targets) {
       ...(embeddedFileMap ? ["stodex-web-ui.gen.ts"] : []),
     ],
     define: {
+      STODEX_BUNDLED_CLI: "true",
       "process.env.USER_TYPE": JSON.stringify("external"),
       "process.env.CLAUDE_CODE_VERIFY_PLAN": JSON.stringify("false"),
       FFF_LIBC: JSON.stringify(item.abi === "musl" ? "musl" : "gnu"),

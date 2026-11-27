@@ -10,6 +10,8 @@ import HtmlWorker from "monaco-editor/esm/vs/language/html/html.worker?worker"
 import TypeScriptWorker from "monaco-editor/esm/vs/language/typescript/ts.worker?worker"
 import { useTheme } from "@stodex-ai/ui/theme/context"
 import { Button } from "@stodex-ai/ui/button"
+import { Dialog } from "@stodex-ai/ui/dialog"
+import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { Icon } from "@stodex-ai/ui/icon"
 import { useFile, type FileState, type SelectedLineRange } from "@/context/file"
 import { useLanguage } from "@/context/language"
@@ -37,6 +39,7 @@ export default function WebFileEditor(props: {
   const theme = useTheme()
   const language = useLanguage()
   const toolbar = useContext(WebFileEditorToolbar)
+  const dialog = useDialog()
   const [state, setState] = createStore({ ready: false, error: "", line: 1, column: 1 })
   const current = () => file.get(props.path)
   const text = () => current()?.draft ?? current()?.content?.content ?? ""
@@ -171,8 +174,24 @@ export default function WebFileEditor(props: {
           aria-label={language.t("web.editor.discard")}
           disabled={props.readOnly || current()?.saving}
           onClick={async () => {
-            const confirmed = props.confirmDiscard ? await props.confirmDiscard() : window.confirm(language.t("web.editor.discardConfirm"))
-            if (confirmed) void file.discard(props.path)
+            const path = props.path
+            const draft = current()?.draft
+            const discard = () => {
+              if (!disposed && props.path === path && !props.readOnly && !current()?.saving && current()?.draft === draft)
+                void file.discard(path)
+            }
+            if (props.confirmDiscard) {
+              if (await props.confirmDiscard()) discard()
+              return
+            }
+            void dialog.push(() => (
+              <Dialog title={language.t("web.editor.discard")} description={language.t("web.editor.discardConfirm")}>
+                <div class="flex justify-end gap-2 px-5 pb-5">
+                  <Button variant="secondary" autofocus onClick={() => dialog.close()}>{language.t("common.cancel")}</Button>
+                  <Button onClick={() => { dialog.close(); discard() }}>{language.t("web.editor.discard")}</Button>
+                </div>
+              </Dialog>
+            ))
           }}
         >
           <Show when={toolbar}>

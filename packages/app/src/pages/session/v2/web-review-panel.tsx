@@ -1,3 +1,4 @@
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { WebLoading } from "@/components/web-loading"
 import { createVirtualizer } from "@tanstack/solid-virtual"
 import {
@@ -68,7 +69,7 @@ export function WebReviewPanel(props: ReviewPanelV2Props) {
   const owner = () => `${sdk().scope}:${sdk().directory}:${params.id}`
   createEffect(
     on(
-      owner,
+      session.workspaceKey,
       () =>
         setState({
           extra: undefined,
@@ -101,7 +102,7 @@ export function WebReviewPanel(props: ReviewPanelV2Props) {
     ),
   )
   const query = useQuery(() => ({
-    queryKey: [owner(), "web-review", state.extra, state.commit],
+    queryKey: [session.workspaceKey(), "web-review", state.extra, state.commit],
     enabled: !!state.extra,
     queryFn: async ({ signal }) =>
       (
@@ -119,12 +120,12 @@ export function WebReviewPanel(props: ReviewPanelV2Props) {
   const label = (mode: string) => language.t(`web.review.mode.${mode}` as "web.review.mode.turn")
   const history = async (more = false) => {
     if (state.historyLoading || (!more && state.historyLoaded)) return
-    const key = owner()
+    const key = session.workspaceKey()
     setState({ historyLoading: true, error: "" })
     await sdk()
       .client.vcs.review({ mode: "history", offset: String(more ? state.commits.length : 0) }, { throwOnError: true })
       .then((result) => {
-        if (key === owner())
+        if (key === session.workspaceKey())
           setState({
             commits: more ? [...state.commits, ...result.data.commits] : [...result.data.commits],
             more: result.data.more,
@@ -132,10 +133,10 @@ export function WebReviewPanel(props: ReviewPanelV2Props) {
           })
       })
       .catch((error: unknown) => {
-        if (key === owner()) setState("error", formatServerError(error, language.t))
+        if (key === session.workspaceKey()) setState("error", formatServerError(error, language.t))
       })
       .finally(() => {
-        if (key === owner()) setState("historyLoading", false)
+        if (key === session.workspaceKey()) setState("historyLoading", false)
       })
   }
   const copy = (text: string) =>
@@ -173,22 +174,29 @@ export function WebReviewPanel(props: ReviewPanelV2Props) {
   }
   let refreshedTimer: ReturnType<typeof setTimeout> | undefined
   onCleanup(() => clearTimeout(refreshedTimer))
+  const refreshOwner = createMemo(() => state.extra
+    ? JSON.stringify([session.workspaceKey(), state.extra, state.commit])
+    : owner())
+  createEffect(on(refreshOwner, () => {
+    clearTimeout(refreshedTimer)
+    setState({ refreshing: false, refreshed: false, error: "" })
+  }, { defer: true }))
   const refresh = () => {
     if (state.refreshing) return
-    const key = owner()
+    const key = refreshOwner()
     clearTimeout(refreshedTimer)
     setState({ error: "", historyLoaded: false, refreshing: true, refreshed: false })
     void (state.extra ? query.refetch({ throwOnError: true }) : Promise.resolve().then(() => props.onRefresh?.()))
       .then(() => {
-        if (key !== owner()) return
+        if (key !== refreshOwner()) return
         setState("refreshed", true)
         refreshedTimer = setTimeout(() => setState("refreshed", false), 2000)
       })
       .catch((error: unknown) => {
-        if (key === owner()) setState("error", formatServerError(error, language.t))
+        if (key === refreshOwner()) setState("error", formatServerError(error, language.t))
       })
       .finally(() => {
-        if (key === owner()) setState("refreshing", false)
+        if (key === refreshOwner()) setState("refreshing", false)
       })
   }
 
@@ -593,8 +601,8 @@ export function WebReviewPanel(props: ReviewPanelV2Props) {
                         </DropdownMenu.Portal>
                       </DropdownMenu>
                     </div>
-                    <Show when={open()}>
-                      <div id={id} class="web-review-detail" data-component="session-review-v2">
+                    <DisclosurePanel open={open()} id={id}>
+                      <div class="web-review-detail" data-component="session-review-v2">
                         <WebReviewFile
                           {...props}
                           diffStyle={diffStyle()}
@@ -603,7 +611,7 @@ export function WebReviewPanel(props: ReviewPanelV2Props) {
                           loadDiff={state.extra ? undefined : props.loadDiff}
                         />
                       </div>
-                    </Show>
+                    </DisclosurePanel>
                   </section>
                 )
               }}
@@ -657,18 +665,7 @@ export function WebReviewPanel(props: ReviewPanelV2Props) {
                     aria-label={language.t("web.review.filterChanges")}
                     data-active={state.fileStatus !== "all"}
                   >
-                    <svg
-                      width="16"
-                      height="16"
-                      viewBox="0 0 16 16"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="1.1"
-                      stroke-linejoin="round"
-                      aria-hidden="true"
-                    >
-                      <path d="M2 3h12L9.5 8v5L6.5 12V8z" />
-                    </svg>
+                    <InterfaceIcon name="funnel" />
                   </DropdownMenu.Trigger>
                 </Tooltip>
                 <DropdownMenu.Portal>
@@ -823,3 +820,4 @@ function WebReviewFile(props: ReviewPanelV2Props & { diff: RenderDiff; overflow:
     </Show>
   )
 }
+import { DisclosurePanel } from "@/components/disclosure-panel"

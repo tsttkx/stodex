@@ -398,5 +398,8 @@ describe("query keys", () => {
       null,
       "providers",
     ])
+    expect(loadProvidersQuery(remote, "D:\\project", client).queryKey).toEqual(
+      loadProvidersQuery(remote, "D:/project", client).queryKey,
+    )
   })
 })

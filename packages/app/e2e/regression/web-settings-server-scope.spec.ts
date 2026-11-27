@@ -3,7 +3,7 @@ import { base64Encode } from "@stodex-ai/core/util/encode"
 import { fixture } from "../smoke/session-timeline.fixture"
 import { installSseTransport } from "../utils/sse-transport"
 
-const serverA = fixture.serverKey
+const serverA = process.env.PLAYWRIGHT_CANONICAL_SERVER ?? fixture.serverKey
 const serverB = `http://127.0.0.1:${Number(new URL(serverA).port) + 1}`
 const sessionID = "ses_same_id_two_servers"
 const directoryB = "C:/settings-target-B"
@@ -14,7 +14,7 @@ async function setup(page: Page, draft = false, delayed = false) {
   await installSseTransport(page, { server: serverB })
   const writes: { origin: string; path: string; body: unknown; directory: string | null }[] = []
   const gate = Promise.withResolvers<void>()
-  const failures = { auth: false }
+  const failures = { auth: false, config: false }
   const statuses: Record<string, { status: "disabled" | "connected" }> = {
     [serverA]: { status: "disabled" },
     [serverB]: { status: "disabled" },
@@ -76,6 +76,8 @@ async function setup(page: Page, draft = false, delayed = false) {
     if (url.pathname === "/global/health") return json({ healthy: true, version: `0.0.0-server-${tag}` })
     if (url.pathname === "/global/config") {
       if (delayed && url.origin === serverB && request.method() !== "GET") await gate.promise
+      if (request.method() !== "GET" && failures.config)
+        return route.fulfill({ status: 503, json: { message: "Provider save failed" }, headers: { "access-control-allow-origin": "*" } })
       if (request.method() !== "GET") Object.assign(configs[url.origin], request.postDataJSON())
       return json(configs[url.origin])
     }
@@ -155,9 +157,10 @@ async function setup(page: Page, draft = false, delayed = false) {
     return json({})
   })
   await page.addInitScript(
-    ({ serverB, sessionID, directoryB, draft }) => {
+    ({ serverA, serverB, sessionID, directoryB, draft }) => {
       localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } }))
-      localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [serverB] }))
+      localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [serverA, serverB] }))
+      localStorage.setItem("stodex.settings.dat:defaultServerUrl", serverA)
       localStorage.setItem(
         "stodex.window.browser.dat:tabs",
         JSON.stringify(
@@ -167,7 +170,7 @@ async function setup(page: Page, draft = false, delayed = false) {
         ),
       )
     },
-    { serverB, sessionID, directoryB, draft },
+    { serverA, serverB, sessionID, directoryB, draft },
   )
   await page.goto(
     draft ? "/new-session?draftId=settings-target-draft" : `/server/${base64Encode(serverB)}/session/${sessionID}`,
@@ -207,9 +210,9 @@ for (const entry of ["rail", "keyboard", "config", "settings", "palette"] as con
   test(`Settings from ${entry} uses the route server for models and configuration writes`, async ({ page }) => {
     const { writes } = await setup(page)
     await open(page, entry)
-    await page.getByRole("tab", { name: "Models", exact: true }).click()
-    await expect(page.getByRole("dialog")).toContainText("Only target B")
-    await expect(page.getByRole("dialog")).not.toContainText("Only target A")
+    await page.getByRole("tab", { name: "Model settings", exact: true }).click()
+    await expect(page.locator(".settings-v2-dialog, .settings-v2-page")).toContainText("model-B")
+    await expect(page.locator(".settings-v2-dialog, .settings-v2-page")).not.toContainText("model-A")
     await page.getByRole("tab", { name: "General", exact: true }).click()
     const compact = page.getByRole("switch", { name: "Auto Compact Context", exact: true })
     await expect(compact).toBeChecked()
@@ -225,25 +228,26 @@ for (const entry of ["rail", "keyboard", "config", "settings", "palette"] as con
 test("Provider editor Back preserves the same target Settings, models and capabilities", async ({ page }) => {
   const { writes } = await setup(page)
   await open(page, "rail")
-  await page.getByRole("tab", { name: "Providers", exact: true }).click()
-  await expect(page.getByRole("dialog")).toContainText("Provider B")
-  await page.locator('[data-component="custom-provider-section"]').getByRole("button").click()
-  await page.getByRole("button", { name: "Navigate back", exact: true }).click()
+  await page.getByRole("tab", { name: "Model settings", exact: true }).click()
+  await expect(page.locator(".settings-v2-dialog, .settings-v2-page")).toContainText("Provider B")
+  await page.getByRole("button", { name: "Add provider", exact: true }).click()
+  await expect(page.locator(".model-detail h3")).toHaveText("New provider")
+  await page.locator(".model-split nav").getByRole("button", { name: "Provider B" }).click()
   await expect(page.locator(".settings-v2-nav-footer")).toContainText("v0.0.0-server-B")
   await page.getByRole("tab", { name: "Skills", exact: true }).click()
   await expect(page.locator('[data-component="web-skills-manager"]')).toContainText("skill-B")
   await expect(page.locator('[data-component="web-skills-manager"]')).toContainText(directoryB)
   await page.getByRole("tab", { name: "MCP", exact: true }).click()
-  await expect(page.getByRole("dialog")).toContainText("mcp-B")
-  await expect(page.getByRole("dialog")).not.toContainText("mcp-A")
+  await expect(page.locator(".settings-v2-dialog, .settings-v2-page")).toContainText("mcp-B")
+  await expect(page.locator(".settings-v2-dialog, .settings-v2-page")).not.toContainText("mcp-A")
   expect(writes).toEqual([])
 })
 
 test("Draft Settings uses its selected server and directory before creating a session", async ({ page }) => {
   const { writes } = await setup(page, true)
   await open(page, "settings")
-  await page.getByRole("tab", { name: "Models", exact: true }).click()
-  await expect(page.getByRole("dialog")).toContainText("Only target B")
+  await page.getByRole("tab", { name: "Model settings", exact: true }).click()
+  await expect(page.locator(".settings-v2-dialog, .settings-v2-page")).toContainText("model-B")
   await page.getByRole("tab", { name: "Skills", exact: true }).click()
   await expect(page.locator('[data-component="web-skills-manager"]')).toContainText(directoryB)
   await expect(page.locator('[data-component="web-skills-manager"]')).toContainText("skill-B")
@@ -258,9 +262,9 @@ test("Leaving the target restores the home Settings fallback", async ({ page }) 
   await expect(page).toHaveURL(/\/(?:new-session\?draftId=[^/]+)?$/)
   await page.locator(".web-rail").getByRole("button", { name: "Settings", exact: true }).click()
   await expect(page.locator(".settings-v2-nav-footer")).toContainText("v0.0.0-server-A")
-  await page.getByRole("tab", { name: "Models", exact: true }).click()
-  await expect(page.getByRole("dialog")).toContainText("Only target A")
-  await expect(page.getByRole("dialog")).not.toContainText("Only target B")
+  await page.getByRole("tab", { name: "Model settings", exact: true }).click()
+  await expect(page.locator(".settings-v2-dialog, .settings-v2-page")).toContainText("model-A")
+  await expect(page.locator(".settings-v2-dialog, .settings-v2-page")).not.toContainText("model-B")
 })
 
 test("Permission mode updates the target server's session with the same ID only once", async ({ page }) => {
@@ -336,7 +340,7 @@ test("A delayed Settings module cannot open for a session that was left during i
     await page.evaluate(
       () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
     )
-    await expect(page.getByRole("dialog")).toHaveCount(0)
+    await expect(page.locator(".settings-v2-dialog, .settings-v2-page")).toHaveCount(0)
     await page.locator(".web-rail").getByRole("button", { name: "Settings", exact: true }).click()
     await expect(page.locator(".settings-v2-nav-footer")).toContainText("v0.0.0-server-A")
     expect(writes).toEqual([])
@@ -378,17 +382,20 @@ for (const outcome of ["success", "failure"] as const) {
   test(`A delayed nested provider ${outcome} stays on B and cannot affect new Settings on A`, async ({ page }) => {
     const { writes, gate, failures } = await setup(page, false, true)
     try {
-      failures.auth = outcome === "failure"
+      failures.config = outcome === "failure"
       await open(page, "rail")
-      await page.getByRole("tab", { name: "Providers", exact: true }).click()
-      await page.locator('[data-component="custom-provider-section"]').getByRole("button").click()
+      await page.getByRole("tab", { name: "Model settings", exact: true }).click()
+      await page.getByRole("button", { name: "Add provider", exact: true }).click()
+      await page.getByRole("button", { name: "Provider options", exact: true }).click()
+      await page.getByRole("button", { name: "Name and advanced options", exact: true }).click()
       await page.getByLabel("Provider ID", { exact: true }).fill("scope-test")
-      await page.getByLabel("Display name", { exact: true }).fill("Scope test")
+      await page.getByLabel("Provider name", { exact: true }).fill("Scope test")
       await page.getByLabel("Base URL", { exact: true }).fill("https://example.invalid/v1")
-      await page.getByLabel("API key", { exact: true }).fill("test-scope-only")
-      await page.getByPlaceholder("model-id", { exact: true }).fill("scope-model")
-      await page.getByRole("textbox", { name: "Name", exact: true }).fill("Scope model")
-      await page.getByRole("button", { name: "Submit", exact: true }).click()
+      await page.locator(".model-secret input").fill("test-scope-only")
+      await page.getByRole("button", { name: "Add model", exact: true }).click()
+      await page.getByPlaceholder("Model ID", { exact: true }).fill("scope-model")
+      await page.getByRole("button", { name: "Save", exact: true }).click()
+      await page.getByRole("button", { name: "Save provider", exact: true }).click()
       await expect.poll(() => writes.length).toBe(1)
       await page.keyboard.press("Escape")
       await visitRoute(page, "/")
@@ -396,7 +403,7 @@ for (const outcome of ["success", "failure"] as const) {
       await expect(page.locator(".settings-v2-nav-footer")).toContainText("v0.0.0-server-A")
       const completed = page.waitForResponse(
         (response) =>
-          response.url() === `${serverB}/${outcome === "success" ? "global/config" : "auth/scope-test"}` &&
+          new URL(response.url()).origin === serverB && new URL(response.url()).pathname === "/global/config" &&
           response.request().method() !== "GET",
       )
       gate.resolve()
@@ -405,12 +412,7 @@ for (const outcome of ["success", "failure"] as const) {
         () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
       )
       expect(writes.map((write) => [write.origin, write.path])).toEqual(
-        outcome === "success"
-          ? [
-              [serverB, "/auth/scope-test"],
-              [serverB, "/global/config"],
-            ]
-          : [[serverB, "/auth/scope-test"]],
+        [[serverB, "/global/config"]],
       )
       await expect(
         page.getByRole("region", { name: "Notifications (alt+T)", exact: true }).getByRole("listitem"),
@@ -427,16 +429,16 @@ test("Settings registrations restore and re-register after repeated session unmo
   const { writes } = await setup(page)
   for (const cycle of [0, 1]) {
     await open(page, "rail")
-    await page.getByRole("tab", { name: "Models", exact: true }).click()
-    await expect(page.getByRole("dialog")).toContainText("Only target B")
+    await page.getByRole("tab", { name: "Model settings", exact: true }).click()
+    await expect(page.locator(".settings-v2-dialog, .settings-v2-page")).toContainText("model-B")
     await page.keyboard.press("Escape")
     await visitRoute(page, "/")
     await expect(page).toHaveURL(/\/(?:new-session\?draftId=[^/]+)?$/)
     await page.locator(".web-rail").getByRole("button", { name: "Settings", exact: true }).click()
     await expect(page.locator(".settings-v2-nav-footer")).toContainText("v0.0.0-server-A")
-    await page.getByRole("tab", { name: "Models", exact: true }).click()
-    await expect(page.getByRole("dialog")).toContainText("Only target A")
-    await expect(page.getByRole("dialog")).not.toContainText("Only target B")
+    await page.getByRole("tab", { name: "Model settings", exact: true }).click()
+    await expect(page.locator(".settings-v2-dialog, .settings-v2-page")).toContainText("model-A")
+    await expect(page.locator(".settings-v2-dialog, .settings-v2-page")).not.toContainText("model-B")
     await page.keyboard.press("Escape")
     if (cycle === 0) {
       await visitRoute(page, `/server/${base64Encode(serverB)}/session/${sessionID}`)

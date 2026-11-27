@@ -13,6 +13,9 @@ export const SessionMessagesQuery = Schema.Struct({
   order: Schema.optional(Schema.Union([Schema.Literal("asc"), Schema.Literal("desc")])).annotate({
     description: "Message order for the first page. Use desc for newest first or asc for oldest first.",
   }),
+  assistantContent: Schema.optional(Schema.Literal("text")).annotate({
+    description: "Return only text blocks in assistant messages. Message IDs, ordering, and pagination are shared with the full transcript.",
+  }),
   promptLimit: Schema.optional(
     Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(200)),
   ).annotate({

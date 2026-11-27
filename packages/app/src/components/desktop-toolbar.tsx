@@ -1,4 +1,5 @@
-import { createMemo, For, Show, type JSX } from "solid-js"
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
+import { createMemo, For, onCleanup, onMount, Show, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { DropdownMenu } from "@stodex-ai/ui/dropdown-menu"
 import { Icon } from "@stodex-ai/ui/icon"
@@ -58,7 +59,9 @@ export function DesktopToolbar(props: {
   const platform = usePlatform()
   const os = platform.platform === "desktop" && platform.os === "macos" ? "macos" : "windows"
   const shortcuts = useSettingsDialog("shortcuts")
-  const [state, setState] = createStore({ open: undefined as string | undefined })
+  const [state, setState] = createStore({
+    open: undefined as string | undefined, compact: false, compactMenu: undefined as keyof typeof menuLabels | undefined,
+  })
   let lastFocused: HTMLElement | undefined
   let restoreEditor = false
   const triggers = new Map<string, HTMLButtonElement>()
@@ -159,14 +162,53 @@ export function DesktopToolbar(props: {
     triggers.get(next)?.focus()
     if (open) setState("open", next)
   }
-  const button = (label: string, disabled: boolean, onClick: () => void, icon: JSX.Element, expanded?: boolean) => (
+  let menusRegion!: HTMLDivElement
+  let menusList!: HTMLDivElement
+  onMount(() => {
+    const update = () => {
+      const compact = menusList.getBoundingClientRect().width > menusRegion.getBoundingClientRect().width + 0.5
+      if (compact !== state.compact) setState({ compact, open: undefined })
+    }
+    const observer = new ResizeObserver(update)
+    observer.observe(menusRegion)
+    observer.observe(menusList)
+    update()
+    onCleanup(() => observer.disconnect())
+  })
+  const menuItems = (rows: DesktopMenuEntry[]) => (
+    <For each={rows}>
+      {(entry) =>
+        entry.type === "separator" ? (
+          <DropdownMenu.Separator />
+        ) : (
+          <DropdownMenu.Item
+            data-desktop-entry={entry.command ?? entry.action}
+            disabled={!!entry.command && (!option(entry.command) || !!option(entry.command)?.disabled)}
+            onSelect={() => run(entry)}
+          >
+            <DropdownMenu.ItemLabel>{label(entry)}</DropdownMenu.ItemLabel>
+            <Show
+              when={
+                entry.command
+                  ? command.keybind(commandID(entry.command))
+                  : (entry.accelerator?.[os] ?? entry.accelerator?.windows?.replace("Ctrl", "Cmd"))
+              }
+            >
+              {(keybind) => <span class="desktop-toolbar-keybind">{keybind()}</span>}
+            </Show>
+          </DropdownMenu.Item>
+        )
+      }
+    </For>
+  )
+  const button = (label: string, disabled: boolean, onClick: () => void, icon: JSX.Element, expanded?: () => boolean) => (
     <button
       type="button"
       class="desktop-toolbar-icon"
       aria-label={label}
       title={label}
       disabled={disabled}
-      aria-expanded={expanded}
+      aria-expanded={expanded?.()}
       onClick={onClick}
     >
       {icon}
@@ -174,28 +216,25 @@ export function DesktopToolbar(props: {
   )
   return (
     <nav class="desktop-toolbar" aria-label={language.t("desktop.menu.toolbar")}>
-      {button(language.t("common.goBack"), !props.canBack, props.back, <Icon name="arrow-left" size="small" />)}
-      {button(
-        language.t("common.goForward"),
-        !props.canForward,
-        props.forward,
-        <Icon name="arrow-right" size="small" />,
-      )}
       <Show when={props.sidebar}>
         {(sidebar) =>
           button(
             language.t("command.sidebar.toggle"),
             false,
             sidebar().toggle,
-            <svg data-desktop-sidebar-icon width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <rect x="1.5" y="2.5" width="13" height="11" rx="2.5" stroke="currentColor" stroke-width="1.15" />
-              <path d="M6 2.8v10.4" stroke="currentColor" stroke-width="1.15" />
+            <svg data-desktop-sidebar-icon viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true">
+              <rect x="1.75" y="2.5" width="12.5" height="11" rx="3.2" />
+              <path d="M6 2.8v10.4" />
             </svg>,
-            sidebar().expanded(),
+            sidebar().expanded,
           )
         }
       </Show>
-      <div class="desktop-toolbar-menus" role="menubar" aria-label={language.t("desktop.menu.application")}>
+      {button(language.t("common.goBack"), !props.canBack, props.back, <InterfaceIcon name="chevron-left" />)}
+      {button(language.t("common.goForward"), !props.canForward, props.forward, <InterfaceIcon name="chevron-right" />)}
+      <div class="desktop-toolbar-menus" ref={menusRegion}>
+        <div ref={menusList} class="desktop-toolbar-menu-list" role="menubar" inert={state.compact}
+          aria-label={language.t("desktop.menu.application")}>
         <For each={menus()}>
           {(menu) => (
             <DropdownMenu
@@ -232,35 +271,74 @@ export function DesktopToolbar(props: {
                     if (restoreEditor || (state.open && state.open !== menu.id)) event.preventDefault()
                   }}
                 >
-                  <For each={menu.items}>
-                    {(entry) =>
-                      entry.type === "separator" ? (
-                        <DropdownMenu.Separator />
-                      ) : (
-                        <DropdownMenu.Item
-                          data-desktop-entry={entry.command ?? entry.action}
-                          disabled={!!entry.command && (!option(entry.command) || !!option(entry.command)?.disabled)}
-                          onSelect={() => run(entry)}
-                        >
-                          <DropdownMenu.ItemLabel>{label(entry)}</DropdownMenu.ItemLabel>
-                          <Show
-                            when={
-                              entry.command
-                                ? command.keybind(commandID(entry.command))
-                                : (entry.accelerator?.[os] ?? entry.accelerator?.windows?.replace("Ctrl", "Cmd"))
-                            }
-                          >
-                            {(keybind) => <span class="desktop-toolbar-keybind">{keybind()}</span>}
-                          </Show>
-                        </DropdownMenu.Item>
-                      )
-                    }
-                  </For>
+                  {menuItems(menu.items)}
                 </DropdownMenu.Content>
               </DropdownMenu.Portal>
             </DropdownMenu>
           )}
         </For>
+        </div>
+        <Show when={state.compact}>
+          <DropdownMenu modal={false} placement="bottom-start" gutter={6}
+            open={state.open === "compact"} onOpenChange={open => {
+              if (open !== (state.open === "compact")) setState({ open: open ? "compact" : undefined, compactMenu: undefined })
+            }}>
+            <DropdownMenu.Trigger class="desktop-toolbar-icon desktop-toolbar-overflow"
+              aria-label={language.t("desktop.menu.application")} onPointerDown={rememberFocus} onKeyDown={rememberFocus}>
+              <Icon name="menu" size="small" />
+            </DropdownMenu.Trigger>
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content class="desktop-toolbar-menu" data-desktop-popup={state.compactMenu}
+                onKeyDown={event => {
+                  if (event.key !== "ArrowLeft" || !state.compactMenu) return
+                  event.preventDefault()
+                  const previous = state.compactMenu
+                  setState("compactMenu", undefined)
+                  requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-desktop-group="${previous}"]`)?.focus())
+                }}
+                onCloseAutoFocus={event => {
+                if (restoreEditor) event.preventDefault()
+              }}>
+                <Show when={menus().find(menu => menu.id === state.compactMenu)} fallback={
+                  <For each={menus()}>{menu => {
+                    let hoverTimer: ReturnType<typeof setTimeout> | undefined
+                    const clearHover = () => {
+                      clearTimeout(hoverTimer)
+                      hoverTimer = undefined
+                    }
+                    onCleanup(clearHover)
+                    const select = (element: HTMLElement, focus: boolean) => {
+                      const popup = element.closest<HTMLElement>('[role="menu"]')
+                      popup?.focus({ preventScroll: true })
+                      setState("compactMenu", menu.id)
+                      if (focus) requestAnimationFrame(() =>
+                        popup?.querySelector<HTMLElement>('[data-desktop-entry]:not([data-disabled])')?.focus())
+                    }
+                    let item!: HTMLDivElement
+                    return <DropdownMenu.Item closeOnSelect={false} data-desktop-group={menu.id} aria-haspopup="menu"
+                      ref={item}
+                      onPointerMove={event => {
+                        if (event.pointerType === "mouse" && hoverTimer === undefined)
+                          hoverTimer = setTimeout(() => select(item, false), 180)
+                      }}
+                      onPointerLeave={clearHover}
+                      onKeyDown={event => { if (event.key === "ArrowRight") { event.preventDefault(); select(item, true) } }}
+                      onSelect={() => select(item, true)}>
+                      <span data-slot="dropdown-menu-item-label">{language.t(menuLabels[menu.id])}</span>
+                      <Icon name="chevron-right" size="small" />
+                    </DropdownMenu.Item>
+                  }}</For>
+                }>{menu => <>
+                  <DropdownMenu.Item closeOnSelect={false} onSelect={() => setState("compactMenu", undefined)}>
+                    <Icon name="chevron-left" size="small" /><span>{language.t(menuLabels[menu().id])}</span>
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Separator />
+                  {menuItems(menu().items)}
+                </>}</Show>
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu>
+        </Show>
       </div>
     </nav>
   )

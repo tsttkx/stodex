@@ -1,7 +1,7 @@
 /* Classic Windows scrollbars occupy layout space. Reserve it on vertical
    scrollports before their contents expand, including panels rendered in portals. */
 :where(
-  .overflow-auto, .overflow-y-auto, [data-scrollable], .web-review-files,
+  .overflow-auto, .overflow-y-auto, [data-scrollable],
   .web-session-list, .web-subagents-list, .web-source-list, .web-agents-list,
   .web-workflow-list, .web-workflow-transcript, .web-chat-search-results,
   .web-session-card-output, .web-edit-diff-scroll, .web-search-result, .web-compact-summary,
@@ -28,4 +28,15 @@
   [data-slot="notification-detail"] > pre, [data-slot="notification-markdown"]
 ) {
   scrollbar-gutter: stable;
+}
+
+/* The file list owns vertical scrolling in the changes panel. Its expanded
+   diff can scroll horizontally without reserving a second vertical gutter. */
+.web-review-files {
+  scrollbar-gutter: stable;
+  overscroll-behavior-y: contain;
+}
+
+.web-review-detail [data-slot="session-review-v2-diff-scroll"] {
+  scrollbar-gutter: auto;
 }

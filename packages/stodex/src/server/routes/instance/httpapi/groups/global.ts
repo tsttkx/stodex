@@ -1,3 +1,4 @@
+import { MediaModels } from "@/config/media-models"
 import { ConfigV1 } from "@stodex-ai/core/v1/config/config"
 import { EventV2 } from "@stodex-ai/core/event"
 import { EventManifest } from "@/event-manifest"
@@ -66,6 +67,7 @@ export const GlobalPaths = {
   health: "/global/health",
   event: "/global/event",
   config: "/global/config",
+  mediaModels: "/global/media-models",
   dispose: "/global/dispose",
   upgrade: "/global/upgrade",
 } as const
@@ -91,6 +93,10 @@ export const GlobalApi = HttpApi.make("global").add(
           description: "Subscribe to global events from the Stodex system using server-sent events.",
         }),
       ),
+      HttpApiEndpoint.get("mediaModelsGet", GlobalPaths.mediaModels, { success: MediaModels.Settings, error: MediaModels.Error })
+        .annotateMerge(OpenApi.annotations({ identifier: "global.mediaModels.get", summary: "Read video and audio model settings" })),
+      HttpApiEndpoint.patch("mediaModelsUpdate", GlobalPaths.mediaModels, { payload: MediaModels.Update, success: MediaModels.Settings, error: MediaModels.Error })
+        .annotateMerge(OpenApi.annotations({ identifier: "global.mediaModels.update", summary: "Save one video or audio model" })),
       HttpApiEndpoint.get("configGet", GlobalPaths.config, {
         success: described(ConfigV1.Info, "Get global config info"),
       }).annotateMerge(

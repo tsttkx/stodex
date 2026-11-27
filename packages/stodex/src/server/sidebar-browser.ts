@@ -1,6 +1,10 @@
 import { spawn } from "node:child_process"
 import { createInterface } from "node:readline"
 import { randomUUID } from "node:crypto"
+import path from "node:path"
+import { mkdir, stat, unlink, writeFile } from "node:fs/promises"
+import { Flock } from "@stodex-ai/core/util/flock"
+import { Global } from "@stodex-ai/core/global"
 import type { BrowserAction, BrowserNotice } from "@stodex-ai/schema/sidebar-browser"
 import driverSource from "./sidebar-browser-driver.cjs" with { type: "text" }
 
@@ -49,7 +53,37 @@ function startDriver() {
   return { tabs, request, end: () => driver.stdin.end() }
 }
 
-export async function openSidebarBrowser(send: Listener) {
+const disabledFile = (data: string) => path.join(data, "marketplace", "disabled-browser")
+export async function sidebarBrowserEnabled(data: string) {
+  return stat(disabledFile(data)).then(() => false, (error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return true
+    throw error
+  })
+}
+
+export async function setSidebarBrowserEnabled(data: string, enabled: boolean) {
+  const file = disabledFile(data)
+  return Flock.withLock("builtin-browser:" + file, async () => {
+    if (enabled) await unlink(file).catch(error => { if (error.code !== "ENOENT") throw error })
+    else {
+      await mkdir(path.dirname(file), { recursive: true })
+      await writeFile(file, "")
+      const driver = shared
+      shared = undefined
+      driver?.end()
+    }
+    return enabled
+  })
+}
+
+export async function openSidebarBrowser(send: Listener, data = Global.make().data) {
+  return Flock.withLock("builtin-browser:" + disabledFile(data), async () => {
+    if (!await sidebarBrowserEnabled(data)) throw new Error("Browser control is disabled")
+    return attachTab(send)
+  })
+}
+
+async function attachTab(send: Listener) {
   const driver = (shared ??= startDriver())
   if (driver.tabs.size >= 16) throw new Error("Too many browser tabs are open.")
   const tab = randomUUID()

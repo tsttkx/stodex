@@ -180,8 +180,9 @@ function warmSessions(input: {
 
 export const loadProvidersQuery = (scope: ServerScope, directory: string | null, sdk: StodexClient) =>
   queryOptions({
-    queryKey: [scope, directory, "providers"],
-    queryFn: () => retry(() => sdk.provider.list().then((x) => normalizeProviderList(x.data!))),
+    queryKey: [scope, directory === null ? null : directoryKey(directory), "providers"],
+    queryFn: ({ signal }) => retry(() => sdk.provider.list({}, { signal, throwOnError: true }).then((x) => x.data)),
+    select: normalizeProviderList,
   })
 
 export const loadAgentsQuery = (scope: ServerScope, directory: string | null, sdk: StodexClient) =>

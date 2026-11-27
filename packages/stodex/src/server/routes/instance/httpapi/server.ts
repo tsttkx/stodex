@@ -141,7 +141,7 @@ import { workspaceHandlers } from "./handlers/workspace"
 import { webInsightsHandlers } from "./handlers/web-insights"
 import { webSessionContextPlanHandlers } from "./handlers/web-session-context-plan"
 import { webMemoryHandlers } from "./handlers/web-memory"
-import { workbenchHandlers } from "./handlers/workbench"
+import { workbenchHandlers, workbenchPreviewHandlers } from "./handlers/workbench"
 import { webHooksHandlers } from "./handlers/web-hooks"
 import { instanceContextLayer } from "./middleware/instance-context"
 import { workspaceRoutingLayer } from "./middleware/workspace-routing"
@@ -207,6 +207,7 @@ const instanceApiRoutes = HttpApiBuilder.layer(InstanceHttpApi).pipe(
     webSessionContextPlanHandlers,
     webMemoryHandlers,
     workbenchHandlers,
+    workbenchPreviewHandlers,
     webHooksHandlers,
     projectHandlers,
     projectCopyHandlers,

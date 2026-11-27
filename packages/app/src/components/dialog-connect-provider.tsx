@@ -28,7 +28,7 @@ import { useServerSDK } from "@/context/server-sdk"
 import { useServerSync } from "@/context/server-sync"
 import { useLanguage } from "@/context/language"
 import { popularProviders, useProviders } from "@/hooks/use-providers"
-import { CustomProviderForm } from "./dialog-custom-provider"
+import { useSettingsDialog } from "./settings-dialog"
 
 const CUSTOM_ID = "_custom"
 
@@ -45,14 +45,17 @@ export function useProviderConnectController(options: { onBack?: () => void } = 
 
 export const DialogConnectProvider: Component<{
   directory?: Accessor<string | undefined>
+  onCustom?: () => void
   controller?: ReturnType<typeof useProviderConnectController>
 }> = (props) => {
+  const openCustom = useSettingsDialog("new-provider")
   const fallback = useProviderConnectController()
   const controller = props.controller ?? fallback
   const language = useLanguage()
   const reset = controller.back
   const back = { current: reset }
   const select = (provider?: string) => {
+    if (provider === CUSTOM_ID) return (props.onCustom ?? openCustom)()
     back.current = reset
     controller.select(provider)
   }
@@ -74,9 +77,6 @@ export const DialogConnectProvider: Component<{
       }
     >
       <Switch>
-        <Match when={controller.selected() === CUSTOM_ID}>
-          <CustomProviderForm />
-        </Match>
         <Match when={controller.selected() && controller.selected() !== CUSTOM_ID ? controller.selected() : undefined}>
           {(provider) => (
             <ProviderConnection

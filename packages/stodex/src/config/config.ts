@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "url"
 import os from "os"
 import { mergeDeep } from "remeda/operations/mergeDeep"
 import { Global } from "@stodex-ai/core/global"
+import { installedPersonalResources, onPersonalPluginEdit } from "@stodex-ai/core/plugin/marketplace"
 import { ConfigDirectory } from "@stodex-ai/core/config/directory"
 import { ConfigUserFile } from "@stodex-ai/core/config/user-file"
 import fsNode from "fs/promises"
@@ -40,6 +41,7 @@ import { Npm } from "@stodex-ai/core/npm"
 import { withTransientReadRetry } from "@/util/effect-http-client"
 
 declare const STODEX_SOURCE_CLI: string | undefined
+declare const STODEX_BUNDLED_CLI: boolean | undefined
 
 // Custom merge function that concatenates array fields instead of replacing them
 // Keep remeda's deep conditional merge type out of hot config-loading paths; TS profiling showed it dominates here.
@@ -67,10 +69,9 @@ function mergeConfigConcatArrays(target: Info, source: Info): Info {
 function normalizeLoadedConfig(data: unknown) {
   if (!isRecord(data)) return data
   const copy = { ...data }
-  // V2 location config owns the plural `providers` field. The legacy Config
-  // service still reads the same file for compatibility (notably MCP), so it
-  // must not reject V2-only fields while decoding its V1 view.
+  // The shared document can hold native V2 definitions alongside their V1 counterparts.
   delete copy.providers
+  delete copy.agents
   delete copy.hooks
   delete copy.allowedHttpHookUrls
   delete copy.httpHookAllowedEnvVars
@@ -195,7 +196,7 @@ export interface Interface {
     permission: ConfigPermissionV1.Info
     permissionMode?: PermissionMode
   }) => Effect.Effect<PermissionSourceInfo>
-  readonly invalidate: (scope?: "project") => Effect.Effect<void>
+  readonly invalidate: (scope?: "project" | "global") => Effect.Effect<void>
   readonly directories: () => Effect.Effect<string[]>
   readonly waitForDependencies: () => Effect.Effect<void>
 }
@@ -217,7 +218,10 @@ export function localConfigFile(directory: string) {
 }
 
 function patchJsonc(input: string, patch: unknown, path: string[] = []): string {
-  if (!isRecord(patch)) {
+  // A model's complete effort map may remove a mapping that existed in the previous profile.
+  const effortMap = path.length === 6 && path[0] === "provider" && path[2] === "models" &&
+    path[4] === "thinking" && path[5] === "effortMap"
+  if (!isRecord(patch) || effortMap) {
     const edits = modify(input, path, patch, {
       formattingOptions: {
         insertSpaces: true,
@@ -579,8 +583,10 @@ const layer = Layer.effect(
         })
 
         const merge = (source: string, next: Info, kind?: ConfigPlugin.Scope) => {
-          result = mergeConfigConcatArrays(result, next)
-          return mergePluginOrigins(source, next.plugin, kind)
+          // Plugin entries and their provenance must merge together, even when a project lists no plugins.
+          const { plugin, ...fields } = next
+          result = mergeConfigConcatArrays(result, fields)
+          return mergePluginOrigins(source, plugin, kind)
         }
 
         for (const [key, value] of Object.entries(auth)) {
@@ -635,7 +641,7 @@ const layer = Layer.effect(
           yield* Effect.logDebug("loaded custom config", { path: configFile })
         }
 
-        if (!Flag.STODEX_DISABLE_PROJECT_CONFIG && sourceEnabled("projectSettings")) {
+        if (!Flag.STODEX_DISABLE_PROJECT_CONFIG && sourceEnabled("projectSettings") && path.relative(Global.make().config, ctx.directory) !== "") {
           const projectMcp = yield* ConfigMcpProject.load(ctx.directory).pipe(Effect.provideService(FSUtil.Service, fs))
           result.mcp = { ...result.mcp, ...projectMcp.mcp }
           result.mcp_origins = { ...result.mcp_origins, ...projectMcp.origins }
@@ -918,10 +924,22 @@ const layer = Layer.effect(
           result.compaction = { ...result.compaction, prune: false }
         }
 
+        if (!Flag.STODEX_PURE && result.plugin?.length) {
+          const bundles = yield* Effect.promise(() =>
+            installedPersonalResources(Global.make().data, (result.plugin ?? []).map(ConfigPlugin.pluginSpecifier)),
+          )
+          for (const bundle of bundles) {
+            if (bundle.mcp) result.mcp = { ...bundle.mcp, ...result.mcp }
+            result.command = { ...bundle.command, ...result.command }
+            result.agent = { ...bundle.agent, ...result.agent }
+            result.skills = { ...result.skills, paths: [...new Set([...bundle.skills.paths, ...(result.skills?.paths ?? [])])] }
+          }
+        }
         const desktop = result.mcp?.["computer-control"]
         if (["win32", "darwin"].includes(process.platform) && (!desktop || !("type" in desktop))) {
           const source = typeof STODEX_SOURCE_CLI === "string" ? pathToFileURL(STODEX_SOURCE_CLI) : import.meta.url
-          const bundled = /[\\/](?:\$bunfs|~BUN)[\\/]/.test(import.meta.url)
+          // A split Bun chunk can have a source URL even inside the executable.
+          const bundled = typeof STODEX_BUNDLED_CLI !== "undefined" && STODEX_BUNDLED_CLI
           const command = bundled ? [process.execPath] : [
             process.execPath, "run", "--conditions=browser", fileURLToPath(new URL(
               typeof STODEX_SOURCE_CLI === "string" ? "./index.ts" : "../index.ts", source,
@@ -993,8 +1011,9 @@ const layer = Layer.effect(
       yield* writeConfig(file, (before, raw) => patchSettings(before, raw, writable(normalizeAgentModelReset(config))))
     })
 
-    const invalidate = Effect.fn("Config.invalidate")(function* (scope?: "project") {
+    const invalidate = Effect.fn("Config.invalidate")(function* (scope?: "project" | "global") {
       yield* invalidateGlobal
+      if (scope === "global") yield* InstanceState.invalidateAll(state)
       if (scope === "project") yield* InstanceState.invalidate(state)
     })
 
@@ -1006,6 +1025,7 @@ const layer = Layer.effect(
       return result
     })
 
+    yield* onPersonalPluginEdit(Global.make().data, () => InstanceState.invalidateAll(state))
     return Service.of({
       get,
       getGlobal,

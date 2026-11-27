@@ -431,11 +431,8 @@ test("project rows show five conversations then reveal more, and create a draft 
   await expect(page.locator(".web-new-session-computer")).toHaveText("This computer")
   await expect(page.locator(".web-welcome-mark path")).toHaveCSS("fill", "rgb(188, 188, 188)")
   await expect(page.locator('[data-component="prompt-input"]')).toBeVisible()
-  const tip = page.locator('[data-component="provider-tip"]')
-  await expect(tip).toBeVisible()
-  const tipBox = await tip.boundingBox()
-  const composerBox = await page.locator('[data-component="session-new-composer"]').boundingBox()
-  expect(tipBox!.y).toBeGreaterThanOrEqual(composerBox!.y + composerBox!.height)
+  await expect(page.locator('[data-component="provider-tip"]')).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Help", exact: true })).toHaveCount(0)
   await expect(page.locator('[data-component="session-timeline"]')).toHaveCount(0)
   const draft = await page.evaluate(() => {
     const id = new URL(location.href).searchParams.get("draftId")

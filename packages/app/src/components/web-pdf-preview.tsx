@@ -1,3 +1,4 @@
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { WebLoading } from "@/components/web-loading"
 import { createEffect, createMemo, For, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
@@ -106,17 +107,7 @@ export default function WebPdfPreview(props: {
             disabled={state.page <= 1}
             onClick={() => goToPage(state.page - 1)}
           >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.7"
-              aria-hidden="true"
-            >
-              <path d="m15 18-6-6 6-6" />
-            </svg>
+            <InterfaceIcon name="chevron-left" />
           </button>
           <span class="web-pdf-page-count" aria-live="polite">
             {state.page} <span>/</span> {state.pages || "—"}
@@ -127,17 +118,7 @@ export default function WebPdfPreview(props: {
             disabled={state.page >= state.pages}
             onClick={() => goToPage(state.page + 1)}
           >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.7"
-              aria-hidden="true"
-            >
-              <path d="m9 6 6 6-6 6" />
-            </svg>
+            <InterfaceIcon name="chevron-right" />
           </button>
         </div>
         <div class="web-pdf-controls">
@@ -147,17 +128,7 @@ export default function WebPdfPreview(props: {
             disabled={state.zoom <= 0.5}
             onClick={() => zoomTo(Math.max(0.5, state.zoom - 0.25))}
           >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.7"
-              aria-hidden="true"
-            >
-              <path d="M5 12h14" />
-            </svg>
+            <InterfaceIcon name="minus" />
           </button>
           <button class="web-pdf-zoom" type="button" onClick={() => zoomTo(1)}>
             {state.zoom === 1 ? language.t("web.fileCard.fitWidth") : `${Math.round(state.zoom * 100)}%`}
@@ -168,17 +139,7 @@ export default function WebPdfPreview(props: {
             disabled={state.zoom >= 3}
             onClick={() => zoomTo(Math.min(3, state.zoom + 0.25))}
           >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.7"
-              aria-hidden="true"
-            >
-              <path d="M5 12h14M12 5v14" />
-            </svg>
+            <InterfaceIcon name="plus" />
           </button>
         </div>
       </div>

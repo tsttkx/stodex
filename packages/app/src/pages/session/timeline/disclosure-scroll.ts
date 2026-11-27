@@ -6,6 +6,9 @@ export function createDisclosureReveal() {
 
   return (trigger: HTMLElement) => {
     active?.abort()
+    // A transcript expands in place. Scrolling to the bottom of a long tool
+    // result would take the button the reader just clicked off screen.
+    if (trigger.closest('[data-component="session-timeline"]')) return
     const viewport = trigger.closest<HTMLElement>(".scroll-view__viewport, .web-workflow-transcript")
     const id = trigger.getAttribute("aria-controls")
     if (!viewport || !id || trigger.getAttribute("aria-expanded") !== "true") return

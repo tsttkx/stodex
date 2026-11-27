@@ -1,17 +1,67 @@
-import { createMemo, createSignal, createUniqueId, For, Index, Match, onCleanup, onMount, Show, Switch, type JSX } from "solid-js"
+import { DisclosurePanel } from "@/components/disclosure-panel"
+import { createEffect, createMemo, createSignal, createUniqueId, For, Index, Match, on, onCleanup, onMount, Show, Switch, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useQuery } from "@tanstack/solid-query"
 import type { DynamicWorkflowRunProgress } from "@stodex-ai/sdk/v2"
 import { useLanguage } from "@/context/language"
 import { usePlatform } from "@/context/platform"
 import { useSDK } from "@/context/sdk"
+import { useServerSDK } from "@/context/server-sdk"
 import { formatServerError } from "@/utils/server-errors"
 import { writeWebClipboard } from "@/utils/web-copy"
 import { useWorkflowText } from "./workflow-copy"
 import { WorkflowIcon } from "./workflow-nodes"
+import { requestWorkflowMedia, resultMedia, workflowPreviewURL, type WorkflowMedia } from "./workflow-media"
 import "./workflow-log-detail.css"
 
 const tabs = ["logInput", "logResult", "logDetails", "logTrace"] as const
+
+function MediaPreview(props: { asset: WorkflowMedia; directory: string }) {
+  const server = useServerSDK()
+  const w = useWorkflowText()
+  const language = useLanguage()
+  const [source, setSource] = createSignal("")
+  const [error, setError] = createSignal("")
+  const [attempt, retry] = createSignal(0)
+  const previewKey = createMemo(() => JSON.stringify([server().scope, server().url, props.directory, props.asset.path, props.asset.name, attempt()]))
+  createEffect(on(previewKey, () => {
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+    const http = server().server.http
+    setSource("")
+    setError("")
+    void requestWorkflowMedia(http, props.directory, props.asset, controller.signal).then(data => {
+      if (controller.signal.aborted) return
+      const url = workflowPreviewURL(http.url, data)
+      if (!url) throw new Error(w("invalidMedia"))
+      setSource(url)
+    }).catch(cause => {
+      if (!controller.signal.aborted) setError(formatServerError(cause, language.t))
+    })
+  }))
+  return <figure class="wb-media-preview" data-media={props.asset.kind}>
+    <div class="wb-media-stage">
+      <Show when={source() && !error()} fallback={<div class="wb-media-preview-status">
+        <p role="status">{error() || w("loadingMedia")}</p>
+        <Show when={error()}><button type="button" onClick={() => retry(n => n + 1)}>{w("retryMedia")}</button></Show>
+      </div>}>
+        <Show when={props.asset.kind === "image"} fallback={
+          <video src={source()} controls preload="metadata" playsinline aria-label={props.asset.name} onError={() => setError(w("previewFailed"))} />
+        }>
+          <img src={source()} alt={props.asset.name} loading="lazy" onError={() => setError(w("previewFailed"))} />
+        </Show>
+      </Show>
+    </div>
+    <figcaption>
+      <WorkflowIcon name={props.asset.kind === "image" ? "image-generation" : "video-generation"} />
+      <span title={props.asset.path}>{props.asset.name}</span>
+      <Show when={source()}>{url =>
+        <a aria-label={w("downloadMedia") + " · " + props.asset.name} title={w("downloadMedia")} download={props.asset.name}
+          href={url() + "&download=1"}><WorkflowIcon name="download" /></a>
+      }</Show>
+    </figcaption>
+  </figure>
+}
 
 export function runDuration(ms: number) {
   return ms < 1000 ? Math.max(0, ms) + " ms" : Number((ms / 1000).toFixed(3)) + " s"
@@ -20,6 +70,18 @@ export function runDuration(ms: number) {
 export function runTokens(run: DynamicWorkflowRunProgress) {
   const measured = run.agents.flatMap((agent) => typeof agent.tokenCount === "number" ? [agent.tokenCount] : [])
   return measured.length || (run.status !== "running" && !run.agents.length) ? measured.reduce((sum, n) => sum + n, 0) : undefined
+}
+
+function MediaOutput(props: { value?: unknown; text?: string; size?: number; title: string; empty: string; directory: string }) {
+  const w = useWorkflowText()
+  const files = createMemo(() => resultMedia(props.value))
+  const data = () => <JsonBlock title={props.title} value={props.text} size={props.size} empty={props.empty} />
+  return <Show when={files().size} fallback={data()}>
+    <div class="wb-media-results"><For each={[...files().keys()]}>{path =>
+      <MediaPreview asset={files().get(path)!} directory={props.directory} />
+    }</For></div>
+    <details class="wb-media-data"><summary>{w("outputData")}</summary>{data()}</details>
+  </Show>
 }
 
 function JsonBlock(props: { title: string; value?: string; size?: number; empty: string }) {
@@ -76,6 +138,7 @@ function JsonBlock(props: { title: string; value?: string; size?: number; empty:
 }
 
 export function WorkflowLogDetail(props: {
+  directory?: string
   summary: DynamicWorkflowRunProgress
   onSnapshot: (run: DynamicWorkflowRunProgress) => void
   stamp: (at: number | string, date?: boolean) => string
@@ -86,21 +149,24 @@ export function WorkflowLogDetail(props: {
   title?: string
   children: JSX.Element
 }) {
-  const sdk = useSDK()()
+  const host = useSDK()
+  const server = useServerSDK()
+  const sdk = createMemo(() => props.directory ? server().ensureDirSdkContext(props.directory) : host())
   const language = useLanguage()
   const w = useWorkflowText()
   const id = createUniqueId()
   const [state, set] = createStore({ tab: "logResult" as typeof tabs[number], open: {} as Record<string, boolean> })
   const visibleTabs = () => props.title ? tabs : tabs.slice(1)
   const query = useQuery(() => ({
-    queryKey: [sdk.scope, sdk.directory, "studio-log-detail", props.summary.runId],
+    queryKey: [sdk().scope, sdk().directory, "studio-log-detail", props.summary.runId],
     queryFn: async ({ signal }) => {
-      const result = await sdk.client.workbench.runs({ runId: props.summary.runId }, { signal, throwOnError: true })
+      const result = await sdk().client.workbench.runs({ id: props.summary.canvas?.itemID, runId: props.summary.runId }, { signal, throwOnError: true })
       const run = result.data.runs[0]
       if (run && !signal.aborted) props.onSnapshot(run)
       return run ?? null
     },
     refetchInterval: (q) => (q.state.data ?? props.summary).status === "running" ? 1000 : false,
+    staleTime: q => q.state.data && q.state.data.status !== "running" ? Infinity : 0,
     retry: false,
     gcTime: 30_000,
   }))
@@ -148,10 +214,11 @@ export function WorkflowLogDetail(props: {
         </Match>
         <Match when={state.tab === "logResult"}>
           <Show when={run().error}><p class="wb-studio-notice">{run().error}</p></Show>
-          <JsonBlock title="OUTPUT" value={output()} empty={empty()} />
+          <MediaOutput value={run().returnValue} text={output()} title="OUTPUT" empty={empty()} directory={sdk().directory} />
         </Match>
         <Match when={state.tab === "logDetails"}>
           <dl class="wb-log-summary" data-state={status()}>
+            <div><dt>{w("runProject")}</dt><dd title={sdk().directory}>{sdk().directory}</dd></div>
             <div><dt>{w("statusFilter")}</dt><dd><i />{w(status())}</dd></div>
             <div><dt>{w("duration")}</dt><dd>{duration()}</dd></div>
             <div><dt>{w("tokens")}</dt><dd>{runTokens(run())?.toLocaleString(language.intl()) ?? "—"}</dd></div>
@@ -172,6 +239,9 @@ export function WorkflowLogDetail(props: {
             <ol class="wb-log-steps"><Index each={run().nodeTrace}>{(entry, index) => {
               const key = () => entry().address ?? String(index)
               const nodeStatus = () => entry().status === "running" && ["failed", "killed"].includes(run().status) ? "killed" : entry().status
+              const tokens = () => entry().tokenCount
+              const elapsed = () => entry().startedAt === undefined || entry().status === "running"
+                ? undefined : runDuration(Number(entry().time) - Number(entry().startedAt))
               const visit = () => entry().address?.split("/").filter(part => /^\d+$/.test(part)).map(part => Number(part) + 1).join(".")
               const stepEmpty = () => query.isPending ? "…" : w(entry().status === "skipped" ? "logSkipped" : nodeStatus() === "running" ? "logPending" : "logNone")
               return <li><button class="wb-log-step" type="button" aria-expanded={!!state.open[key()]} aria-controls={id + "step" + index}
@@ -179,18 +249,23 @@ export function WorkflowLogDetail(props: {
                 <i class="wb-log-chevron"><WorkflowIcon name="chevron" /></i>
                 <i class="wb-log-kind" data-kind={entry().kind}><WorkflowIcon name={entry().kind ?? "layout"} /></i>
                 <strong>{entry().title}<Show when={visit()}><small class="wb-log-visit">#{visit()}</small></Show></strong>
-                <span class="wb-log-step-metrics"><Show when={typeof entry().tokenCount === "number"}>{entry().tokenCount} tokens · </Show>
-                  <Show when={entry().startedAt !== undefined && entry().status !== "running"}>{runDuration(Number(entry().time) - Number(entry().startedAt))}</Show>
+                <span class="wb-log-step-metrics">
+                  <Show when={typeof tokens() === "number"}><span class="wb-trace-tokens" title={tokens()!.toLocaleString(language.intl()) + " tokens"}>
+                    {tokens()! < 1000 ? tokens() : (tokens()! / 1000) + "K"} tokens
+                  </span></Show>
+                  <Show when={typeof tokens() === "number" && elapsed()}><span aria-hidden="true">·</span></Show>
+                  <Show when={elapsed()}>{duration => <span>{duration()}</span>}</Show>
                 </span>
                 <i class="wb-log-status" data-state={nodeStatus()} aria-label={w(nodeStatus())} title={w(nodeStatus())}>
                   <Show when={nodeStatus() === "completed"} fallback={<span>{nodeStatus() === "failed" ? "!" : nodeStatus() === "running" ? "·" : "–"}</span>}><WorkflowIcon name="check" /></Show>
                 </i>
               </button>
-              <Show when={state.open[key()]}><div class="wb-log-step-values" id={id + "step" + index}>
+              <DisclosurePanel open={!!state.open[key()]} id={id + "step" + index}><div class="wb-log-step-values">
                 <Show when={entry().detail}><p class="wb-studio-notice">{entry().detail}</p></Show>
                 <JsonBlock title={w("logInput")} value={entry().input} size={entry().inputSize} empty={stepEmpty()} />
-                <JsonBlock title={w("logOutput")} value={entry().output} size={entry().outputSize} empty={stepEmpty()} />
-              </div></Show></li>
+                <MediaOutput title={w("logOutput")} value={entry().output} text={entry().output} size={entry().outputSize}
+                  empty={stepEmpty()} directory={sdk().directory} />
+              </div></DisclosurePanel></li>
             }}</Index></ol>
           </Show>
         </Match>

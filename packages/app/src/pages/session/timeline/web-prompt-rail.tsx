@@ -1,3 +1,4 @@
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, Show, untrack } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useLanguage } from "@/context/language"
@@ -68,8 +69,9 @@ export function WebPromptRail(props: {
     if (!size) return
     const next = index * 10 < offset ? index * 10 : Math.max(offset, (index + 1) * 10 - size)
     if (next === offset) return
+    // The native scroll event reports any browser rounding. Reading back here
+    // during a prepend would synchronously lay out the new transcript rows.
     list.scrollTop = next
-    setTop(list.scrollTop)
   }
   createEffect(() => {
     const index = positions().get(props.current ?? "")
@@ -211,9 +213,7 @@ export function WebPromptRail(props: {
                   )
                 }
               >
-                <svg viewBox="0 0 16 16" aria-hidden="true">
-                  <path d="M4.5 2.5h7a1 1 0 0 1 1 1v10l-4.5-3-4.5 3v-10a1 1 0 0 1 1-1Z" />
-                </svg>
+                <InterfaceIcon name="bookmark" />
               </button>
             </div>
             <Show when={excerpt()}>{(text) => <div class="web-prompt-excerpt">{text()}</div>}</Show>

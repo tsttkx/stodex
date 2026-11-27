@@ -19,7 +19,7 @@ import { diffs as cleanDiffs, message as cleanMessage } from "@/utils/diffs"
 import { sessionNotFoundError } from "@/utils/server-errors"
 import { rootSession } from "@/utils/session-route"
 import { dropSessionCaches, pickSessionCacheEvictions, SESSION_CACHE_LIMIT } from "./global-sync/session-cache"
-import { loadSessionV2Page } from "./session-v2-history"
+import { loadSessionV2Page, type HistoryPageSize } from "./session-v2-history"
 import { createSessionV2Events } from "./session-v2-events"
 import { adaptSessionMessages } from "./session-v2-messages"
 import { updateWebCompaction, webCompaction, type WebCompactionEvent, type WebCompactionProgress } from "../utils/web-compaction"
@@ -568,11 +568,13 @@ export function createServerSession(
       ),
     )
 
-  const fetchMessages = async (sessionID: string, limit: number, before?: string, onAttempt?: () => void) => {
+  const fetchMessages = async (sessionID: string, size: HistoryPageSize, before?: string, onAttempt?: () => void) => {
+    const limit = size === "previous-turn" ? 8 : size
     if (options?.v2) {
       const page = await (options.retry ?? retry)(async () => {
         onAttempt?.()
-        return loadSessionV2Page(client, await resolve(sessionID), limit, before)
+        return loadSessionV2Page(client, await resolve(sessionID), limit, before, undefined,
+          size === "previous-turn" ? "previous-turn" : "transcript")
       })
       batch(() => {
         page.items.forEach((item) => {
@@ -658,7 +660,16 @@ export function createServerSession(
       return messageIDs
     }
     const dropped = previous?.filter((message) => !messageIDs.has(message.id)) ?? []
-    setData("message", sessionID, reconcile(messages, { key: "id" }))
+    // Solid unwraps raw objects recursively before keyed reconciliation. Pass
+    // its existing proxies for retained IDs so a prepend only unwraps new data.
+    const priorIndex = new Map(previous?.map((message, index) => [message.id, index]))
+    const next = messages.map(message => {
+      const index = priorIndex.get(message.id)
+      return index !== undefined && isDeepEqual(previous![index], message)
+        ? data.message[sessionID]![index]
+        : message
+    })
+    setData("message", sessionID, reconcile(next, { key: "id" }))
     setData(
       produce((draft) => {
         for (const message of dropped) deleteMessageParts(draft, message.id)
@@ -806,7 +817,7 @@ export function createServerSession(
     })
   }
 
-  const loadMessagePage = async (sessionID: string, limit: number, before?: string, mode?: "replace" | "prepend") => {
+  const loadMessagePage = async (sessionID: string, limit: HistoryPageSize, before?: string, mode?: "replace" | "prepend") => {
     if (meta.loading[sessionID]) return
     const active = generation(sessionID)
     const load: MessageLoadState = {
@@ -903,7 +914,7 @@ export function createServerSession(
 
   const loadMessages = (
     sessionID: string,
-    limit: number,
+    limit: HistoryPageSize,
     before?: string,
     mode?: "replace" | "prepend",
   ): Promise<void> => {
@@ -1509,7 +1520,8 @@ export function createServerSession(
     parts(messageID: string) {
       const parts = data.part[messageID] ?? []
       const order = data.part_order[messageID]
-      if (!order) return parts
+      if (!order || parts.length <= 1 || (parts.length === order.length && order.every((id, i) => parts[i].id === id)))
+        return parts
       const indices = new Map(order.map((id, index) => [id, index]))
       return parts.toSorted((a, b) => (indices.get(a.id) ?? Infinity) - (indices.get(b.id) ?? Infinity))
     },
@@ -1625,7 +1637,7 @@ export function createServerSession(
         !meta.complete[sessionID] &&
         !!meta.cursor[sessionID],
       loading: (sessionID: string) => meta.loading[sessionID] ?? false,
-      async loadMore(sessionID: string, count = historyMessagePageSize) {
+      async loadMore(sessionID: string, count: HistoryPageSize = historyMessagePageSize) {
         touch(sessionID)
         if (meta.loading[sessionID] || meta.complete[sessionID] || !meta.cursor[sessionID]) return
         await loadMessages(sessionID, count, meta.cursor[sessionID], "prepend")

@@ -25,8 +25,9 @@ import {
   uploadLibraryFile,
   WorkbenchConflict,
 } from "../../src/workbench/store"
-import { canvasRunOrigin, compileWorkflow, workflowLevels } from "../../src/workbench/workflow"
-import { listCanvasRuns, prepareCanvasRun } from "../../src/workbench/runs"
+import { canvasRunGraph, canvasRunOrigin, compileWorkflow, workflowLevels } from "../../src/workbench/workflow"
+import { makeWorkflowGeneration, type WorkflowMediaTool } from "../../src/workbench/workflow-generation"
+import { listCanvasRuns, listSharedCanvasRuns, prepareCanvasRun } from "../../src/workbench/runs"
 import { tmpdir } from "../fixture/fixture"
 
 function graph(): Workbench.Workflow {
@@ -65,6 +66,67 @@ function graph(): Workbench.Workflow {
     ],
   }
 }
+
+test("visual generation chains typed files through the isolated canvas, resumes video downloads and never repeats a submission", async () => {
+  await using project = await tmpdir()
+  const calls: Record<string, unknown>[] = []
+  let interrupted = false
+  const call: WorkflowMediaTool = async ({ input }) => {
+    calls.push(input)
+    if (input.action === "video") return { job: "video-job" }
+    if (input.action === "video_status" && !interrupted) {
+      interrupted = true
+      throw new Error("status temporarily unavailable")
+    }
+    const file = String(input.output_file)
+    const bytes = await Bun.write(file, input.action === "image" ? "image bytes" : "video bytes")
+    return { file, bytes }
+  }
+  const options = { project: project.path, directory: path.join(project.path, "runs", "one"), runId: "one", call }
+  const base = graph().nodes[0]!
+  const data: Workbench.Workflow = {
+    kind: "workflow", name: "generate-shots", nodes: [
+      { ...base, config: { fields: [{ name: "scene", type: "string", required: true }] } },
+      { ...base, id: "n_frame", kind: "image-generation", prompt: "{{n_start.scene}}", config: { model: "images/exact", size: "1024x1024" } },
+      { ...base, id: "n_shot", kind: "video-generation", prompt: "Animate {{n_start.scene}}", config: {
+        model: "videos/exact", input: "n_frame", size: "1280x720", seconds: 4,
+      } },
+      { ...base, id: "n_end", kind: "output", config: { references: { video: "n_shot" },
+        fields: [{ name: "video", type: "video", required: true }] } },
+    ], edges: [{ source: "n_start", target: "n_frame" }, { source: "n_frame", target: "n_shot" }, { source: "n_shot", target: "n_end" }],
+  }
+  const compiled = compileWorkflow({ id: "draft", revision: "", title: "Test", description: "Two shots", data })
+  expect(canvasRunGraph(compiled.source)).toEqual(data)
+  expect(canvasRunGraph(compiled.source.replace(", media: __stodexVisualMedia", ""))).toEqual(data)
+  const script = parseScript(compiled.source)
+  const hooks = {
+    agent: async () => { throw new Error("Native generation should not use a chat model") }, log: () => {}, phase: () => {},
+    workflow: async () => {}, parallel: async () => [], pipeline: async () => [],
+  }
+  const run = () => {
+    const media = makeWorkflowGeneration(options)
+    return script.execute({ ...hooks, media: (key, request) => media(key, request, new AbortController().signal) }, { scene: "ocean" }, undefined)
+  }
+  expect(await script.execute(hooks, { scene: "ocean" }, undefined).catch(String)).toContain("configured visual media node")
+  expect(await run().catch(String)).toContain("status temporarily unavailable")
+  const output = await run()
+  expect(output).toMatchObject({ n_end: { video: { kind: "video", mime: "video/mp4", bytes: 11 } } })
+  expect(await run()).toEqual(output)
+  expect(calls.map(it => it.action)).toEqual(["image", "video", "video_status", "video_status"])
+  expect(calls[0]).toMatchObject({ prompt: "ocean", model: "images/exact", size: "1024x1024" })
+  expect(calls[1]).toMatchObject({ model: "videos/exact", prompt: "Animate ocean", seconds: 4, input_file: calls[0]!.output_file })
+  expect(calls[3]).toMatchObject({ model: "videos/exact", job: "video-job" })
+  const signal = new AbortController().signal
+  let submits = 0
+  const unknown = makeWorkflowGeneration({ ...options, call: async () => { submits++; throw new Error("connection closed") } })
+  const request = { kind: "video", model: "videos/exact", prompt: "animate" }
+  expect(await unknown("root/n_other", request, signal).catch(String)).toContain("connection closed")
+  expect(await unknown("root/n_other", request, signal).catch(String)).toContain("not submit it twice")
+  expect(await unknown("root/n_forged", { ...request, reference: {
+    kind: "image", path: "../outside.png", mime: "image/png", name: "outside.png",
+  } }, signal).catch(String)).toContain("from this project")
+  expect(submits).toBe(1)
+}, 30_000)
 
 test("library items persist in the selected project, list only metadata, and reject stale saves", async () => {
   await using first = await tmpdir()
@@ -320,6 +382,17 @@ test("draft test history keeps the run mode and the archived graph after the dra
   expect(result.snapshot).toEqual(draftData)
   const api = await listCanvasRuns(project.path, { id: item.id, runId: "api-history", snapshot: "true" })
   expect(api.snapshot).toEqual(data)
+  await using other = await tmpdir()
+  const unrelated = await saveWorkbench(other.path, { title: item.title, description: "", data })
+  const oldRun = (await listCanvasRuns(project.path, { runId: "api-history" })).runs[0]!
+  await writeDynamicWorkflowRun(other.path, { ...oldRun, runId: "another-workflow", canvas: { ...oldRun.canvas!, itemID: unrelated.id } })
+  const sources = [other.path, project.path, path.join(other.path, "offline"), project.path]
+  expect((await listCanvasRuns(other.path, { id: item.id })).runs).toHaveLength(0)
+  const shared = await listSharedCanvasRuns(other.path, sources, { id: item.id })
+  expect(shared.runs.map(run => run.runId).sort()).toEqual(["api-history", "draft-history"])
+  expect(shared.runs.every(run => run.runDirectory === project.path)).toBe(true)
+  expect((await listSharedCanvasRuns(other.path, sources, { id: item.id, runId: "draft-history", snapshot: "true" })).snapshot).toEqual(draftData)
+  expect((await listSharedCanvasRuns(other.path, sources, { id: item.id, runId: "another-workflow" })).runs).toEqual([])
 })
 
 test("single-step tests use saved settings and execute only the selected node of an incomplete draft", async () => {

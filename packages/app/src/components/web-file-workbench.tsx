@@ -1,3 +1,4 @@
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { For, Show, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { MenuV2 } from "@stodex-ai/ui/v2/menu-v2"
@@ -121,12 +122,7 @@ export function WebFileWorkbench(props: {
           <div class="web-file-toolbar-group">
             <MenuV2 placement="bottom-end" gutter={6}>
               <MenuV2.Trigger class="web-file-open-button" aria-label={label("打开文件", "Open file")}>
-                <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-                  <path d="M2 3h4l1.5 1.5H14V13H2Z" fill="#f2ce69" />
-                  <path d="M2 6h12v7H2Z" fill="#ffdf82" />
-                  <path d="M4 8h7v5H4Z" fill="#a6d3e8" />
-                  <path d="M5 9h5v4H5Z" fill="#fff" />
-                </svg>
+                <InterfaceIcon name="folder-open" />
                 <span>{label("打开", "Open")}</span>
                 <Icon name="chevron-down" size="small" />
               </MenuV2.Trigger>

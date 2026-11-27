@@ -55,6 +55,20 @@ it.live("InstanceState isolates directories", () =>
   }),
 )
 
+it.live("InstanceState retains unrelated initialization defects", () =>
+  Effect.gen(function* () {
+    const dir = yield* tmpdirScoped()
+    let attempts = 0
+    const state = yield* InstanceState.make(() => Effect.sync(() => {
+      attempts++
+      throw new Error("unrelated initialization error")
+    }))
+    expect(Exit.isFailure(yield* Effect.exit(access(state, dir)))).toBe(true)
+    expect(Exit.isFailure(yield* Effect.exit(access(state, dir)))).toBe(true)
+    expect(attempts).toBe(1)
+  }),
+)
+
 it.live("InstanceState invalidates on reload", () =>
   Effect.gen(function* () {
     const dir = yield* tmpdirScoped()

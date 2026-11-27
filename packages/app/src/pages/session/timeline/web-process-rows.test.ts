@@ -352,15 +352,16 @@ describe("Web activity projection", () => {
       const result = webProcessRows([...rows, row], [...refs, { part: notice }])
       expect(isWebMemoryNotification(notice)).toBe(true)
       expect(result.map((item) => item._tag)).toEqual(["Process", "AssistantPart", "AssistantPart"])
-      expect(result.slice(1)).toEqual([rows[2], rows[3]])
+      const paths = ["D:/project/memory/feedback.md", "D:/project/memory/review.md"]
+      expect(result.slice(1)).toMatchObject([rows[2], { ...rows[3], memoryPaths: paths }])
       expect(webMemoryUpdate([...parts, notice, notice])).toEqual({
         anchor: '["assistant","answer"]',
-        paths: ["D:/project/memory/feedback.md", "D:/project/memory/review.md"],
+        paths,
       })
       const process = result[0]
       if (process._tag !== "Process") throw new Error("Process row missing")
       expect(process.groups.map((group) => group.key)).toEqual(["part:reason", "part:read"])
-      expect(webProcessRows([row], [{ part: notice }])).toEqual([row])
+      expect(webProcessRows([row], [{ part: notice }])).toMatchObject([{ ...row, memoryPaths: paths }])
     },
   )
 

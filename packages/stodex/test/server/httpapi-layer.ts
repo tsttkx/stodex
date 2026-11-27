@@ -1,10 +1,23 @@
 import { NodeHttpServer, NodeServices } from "@effect/platform-node"
-import { Config, Layer } from "effect"
+import { AppNodeBuilder } from "@stodex-ai/core/effect/app-node-builder"
+import { LayerNode } from "@stodex-ai/core/effect/layer-node"
+import { FSUtil } from "@stodex-ai/core/fs-util"
+import { Global } from "@stodex-ai/core/global"
+import { LocationServiceMap } from "@stodex-ai/core/location-service-map"
+import { Layer } from "effect"
+import type { ConfigError } from "effect/Config"
 import { HttpClient, HttpClientRequest, HttpRouter, HttpServer } from "effect/unstable/http"
 import { layerWebSocketConstructorGlobal } from "effect/unstable/socket/Socket"
 import { HttpApiApp } from "../../src/server/routes/instance/httpapi/server"
+import { Agent } from "../../src/agent/agent"
+import { Provider } from "../../src/provider/provider"
+import { Config } from "../../src/config/config"
 
-const servedRoutes: Layer.Layer<never, Config.ConfigError, HttpServer.HttpServer> = HttpRouter.serve(
+export const globalSettingsLayer = AppNodeBuilder.build(
+  LayerNode.group([Config.node, Agent.node, Provider.node, Global.node, FSUtil.node, LocationServiceMap.node]),
+)
+
+const servedRoutes: Layer.Layer<never, ConfigError, HttpServer.HttpServer> = HttpRouter.serve(
   HttpApiApp.routes,
   {
     disableListenLog: true,

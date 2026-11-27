@@ -1,3 +1,4 @@
+import { InterfaceIcon } from "../../components/interface-icon"
 import { Checkbox as Kobalte } from "@kobalte/core/checkbox"
 import { Show, splitProps, type JSX } from "solid-js"
 import type { ComponentProps } from "solid-js"
@@ -25,28 +26,8 @@ export function CheckboxV2(props: CheckboxV2Props) {
         <div data-slot="checkbox-v2-control-stack">
           <Kobalte.Control data-slot="checkbox-v2-control">
             <Kobalte.Indicator data-slot="checkbox-v2-indicator">
-              <svg
-                class="checkbox-v2-icon checkbox-v2-icon--check"
-                width="16"
-                height="16"
-                viewBox="0 0 16 16"
-                fill="none"
-                xmlns="http://www.w3.org/2000/svg"
-                aria-hidden="true"
-              >
-                <path d="M3.53564 8.17857L6.39279 11.75L12.4642 4.25" stroke="#FAFAFA" stroke-width="1" />
-              </svg>
-              <svg
-                class="checkbox-v2-icon checkbox-v2-icon--minus"
-                width="16"
-                height="16"
-                viewBox="0 0 16 16"
-                fill="none"
-                xmlns="http://www.w3.org/2000/svg"
-                aria-hidden="true"
-              >
-                <path d="M12.75 8H3.25" stroke="#FAFAFA" stroke-linejoin="round" stroke-width="1" />
-              </svg>
+              <InterfaceIcon name="check" class="checkbox-v2-icon checkbox-v2-icon--check" stroke="#fafafa" />
+              <InterfaceIcon name="minus" class="checkbox-v2-icon checkbox-v2-icon--minus" stroke="#fafafa" />
             </Kobalte.Indicator>
           </Kobalte.Control>
         </div>

@@ -7,7 +7,7 @@ import { resolve } from "node:path"
 
 const require = createRequire(import.meta.url)
 
-test("canvas activity stays in its project while the standalone Windows workspace lists both projects", async ({ request }, info) => {
+test("canvas definitions are shared while conversation runs stay with their host project", async ({ request }, info) => {
   test.setTimeout(180_000)
   const root = info.outputPath("profile")
   const windowID = "canvas-conversation-test"
@@ -144,17 +144,41 @@ test("canvas activity stays in its project while the standalone Windows workspac
     const collapsedHeight = (await card.boundingBox())!.height
     expect(collapsedHeight).toBeLessThanOrEqual(32)
     const press = await collapse.evaluateHandle((heading) => {
-      const position = { top: Number.NaN }
-      heading.addEventListener("pointerdown", () => { position.top = heading.getBoundingClientRect().top }, { capture: true, once: true })
-      return position
+      const viewport = heading.closest('[data-component="session-timeline"]')!.querySelector(".scroll-view__viewport")!
+      const geometry = () => Array.from(viewport.querySelectorAll<HTMLElement>("[data-timeline-key]"), (row) => ({
+        key: row.dataset.timelineKey, height: row.getBoundingClientRect().height,
+      }))
+      const measure = () => ({
+        top: heading.getBoundingClientRect().top, scroll: viewport.scrollTop,
+        height: viewport.clientHeight, content: viewport.scrollHeight, viewport: viewport.getBoundingClientRect().top,
+        window: [window.innerWidth, window.innerHeight], time: performance.now(),
+      })
+      const frames: (ReturnType<typeof measure> & { rows?: ReturnType<typeof geometry> })[] = []
+      let frame = 0
+      const sample = () => {
+        const current = measure()
+        frames.push(current.top === frames.at(-1)?.top ? current : { ...current, rows: geometry() })
+        frame = requestAnimationFrame(sample)
+      }
+      heading.addEventListener("pointerdown", sample, { capture: true, once: true })
+      return { stop: () => { cancelAnimationFrame(frame); frames.push(measure()); return frames } }
     })
     await collapse.click()
     await expect(collapse).toHaveAttribute("aria-expanded", "true")
     await expect(card.getByRole("button", { name: "运行详情", exact: true })).toBeVisible()
+    for (const selector of [".canvas-inline-title", ".canvas-step-name"]) {
+      const label = card.locator(selector).first()
+      await expect(label).toHaveCSS("font-weight", "400")
+      await expect(label).toHaveCSS("font-family", /^"Noto Sans SC",/)
+      await expect(label).toHaveCSS("color", "rgb(41, 42, 45)")
+    }
     await expect(card.locator(".canvas-step-list li")).toHaveCount(3)
     await expect.poll(() => card.locator(".assistant-process-steps-outer").evaluate((element) => element.getAnimations().length)).toBe(0)
-    const headingDrift = Math.abs((await collapse.boundingBox())!.y - (await press.jsonValue()).top)
+    const expansion = await press.evaluate((recording) => recording.stop())
     await press.dispose()
+    await writeFile(info.outputPath("workflow-expansion-frames.json"), JSON.stringify(expansion, null, 2))
+    expect(expansion.length).toBeGreaterThan(1)
+    const headingDrift = Math.max(...expansion.map((frame) => Math.abs(frame.top - expansion[0].top)))
     const expandedHeight = (await card.boundingBox())!.height
     expect(headingDrift).toBeLessThanOrEqual(2)
     expect(expandedHeight).toBeLessThan(215)
@@ -169,7 +193,7 @@ test("canvas activity stays in its project while the standalone Windows workspac
     const panel = page.locator('[data-component="canvas-workflow-panel"]')
     const drafts = panel.locator('[data-canvas-group="canvasDrafting"]')
     const ended = panel.locator('[data-canvas-group="canvasFinished"]')
-    await expect(drafts.getByRole("heading")).toHaveText("制作中 · 1")
+    await expect(drafts.getByRole("heading")).toHaveText("制作中 · 2")
     await expect(ended.getByRole("heading")).toHaveText("已结束 · 1")
     const row = ended.locator(".web-subagents-row")
     await expect(row.locator("strong")).toHaveText(alpha.graphTitle)
@@ -177,11 +201,12 @@ test("canvas activity stays in its project while the standalone Windows workspac
     const sidebarRowHeight = (await row.boundingBox())!.height
     expect(sidebarRowHeight).toBeLessThanOrEqual(44)
     await writeFile(info.outputPath("workflow-layout.json"), JSON.stringify({ collapsedHeight, expandedHeight, headingDrift, sidebarRowHeight }))
-    await drafts.getByRole("button", { name: "制作中 · 1" }).click()
-    await expect(drafts.locator(".web-subagents-row")).toBeHidden()
-    await drafts.getByRole("button", { name: "制作中 · 1" }).click()
+    await drafts.getByRole("button", { name: "制作中 · 2" }).click()
+    await expect(drafts.locator(".web-subagents-row:visible")).toHaveCount(0)
+    await drafts.getByRole("button", { name: "制作中 · 2" }).click()
     await expect(drafts.getByText(alpha.graphTitle, { exact: true })).toBeVisible()
-    await expect(panel.getByText(beta.graphTitle, { exact: true })).toHaveCount(0)
+    await expect(drafts.getByText(beta.graphTitle, { exact: true })).toBeVisible()
+    await expect(ended.getByText(beta.graphTitle, { exact: true })).toHaveCount(0)
     await expect(page.locator('[data-activity-icon="workflow"] [data-workflow-glyph]:visible').first()).toBeVisible()
     await page.screenshot({ path: info.outputPath("canvas-compact.png"), animations: "disabled", scale: "css" })
     await collapse.click()
@@ -306,7 +331,7 @@ test("canvas activity stays in its project while the standalone Windows workspac
     await expect(rail).toHaveAttribute("aria-pressed", "true")
     expect(await rail.locator("[data-workflow-source]").evaluate((node) => getComputedStyle(node).fill)).not.toBe("none")
     const library = page.locator('.wb-page[data-page="workflows"]')
-    await expect(library.getByText("所有项目", { exact: true })).toBeVisible()
+    await expect(library.getByText("所有项目", { exact: true })).toHaveCount(0)
     await expect(library.getByRole("heading", { name: alpha.graphTitle, exact: true })).toBeVisible()
     await library.getByRole("heading", { name: beta.graphTitle, exact: true }).click()
     await expect(library.getByLabel("标题", { exact: true })).toHaveValue(beta.graphTitle)
@@ -329,7 +354,8 @@ test("canvas activity stays in its project while the standalone Windows workspac
     await expect(recent.getByText(alpha.chatTitle, { exact: true })).toHaveCount(0)
     await openPanel()
     await expect(panel.getByText(beta.graphTitle, { exact: true })).toBeVisible()
-    await expect(panel.getByText(alpha.graphTitle, { exact: true })).toHaveCount(0)
+    await expect(drafts.getByText(alpha.graphTitle, { exact: true })).toBeVisible()
+    await expect(ended.getByText(alpha.graphTitle, { exact: true })).toHaveCount(0)
     await test.step("The running node and sidebar row reflect the same live execution", async () => {
       const reads: { at: number; directory?: string; states: string[] }[] = []
       page.on("response", async (response) => {
@@ -365,6 +391,57 @@ test("canvas activity stays in its project while the standalone Windows workspac
       reviewGate.resolve()
       await expect(progress).toContainText("运行成功", { timeout: 45_000 })
       await expect(ended.locator(".canvas-panel-item[data-state=completed] strong")).toHaveText(beta.graphTitle)
+    })
+    await test.step("Two project conversations run the same publication with distinct run records", async () => {
+      const publication = await request.post(server.url + "/web/workbench/workflow", {
+        headers: alpha.headers, data: { id: alpha.id, expectedRevision: alpha.revision },
+      })
+      expect(publication.ok(), await publication.text()).toBe(true)
+      expect((await publication.json()).revision).toBe(alpha.revision)
+      const session = await request.post(server.url + "/session", { headers: alpha.headers, data: { title: "甲项目第二个会话" } })
+      expect(session.ok()).toBe(true)
+      const second = (await session.json() as { id: string }).id
+      const records: { runId: string; sessionID: string }[] = []
+      for (const sessionID of [alpha.sessionID, second]) {
+        const started = await request.post(server.url + "/web/workbench/workflow/run", {
+          headers: alpha.headers, data: { id: alpha.id, expectedRevision: alpha.revision, sessionID, mode: "published", args: "验收" },
+        })
+        expect(started.ok(), await started.text()).toBe(true)
+        const { runId } = await started.json() as { runId: string }
+        await expect.poll(async () => {
+          const response = await request.get(server.url + "/web/workbench/workflow/runs", {
+            headers: alpha.headers, params: { id: alpha.id, runId },
+          })
+          expect(response.ok()).toBe(true)
+          return (await response.json()).runs[0]
+        }).toMatchObject({
+          runId, hostSessionID: sessionID, status: "completed",
+          canvas: { itemID: alpha.id, revision: alpha.revision, mode: "published" },
+          returnValue: { n_end: { n_template: "项目甲验收结果" } },
+        })
+        const other = await request.get(server.url + "/web/workbench/workflow/runs", {
+          headers: beta.headers, params: { runId },
+        })
+        expect(other.ok()).toBe(true)
+        expect((await other.json()).runs).toEqual([])
+        records.push({ runId, sessionID })
+      }
+      expect(records[0].runId).not.toBe(records[1].runId)
+      await writeFile(info.outputPath("published-runs.json"), JSON.stringify({ workflowID: alpha.id, revision: alpha.revision, records }, null, 2))
+    })
+    await test.step("Reopen the shared definition from beta and inspect alpha's draft and published history", async () => {
+      await rail.click()
+      await library.getByRole("heading", { name: alpha.graphTitle, exact: true }).click()
+      await library.getByRole("button", { name: "运行历史", exact: true }).click()
+      const history = page.locator(".wb-studio-run-history")
+      await expect(history.getByRole("listitem")).toHaveCount(3)
+      await expect(history.getByText("测试运行 #1", { exact: true })).toBeVisible()
+      await expect(history.getByText("发布运行 #1", { exact: true })).toBeVisible()
+      await expect(history.getByText("发布运行 #2", { exact: true })).toBeVisible()
+      await expect(history.locator("[title]").filter({ hasText: "project-alpha" })).toHaveCount(3)
+      await history.getByRole("button", { name: /发布运行 #2/ }).click()
+      await expect(library.locator(".wb-log-drawer")).toContainText("项目甲验收结果")
+      await expect(library.locator(".wb-studio-review-canvas article.wb-node").first()).toBeVisible()
     })
     expect(errors).toEqual([])
   } finally {

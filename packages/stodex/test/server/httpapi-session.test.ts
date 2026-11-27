@@ -46,7 +46,7 @@ import { ModelV2 } from "@stodex-ai/core/model"
 import { TaskStore } from "@stodex-ai/core/task-store"
 import { ProviderV2 } from "@stodex-ai/core/provider"
 import * as DateTime from "effect/DateTime"
-import { eq } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import { resetDatabase } from "../fixture/db"
 import { disposeAllInstances, provideInstanceEffect, TestInstance, tmpdirScoped } from "../fixture/fixture"
 import { TestLLMServer, reply } from "../lib/llm-server"
@@ -2955,6 +2955,42 @@ describe("session HttpApi", () => {
         expect((yield* page("order=desc&promptLimit=1")).data.map((row) => row.id)).toEqual([last.id])
         expect((yield* page("order=desc&limit=2")).data.map((row) => row.id)).toEqual([last.id, second.id])
         expect((yield* request(`/api/session/${session.id}/message?promptLimit=201`, { headers })).status).toBe(400)
+      }),
+    { git: true, config: { formatter: false, lsp: false } },
+  )
+
+  it.instance(
+    "returns text-only assistant previews with the same cursors as full history",
+    () =>
+      Effect.gen(function* () {
+        const instance = yield* TestInstance
+        const database = yield* Database.Service
+        const session = yield* createSession({ title: "Navigation excerpts" })
+        const first = yield* insertLegacyAssistantMessage(session.id, 1)
+        const second = yield* insertLegacyAssistantMessage(session.id, 2)
+        const blocks = [
+          { type: "text", id: "first", text: "Opening" },
+          { type: "tool", id: "write", name: "write", time: { created: 1 },
+            state: { status: "pending", input: "Large edit".repeat(40_000) } },
+          { type: "text", id: "last", text: "Ending" },
+        ]
+        const content = sql`json_set(${SessionMessageTable.data}, '$.content', json(${JSON.stringify(blocks)}))`
+        yield* database.db.update(SessionMessageTable).set({ data: content })
+          .where(eq(SessionMessageTable.id, first.id)).pipe(Effect.orDie)
+        yield* database.db.update(SessionMessageTable).set({ data: sql`json_set(${content}, '$.time.completed', 3)` })
+          .where(eq(SessionMessageTable.id, second.id)).pipe(Effect.orDie)
+        const page = (query: string) => requestJson<{
+          data: { id: string; content: typeof blocks }[]
+          cursor: { next: string; previous: string }
+        }>(`/api/session/${session.id}/message?${query}`, { headers: { "x-stodex-directory": instance.directory } })
+        const full = yield* page("limit=1")
+        const preview = yield* page("limit=1&assistantContent=text")
+        expect(full.data[0].content).toEqual(blocks)
+        expect(preview.cursor).toEqual(full.cursor)
+        expect(preview.data[0]).toMatchObject({ id: second.id, content: [blocks[0], blocks[2]] })
+        const older = yield* page(`limit=1&assistantContent=text&cursor=${full.cursor.next}`)
+        expect(older.data[0]).toMatchObject({ id: first.id, content: [blocks[0], blocks[2]] })
+        expect((yield* page(`limit=1&cursor=${older.cursor.previous}`)).data).toEqual(full.data)
       }),
     { git: true, config: { formatter: false, lsp: false } },
   )

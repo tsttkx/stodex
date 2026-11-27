@@ -112,6 +112,7 @@ export type Event =
   | EventWorktreeFailed
   | EventServerConnected
   | EventGlobalDisposed
+  | EventGlobalAgentsUpdated
   | EventServerInstanceDisposed
 
 export type QuestionReplied = {
@@ -2050,6 +2051,13 @@ export type GlobalEvent = {
           [key: string]: unknown
         }
       }
+    | {
+        id: string
+        type: "global.agents.updated"
+        properties: {
+          [key: string]: unknown
+        }
+      }
     | EventServerInstanceDisposed
     | SyncEventSessionCreated
     | SyncEventSessionUpdated
@@ -2098,6 +2106,11 @@ export type GlobalEvent = {
     | SyncEventSessionNextRevertStaged
     | SyncEventSessionNextRevertCleared
     | SyncEventSessionNextRevertCommitted
+}
+
+export type MediaModelSettingsError = {
+  _tag: "MediaModelSettingsError"
+  message: string
 }
 
 /**
@@ -2545,6 +2558,15 @@ export type Config = {
         },
       ]
   >
+  disabled_plugins?: Array<
+    | string
+    | [
+        string,
+        {
+          [key: string]: unknown
+        },
+      ]
+  >
   share?: "manual" | "auto" | "disabled"
   autoshare?: boolean
   /**
@@ -2930,6 +2952,7 @@ export type DynamicWorkflowAgentProgress = {
 
 export type DynamicWorkflowRunProgress = {
   runId: string
+  runDirectory?: string
   hostSessionID?: string
   workflowName: string
   canvas?: WorkbenchRunOrigin
@@ -4072,6 +4095,7 @@ export type V2Event =
   | WorktreeFailed
   | ServerConnected
   | GlobalDisposed
+  | GlobalAgentsUpdated
 
 export type V2EventStream = string
 
@@ -5855,6 +5879,8 @@ export type WorkbenchNodeTrace = {
     | "http"
     | "list"
     | "tool"
+    | "image-generation"
+    | "video-generation"
   startedAt?: number
   input?: string
   output?: string
@@ -5970,7 +5996,7 @@ export type WorkbenchNodeConfig = {
   }
   fields?: Array<{
     name: string
-    type: "string" | "number" | "boolean" | "object" | "array"
+    type: "string" | "number" | "boolean" | "object" | "array" | "image" | "video"
     required: boolean
     description?: string
     label?: string
@@ -6014,6 +6040,8 @@ export type WorkbenchNodeConfig = {
   flatten?: boolean
   outputSelector?: string
   model?: string
+  size?: string
+  seconds?: number
   systemPrompt?: string
   contextSelector?: string
   imageSelector?: string
@@ -6163,6 +6191,8 @@ export type WorkbenchNode = {
     | "http"
     | "list"
     | "tool"
+    | "image-generation"
+    | "video-generation"
   title: string
   description?: string
   prompt: string
@@ -9256,6 +9286,23 @@ export type GlobalDisposed = {
   }
 }
 
+export type GlobalAgentsUpdated = {
+  id: string
+  metadata?: {
+    [key: string]: unknown
+  }
+  type: "global.agents.updated"
+  durable?: {
+    aggregateID: string
+    seq: number
+    version: number
+  }
+  location?: LocationRef
+  data: {
+    [key: string]: unknown
+  }
+}
+
 export type QuestionV2Reply = {
   /**
    * User answers in order of questions (each answer is an array of selected labels)
@@ -10631,6 +10678,14 @@ export type EventGlobalDisposed = {
   }
 }
 
+export type EventGlobalAgentsUpdated = {
+  id: string
+  type: "global.agents.updated"
+  properties: {
+    [key: string]: unknown
+  }
+}
+
 export type CredentialOAuth = {
   type: "oauth"
   methodID: string
@@ -10905,6 +10960,108 @@ export type GlobalEventResponses = {
 }
 
 export type GlobalEventResponse = GlobalEventResponses[keyof GlobalEventResponses]
+
+export type GlobalMediaModelsGetData = {
+  body?: never
+  path?: never
+  query?: never
+  url: "/global/media-models"
+}
+
+export type GlobalMediaModelsGetErrors = {
+  /**
+   * MediaModelSettingsError | InvalidRequestError
+   */
+  400: MediaModelSettingsError | InvalidRequestError
+}
+
+export type GlobalMediaModelsGetError = GlobalMediaModelsGetErrors[keyof GlobalMediaModelsGetErrors]
+
+export type GlobalMediaModelsGetResponses = {
+  /**
+   * Success
+   */
+  200: {
+    video?: {
+      mode: "local" | "api"
+      baseURL: string
+      model: string
+      voice: string
+      hasKey: boolean
+    }
+    transcription: {
+      mode: "local" | "api"
+      baseURL: string
+      model: string
+      voice: string
+      hasKey: boolean
+    }
+    speech: {
+      mode: "local" | "api"
+      baseURL: string
+      model: string
+      voice: string
+      hasKey: boolean
+    }
+  }
+}
+
+export type GlobalMediaModelsGetResponse = GlobalMediaModelsGetResponses[keyof GlobalMediaModelsGetResponses]
+
+export type GlobalMediaModelsUpdateData = {
+  body?: {
+    task: "video" | "transcription" | "speech"
+    mode: "local" | "api"
+    baseURL: string
+    model: string
+    voice: string
+    apiKey?: string
+    clearKey?: boolean
+  }
+  path?: never
+  query?: never
+  url: "/global/media-models"
+}
+
+export type GlobalMediaModelsUpdateErrors = {
+  /**
+   * MediaModelSettingsError | InvalidRequestError
+   */
+  400: MediaModelSettingsError | InvalidRequestError
+}
+
+export type GlobalMediaModelsUpdateError = GlobalMediaModelsUpdateErrors[keyof GlobalMediaModelsUpdateErrors]
+
+export type GlobalMediaModelsUpdateResponses = {
+  /**
+   * Success
+   */
+  200: {
+    video?: {
+      mode: "local" | "api"
+      baseURL: string
+      model: string
+      voice: string
+      hasKey: boolean
+    }
+    transcription: {
+      mode: "local" | "api"
+      baseURL: string
+      model: string
+      voice: string
+      hasKey: boolean
+    }
+    speech: {
+      mode: "local" | "api"
+      baseURL: string
+      model: string
+      voice: string
+      hasKey: boolean
+    }
+  }
+}
+
+export type GlobalMediaModelsUpdateResponse = GlobalMediaModelsUpdateResponses[keyof GlobalMediaModelsUpdateResponses]
 
 export type GlobalConfigGetData = {
   body?: never
@@ -13439,6 +13596,457 @@ export type McpDisconnectResponses = {
 
 export type McpDisconnectResponse = McpDisconnectResponses[keyof McpDisconnectResponses]
 
+export type PluginResourceOriginsData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/plugin/resources/origins"
+}
+
+export type PluginResourceOriginsErrors = {
+  /**
+   * PluginManagementError | InvalidRequestError
+   */
+  400: PluginManagementError | InvalidRequestError
+}
+
+export type PluginResourceOriginsError = PluginResourceOriginsErrors[keyof PluginResourceOriginsErrors]
+
+export type PluginResourceOriginsResponses = {
+  /**
+   * Success
+   */
+  200: Array<{
+    kind: "directory" | "plugin" | "mcp" | "command"
+    name: string
+    path: string
+    scope: "project" | "global"
+    plugin?: string
+  }>
+}
+
+export type PluginResourceOriginsResponse = PluginResourceOriginsResponses[keyof PluginResourceOriginsResponses]
+
+export type PluginCreateResourcesData = {
+  body?: {
+    scope: "project" | "global"
+    resources: Array<
+      | {
+          kind: "skill" | "command"
+          name: string
+          description: string
+          content: string
+        }
+      | {
+          kind: "command-markdown"
+          name: string
+          content: string
+        }
+      | {
+          kind: "skill-directory"
+          directory: string
+        }
+      | {
+          kind: "mcp"
+          name: string
+          config: McpLocalConfig | McpRemoteConfig | McpWebSocketConfig
+        }
+      | {
+          kind: "hook"
+          event:
+            | "PreToolUse"
+            | "PostToolUse"
+            | "PostToolUseFailure"
+            | "PermissionDenied"
+            | "Notification"
+            | "UserPromptSubmit"
+            | "SessionStart"
+            | "SessionEnd"
+            | "Stop"
+            | "StopFailure"
+            | "SubagentStart"
+            | "SubagentStop"
+            | "PreCompact"
+            | "PostCompact"
+            | "PermissionRequest"
+            | "Setup"
+            | "TeammateIdle"
+            | "TaskCreated"
+            | "TaskCompleted"
+            | "Elicitation"
+            | "ElicitationResult"
+            | "ConfigChange"
+            | "WorktreeCreate"
+            | "WorktreeRemove"
+            | "InstructionsLoaded"
+            | "CwdChanged"
+            | "FileChanged"
+          matcher: string
+          config: HookCommand | HookPrompt | HookAgent | HookHttp
+        }
+    >
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/plugin/resources"
+}
+
+export type PluginCreateResourcesErrors = {
+  /**
+   * PluginManagementError | InvalidRequestError
+   */
+  400: PluginManagementError | InvalidRequestError
+}
+
+export type PluginCreateResourcesError = PluginCreateResourcesErrors[keyof PluginCreateResourcesErrors]
+
+export type PluginCreateResourcesResponses = {
+  /**
+   * Success
+   */
+  200: {
+    files: Array<string>
+  }
+}
+
+export type PluginCreateResourcesResponse = PluginCreateResourcesResponses[keyof PluginCreateResourcesResponses]
+
+export type PluginMarketsData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/plugin/markets"
+}
+
+export type PluginMarketsErrors = {
+  /**
+   * PluginManagementError | InvalidRequestError
+   */
+  400: PluginManagementError | InvalidRequestError
+}
+
+export type PluginMarketsError = PluginMarketsErrors[keyof PluginMarketsErrors]
+
+export type PluginMarketsResponses = {
+  /**
+   * Success
+   */
+  200: Array<{
+    id: string
+    title: string
+    location: string
+    kind: "github" | "git" | "local"
+  }>
+}
+
+export type PluginMarketsResponse = PluginMarketsResponses[keyof PluginMarketsResponses]
+
+export type PluginSubmissionData = {
+  body?: never
+  path?: never
+  query: {
+    directory?: string
+    workspace?: string
+    id: string
+  }
+  url: "/plugin/submission"
+}
+
+export type PluginSubmissionErrors = {
+  /**
+   * PluginManagementError | InvalidRequestError
+   */
+  400: PluginManagementError | InvalidRequestError
+}
+
+export type PluginSubmissionError = PluginSubmissionErrors[keyof PluginSubmissionErrors]
+
+export type PluginSubmissionResponses = {
+  /**
+   * Success
+   */
+  200: {
+    format: "stodex-plugin-v1"
+    name: string
+    displayName: string
+    version: string
+    description: string
+    resources: Array<{
+      kind: "skill" | "prompt" | "agent"
+      name: string
+      description: string
+      content: string
+    }>
+  }
+}
+
+export type PluginSubmissionResponse = PluginSubmissionResponses[keyof PluginSubmissionResponses]
+
+export type PluginAddMarketData = {
+  body?: {
+    location: string
+    acknowledged: true
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/plugin/markets/add"
+}
+
+export type PluginAddMarketErrors = {
+  /**
+   * PluginManagementError | InvalidRequestError
+   */
+  400: PluginManagementError | InvalidRequestError
+}
+
+export type PluginAddMarketError = PluginAddMarketErrors[keyof PluginAddMarketErrors]
+
+export type PluginAddMarketResponses = {
+  /**
+   * Success
+   */
+  200: {
+    id: string
+    title: string
+    location: string
+    kind: "github" | "git" | "local"
+  }
+}
+
+export type PluginAddMarketResponse = PluginAddMarketResponses[keyof PluginAddMarketResponses]
+
+export type PluginRemoveMarketData = {
+  body?: {
+    id: string
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/plugin/markets/remove"
+}
+
+export type PluginRemoveMarketErrors = {
+  /**
+   * PluginManagementError | InvalidRequestError
+   */
+  400: PluginManagementError | InvalidRequestError
+}
+
+export type PluginRemoveMarketError = PluginRemoveMarketErrors[keyof PluginRemoveMarketErrors]
+
+export type PluginRemoveMarketResponses = {
+  /**
+   * Success
+   */
+  200: boolean
+}
+
+export type PluginRemoveMarketResponse = PluginRemoveMarketResponses[keyof PluginRemoveMarketResponses]
+
+export type PluginBrowserData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/plugin/builtin/browser"
+}
+
+export type PluginBrowserErrors = {
+  /**
+   * PluginManagementError | InvalidRequestError
+   */
+  400: PluginManagementError | InvalidRequestError
+}
+
+export type PluginBrowserError = PluginBrowserErrors[keyof PluginBrowserErrors]
+
+export type PluginBrowserResponses = {
+  /**
+   * Success
+   */
+  200: boolean
+}
+
+export type PluginBrowserResponse = PluginBrowserResponses[keyof PluginBrowserResponses]
+
+export type PluginSetBrowserData = {
+  body?: {
+    enabled: boolean
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/plugin/builtin/browser"
+}
+
+export type PluginSetBrowserErrors = {
+  /**
+   * PluginManagementError | InvalidRequestError
+   */
+  400: PluginManagementError | InvalidRequestError
+}
+
+export type PluginSetBrowserError = PluginSetBrowserErrors[keyof PluginSetBrowserErrors]
+
+export type PluginSetBrowserResponses = {
+  /**
+   * Success
+   */
+  200: boolean
+}
+
+export type PluginSetBrowserResponse = PluginSetBrowserResponses[keyof PluginSetBrowserResponses]
+
+export type PluginToggleData = {
+  body?: {
+    source: string
+    spec: string
+    enabled: boolean
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/plugin/toggle"
+}
+
+export type PluginToggleErrors = {
+  /**
+   * PluginManagementError | InvalidRequestError
+   */
+  400: PluginManagementError | InvalidRequestError
+}
+
+export type PluginToggleError = PluginToggleErrors[keyof PluginToggleErrors]
+
+export type PluginToggleResponses = {
+  /**
+   * Success
+   */
+  200: {
+    changed: boolean
+  }
+}
+
+export type PluginToggleResponse = PluginToggleResponses[keyof PluginToggleResponses]
+
+export type PluginMarketData = {
+  body?: never
+  path?: never
+  query: {
+    directory?: string
+    workspace?: string
+    source: string
+    refresh?: "true"
+  }
+  url: "/plugin/market"
+}
+
+export type PluginMarketErrors = {
+  /**
+   * PluginManagementError | InvalidRequestError
+   */
+  400: PluginManagementError | InvalidRequestError
+}
+
+export type PluginMarketError = PluginMarketErrors[keyof PluginMarketErrors]
+
+export type PluginMarketResponses = {
+  /**
+   * Success
+   */
+  200: {
+    entries: Array<{
+      name: string
+      displayName?: string
+      description: string
+      chinese?: string
+      category?: string
+      publisher?: string
+      version?: string
+      url: string
+      icon?: string
+      repository?: string
+      directory?: string
+      ref?: string
+      requirements?: Array<string>
+    }>
+    updatedAt?: number
+    error?: string
+    failedAt?: number
+  }
+}
+
+export type PluginMarketResponse = PluginMarketResponses[keyof PluginMarketResponses]
+
+export type PluginMarketDetailsData = {
+  body?: never
+  path?: never
+  query: {
+    directory?: string
+    workspace?: string
+    source: string
+    name: string
+  }
+  url: "/plugin/market/details"
+}
+
+export type PluginMarketDetailsErrors = {
+  /**
+   * PluginManagementError | InvalidRequestError
+   */
+  400: PluginManagementError | InvalidRequestError
+}
+
+export type PluginMarketDetailsError = PluginMarketDetailsErrors[keyof PluginMarketDetailsErrors]
+
+export type PluginMarketDetailsResponses = {
+  /**
+   * Success
+   */
+  200: {
+    description?: string
+    version?: string
+    skills: Array<string>
+    commands: Array<string>
+    agents: Array<string>
+    servers?: Array<{
+      name: string
+      target: string
+      transport: "http" | "sse" | "stdio"
+    }>
+    unavailable?: Array<{
+      name: string
+      reason: "app" | "host" | "credentials" | "dependency" | "runtime" | "declaration"
+      target?: string
+    }>
+    requires: Array<string>
+    installable: boolean
+    revision?: string
+  }
+}
+
+export type PluginMarketDetailsResponse = PluginMarketDetailsResponses[keyof PluginMarketDetailsResponses]
+
 export type PluginListData = {
   body?: never
   path?: never
@@ -13473,6 +14081,14 @@ export type PluginListResponses = {
         [key: string]: unknown
       }
       editable: boolean
+      enabled?: boolean
+    }>
+    personal?: Array<{
+      id: string
+      name: string
+      description: string
+      spec: string
+      revision: string
     }>
     errors: Array<string>
   }
@@ -13480,11 +14096,71 @@ export type PluginListResponses = {
 
 export type PluginListResponse = PluginListResponses[keyof PluginListResponses]
 
+export type PluginDetailsData = {
+  body?: never
+  path?: never
+  query: {
+    directory?: string
+    workspace?: string
+    folder: string
+  }
+  url: "/plugin/details"
+}
+
+export type PluginDetailsErrors = {
+  /**
+   * PluginManagementError | InvalidRequestError
+   */
+  400: PluginManagementError | InvalidRequestError
+}
+
+export type PluginDetailsError = PluginDetailsErrors[keyof PluginDetailsErrors]
+
+export type PluginDetailsResponses = {
+  /**
+   * Success
+   */
+  200: {
+    publisher?: string
+    version?: string
+    unavailable?: Array<{
+      name: string
+      reason: "app" | "host" | "credentials" | "dependency" | "runtime" | "declaration"
+      target?: string
+    }>
+    contributions: {
+      mcp: Array<{
+        name: string
+        description?: string
+      }>
+      skills: Array<{
+        name: string
+        description?: string
+      }>
+      commands: Array<{
+        name: string
+        description?: string
+      }>
+      prompts?: Array<{
+        name: string
+        description?: string
+      }>
+      agents: Array<{
+        name: string
+        description?: string
+      }>
+    }
+  }
+}
+
+export type PluginDetailsResponse = PluginDetailsResponses[keyof PluginDetailsResponses]
+
 export type PluginInstallData = {
   body?: {
     spec: string
     scope: "project" | "global"
     force?: boolean
+    revision?: string
   }
   path?: never
   query?: {
@@ -13551,6 +14227,37 @@ export type PluginUninstallResponses = {
 }
 
 export type PluginUninstallResponse = PluginUninstallResponses[keyof PluginUninstallResponses]
+
+export type PluginUnlistData = {
+  body?: {
+    id: string
+    revision: string
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/plugin/unlist"
+}
+
+export type PluginUnlistErrors = {
+  /**
+   * PluginManagementError | InvalidRequestError
+   */
+  400: PluginManagementError | InvalidRequestError
+}
+
+export type PluginUnlistError = PluginUnlistErrors[keyof PluginUnlistErrors]
+
+export type PluginUnlistResponses = {
+  /**
+   * Success
+   */
+  200: boolean
+}
+
+export type PluginUnlistResponse = PluginUnlistResponses[keyof PluginUnlistResponses]
 
 export type ProjectListData = {
   body?: never
@@ -16679,6 +17386,73 @@ export type WebMemorySaveResponses = {
 
 export type WebMemorySaveResponse = WebMemorySaveResponses[keyof WebMemorySaveResponses]
 
+export type WorkbenchImportMediaData = {
+  body?: Blob | File
+  path?: never
+  query: {
+    directory?: string
+    workspace?: string
+    name: string
+  }
+  url: "/web/workbench/media"
+}
+
+export type WorkbenchImportMediaErrors = {
+  /**
+   * WorkbenchError | InvalidRequestError
+   */
+  400: WorkbenchError | InvalidRequestError
+}
+
+export type WorkbenchImportMediaError = WorkbenchImportMediaErrors[keyof WorkbenchImportMediaErrors]
+
+export type WorkbenchImportMediaResponses = {
+  /**
+   * Success
+   */
+  200: {
+    kind: "image" | "video"
+    path: string
+    name: string
+    mime: string
+    bytes?: number
+  }
+}
+
+export type WorkbenchImportMediaResponse = WorkbenchImportMediaResponses[keyof WorkbenchImportMediaResponses]
+
+export type WorkbenchPreviewMediaData = {
+  body?: never
+  path?: never
+  query: {
+    directory?: string
+    workspace?: string
+    path: string
+    name?: string
+  }
+  url: "/web/workbench/media/preview"
+}
+
+export type WorkbenchPreviewMediaErrors = {
+  /**
+   * WorkbenchError | InvalidRequestError
+   */
+  400: WorkbenchError | InvalidRequestError
+}
+
+export type WorkbenchPreviewMediaError = WorkbenchPreviewMediaErrors[keyof WorkbenchPreviewMediaErrors]
+
+export type WorkbenchPreviewMediaResponses = {
+  /**
+   * Success
+   */
+  200: {
+    url: string
+  }
+}
+
+export type WorkbenchPreviewMediaResponse = WorkbenchPreviewMediaResponses[keyof WorkbenchPreviewMediaResponses]
+
 export type WorkbenchListData = {
   body?: never
   path?: never
@@ -17082,6 +17856,7 @@ export type WorkbenchRunsData = {
     directory?: string
     workspace?: string
     id?: WorkbenchId
+    scope?: "workflow"
     runId?: string
     snapshot?: "true"
   }
@@ -17138,6 +17913,34 @@ export type WorkbenchStopResponses = {
 }
 
 export type WorkbenchStopResponse = WorkbenchStopResponses[keyof WorkbenchStopResponses]
+
+export type WorkbenchMediaPlayData = {
+  body?: never
+  path?: never
+  query: {
+    ticket: string
+    download?: "1"
+  }
+  url: "/web/workbench/media/play"
+}
+
+export type WorkbenchMediaPlayErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type WorkbenchMediaPlayError = WorkbenchMediaPlayErrors[keyof WorkbenchMediaPlayErrors]
+
+export type WorkbenchMediaPlayResponses = {
+  /**
+   * Success
+   */
+  200: Blob | File
+}
+
+export type WorkbenchMediaPlayResponse = WorkbenchMediaPlayResponses[keyof WorkbenchMediaPlayResponses]
 
 export type WebHooksListData = {
   body?: never
@@ -19024,6 +19827,7 @@ export type V2SessionMessagesData = {
   query?: {
     limit?: number
     order?: "asc" | "desc"
+    assistantContent?: "text"
     promptLimit?: number
     /**
      * Opaque pagination cursor returned as cursor.previous or cursor.next in the previous response. Do not combine with order.
@@ -20004,6 +20808,7 @@ export type V2SkillUpdateModeData = {
   body: {
     name: string
     mode: SkillMode
+    scope?: "project" | "global"
   }
   path?: never
   query?: {

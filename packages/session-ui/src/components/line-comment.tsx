@@ -1,3 +1,4 @@
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { useFilteredList } from "@stodex-ai/ui/hooks"
 import { getDirectory, getFilename } from "@stodex-ai/core/util/path"
 import { createSignal, For, onMount, Show, splitProps, type JSX } from "solid-js"
@@ -13,20 +14,7 @@ export type LineCommentVariant = "default" | "editor" | "add"
 
 function InlineGlyph(props: { icon: "comment" | "plus" }) {
   return (
-    <svg data-slot="line-comment-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-      <Show
-        when={props.icon === "comment"}
-        fallback={
-          <path
-            d="M10 5.41699V10.0003M10 10.0003V14.5837M10 10.0003H5.4165M10 10.0003H14.5832"
-            stroke="currentColor"
-            stroke-linecap="square"
-          />
-        }
-      >
-        <path d="M16.25 3.75H3.75V16.25L6.875 14.4643H16.25V3.75Z" stroke="currentColor" stroke-linecap="square" />
-      </Show>
-    </svg>
+    <InterfaceIcon name={props.icon === "comment" ? "message-square" : "plus"} data-slot="line-comment-icon" />
   )
 }
 

@@ -1,3 +1,4 @@
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { WebLoading } from "@/components/web-loading"
 import { Show } from "solid-js"
 import { createStore } from "solid-js/store"
@@ -66,14 +67,7 @@ export function WebSessionActions(props: {
           aria-pressed={!!props.pinned}
           onClick={props.onPin}
         >
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path
-              d="m9.5 1.5 5 5-2 1-2 3-1.5 1.5-2.5-2.5-4 4 4-4-2.5-2.5L5.5 6l3-2 1-2.5Z"
-              stroke="currentColor"
-              stroke-linejoin="round"
-              fill={props.pinned ? "currentColor" : "none"}
-            />
-          </svg>
+          <InterfaceIcon name="pin" size={14} fill={props.pinned ? "currentColor" : "none"} />
         </button>
         <button
           type="button"

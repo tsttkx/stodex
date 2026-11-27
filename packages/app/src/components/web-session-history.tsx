@@ -23,14 +23,18 @@ import { WebSessionActions } from "./web-session-actions"
 import { Portal } from "solid-js/web"
 import { useDirectoryPicker } from "./directory-picker"
 import { createSessionOwnership } from "@/pages/session/session-ownership"
-import { createMediaQuery } from "@solid-primitives/media"
+import { archiveHomeSession } from "@/pages/home-session-archive"
+import { WebProjectActions } from "./web-project-actions"
+import type { LocalProject } from "@/context/layout"
 
 type HistoryCursor = { cursor: number; cursorID?: string }
 type HistoryPage = { sessions: GlobalSession[]; next: HistoryCursor | undefined }
+const historyPreviewRequests = new WeakMap<ServerCtx, Promise<void>>()
 
 export function WebSessionHistory(props: {
   connection: ServerConnection.Any | undefined
   currentSessionID?: string
+  directory?: string | null
   visible: boolean
   grouped?: boolean
   projectsHeader?: JSX.Element
@@ -46,6 +50,7 @@ export function WebSessionHistory(props: {
 function SessionHistory(props: {
   connection: ServerConnection.Any
   currentSessionID?: string
+  directory?: string | null
   visible: boolean
   grouped?: boolean
   projectsHeader?: JSX.Element
@@ -57,6 +62,11 @@ function SessionHistory(props: {
   const connection = props.connection
   const key = ServerConnection.key(connection)
   const context = global.ensureServerCtx(connection)
+  const navigate = useNavigate()
+  const location = useLocation()
+  const tabs = useTabs()
+  const notification = useNotification()
+  const navigation = createSessionOwnership(() => `${location.pathname}${location.search}:${props.visible}`)
   const related = createMemo(() =>
     global.webSessions
       .related(context.sdk)
@@ -66,16 +76,47 @@ function SessionHistory(props: {
   const queryKey = ["web-session-history", key, context.sdk.scope, { hasConversation: true }] as const
   const [state, setState] = createStore({
     recentOpen: true,
+    pendingSession: undefined as string | undefined,
     motion: false,
     deleted: {} as Record<string, boolean>,
     paths: {} as Record<string, string[] | undefined>,
   })
+  let selection = 0
+  createEffect(on(navigation.key, () => setState("pendingSession", undefined), { defer: true }))
+  const selectSession = async (session: GlobalSession) => {
+    const request = ++selection
+    const owner = navigation.capture()
+    const visible = context.sync.session
+    const destination = global.webSessions.destination(context.sdk, session.id)
+    const target = destination ? global.ensureServerCtx(destination).sync.session : visible
+    if (!visible.peek(session.id)) visible.remember(session)
+    if (!target.peek(session.id)) target.remember(session)
+    // Keep the current transcript and its controls together while reading the new
+    // one. A slower read from an earlier click must never take over the route.
+    setState("pendingSession", session.id)
+    if (target !== visible) void target.sync(session.id).catch(() => {})
+    const reads = [visible.sync(session.id)]
+    if (!visible.lineage.peek(session.id)) reads.push(visible.lineage.resolve(session.id).then(() => {}))
+    await Promise.allSettled(reads)
+    if (request !== selection || !owner.current()) return
+    setState("pendingSession", undefined)
+    if (!context.projects.list().some(project => historyDirectoryKey(project.worktree) === historyDirectoryKey(session.directory)))
+      context.projects.open(session.directory)
+    context.projects.touch(session.directory)
+    notification.ensureServerState(key).session.markViewed(session.id)
+    if (destination) notification.ensureServerState(ServerConnection.key(destination)).session.markViewed(session.id)
+    tabs.addSessionTab({ server: key, sessionId: session.id })
+    navigate(sessionHref(key, session.id))
+    props.onNavigate()
+  }
   const [preferences, setPreferences] = persisted(
     Persist.serverGlobal(context.sdk.scope, `web-history-directories:${key}`),
     createStore({
       // Older expanded values included automatic expansion of the current project.
       expandedByUser: {} as Record<string, boolean | undefined>,
       pinned: {} as Record<string, boolean | undefined>,
+      pinnedProjects: {} as Record<string, boolean | undefined>,
+      projectSections: {} as Record<string, string | undefined>,
     }),
   )
   const command = useCommand()
@@ -93,7 +134,7 @@ function SessionHistory(props: {
     },
   ])
   const history = useInfiniteQuery(() => ({
-    queryKey,
+    queryKey: [...queryKey, "recent"],
     enabled: props.visible,
     initialPageParam: undefined as HistoryCursor | undefined,
     queryFn: ({ pageParam, signal }: { pageParam: HistoryCursor | undefined; signal: AbortSignal }) =>
@@ -102,14 +143,24 @@ function SessionHistory(props: {
     refetchOnMount: "always",
     retry: false,
   }))
-  const sessions = createMemo(() =>
-    mergeHistory(history.data?.pages.flatMap((page) => page.sessions) ?? [], context, state.deleted, related()).sort(
-      (a, b) => Number(!!preferences.pinned[b.id]) - Number(!!preferences.pinned[a.id]),
-    ),
-  )
+  const sessions = createMemo(() => {
+    return mergeHistory(history.data?.pages.flatMap((page) => page.sessions) ?? [], context, state.deleted, related())
+      .sort((a, b) => Number(!!preferences.pinned[b.id]) - Number(!!preferences.pinned[a.id]))
+  })
   const byID = createMemo(() => new Map(sessions().map((session) => [session.id, session])))
+  const projects = createMemo(() => {
+    const result = new Map<string, LocalProject>()
+    for (const source of [context, ...related()]) {
+      for (const project of source.projects.list()) {
+        const directory = historyDirectoryKey(project.worktree)
+        if (!result.has(directory)) result.set(directory, project)
+      }
+    }
+    return result
+  })
   const projectsOpened = createMemo<boolean>((opened) => opened || !!props.grouped, false)
   const currentDirectory = createMemo(() => {
+    if (props.directory !== undefined) return props.directory ?? undefined
     const id = props.currentSessionID
     if (!id) return
     return context.sync.session.data.info[id]?.directory ?? sessions().find((session) => session.id === id)?.directory
@@ -146,14 +197,44 @@ function SessionHistory(props: {
       if (!group) groups.set(key, { paths, sessions: [] })
       if (group) group.paths = [...new Set([...group.paths, ...paths])]
     })
-    ;[context, ...related()]
-      .flatMap((source) => source.projects.list())
-      .forEach((project) => {
-        const key = historyDirectoryKey(project.worktree)
-        if (!groups.has(key)) groups.set(key, { paths: [project.worktree], sessions: [] })
-      })
+    projects().forEach((project, key) => {
+      const group = groups.get(key)
+      if (!group) groups.set(key, { paths: [project.worktree], sessions: [] })
+      if (group && !group.paths.includes(project.worktree)) group.paths.push(project.worktree)
+    })
+    ;[context, ...related()].forEach((source) =>
+      Object.values(source.sync.session.data.info).forEach((session) => {
+        if (!session?.directory || session.parentID) return
+        const key = historyDirectoryKey(session.directory)
+        if (!groups.has(key)) groups.set(key, { paths: [session.directory], sessions: [] })
+      }),
+    )
     return groups
   })
+  const directoryOrder = createMemo(() => {
+    const available = [...new Set([...projects().keys(), ...directories().keys()])].filter(
+      (key) => ![context, ...related()].some((source) => source.projects.isClosed(key)),
+    )
+    const pinFirst = (keys: string[]) => keys.toSorted(
+      (a, b) => Number(!!preferences.pinnedProjects[b]) - Number(!!preferences.pinnedProjects[a]),
+    )
+    const sections = Map.groupBy(available, (key) => preferences.projectSections[key] ?? "")
+    return [
+      ...pinFirst(sections.get("") ?? []),
+      ...[...sections].flatMap(([section, keys]) => section ? pinFirst(keys) : []),
+    ]
+  })
+  const sectionNames = createMemo(() =>
+    [...new Set(Object.values(preferences.projectSections).filter((name): name is string => !!name))],
+  )
+  const closeProject = (key: string, directory: string) => {
+    const sources = [context, ...related()]
+    const registered = sources.flatMap((source) => source.projects.list().flatMap(
+      (project) => historyDirectoryKey(project.worktree) === key ? [{ project, source }] : [],
+    ))
+    if (!registered.length) context.projects.close(directory)
+    registered.forEach(({ project, source }) => source.projects.close(project.worktree))
+  }
   createEffect(() => {
     let alive = true
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -215,6 +296,12 @@ function SessionHistory(props: {
       data-component="web-session-history"
       data-motion={state.motion}
       aria-label={language.t("sidebar.project.recentSessions")}
+      onScroll={(event) => {
+        if (!props.visible || !state.recentOpen || !history.hasNextPage || history.isFetching || history.isError) return
+        const list = event.currentTarget
+        if (list.scrollTop > 0 && list.scrollHeight - list.clientHeight - list.scrollTop < 120)
+          void history.fetchNextPage({ cancelRefetch: false })
+      }}
       onClick={(event) => {
         if (
           event.target instanceof Element &&
@@ -223,51 +310,56 @@ function SessionHistory(props: {
           setState("motion", true)
       }}
     >
-      <Show when={history.isLoading}>
-        <p class="web-history-message">
-          <WebLoading fill />
-        </p>
-      </Show>
       {props.projectsHeader}
-      <Show when={projectsOpened()}>
-        <div class="web-history-projects" hidden={!props.grouped} inert={!props.grouped} aria-hidden={!props.grouped}>
-          <For each={[...directories().keys()]}>
-            {(directory) => (
-              <DirectoryHistory
-                directory={directory}
-                project={[context, ...related()]
-                  .flatMap((source) => source.projects.list())
-                  .find((project) => historyDirectoryKey(project.worktree) === directory)}
-                paths={directories().get(directory)?.paths ?? []}
-                context={context}
-                server={key}
-                queryKey={queryKey}
-                seed={directories().get(directory)?.sessions ?? []}
-                deleted={state.deleted}
-                pinned={preferences.pinned}
-                onPin={(id) => setPreferences("pinned", id, (value) => !value)}
-                expanded={preferences.expandedByUser[directory] ?? false}
-                visible={props.visible && !!props.grouped}
-                currentSessionID={props.currentSessionID}
-                current={historyDirectoryKey(currentDirectory() ?? "") === directory}
-                onToggle={() => setPreferences("expandedByUser", directory, (value) => !value)}
-                onNavigate={props.onNavigate}
-                onArchive={(id) => setState("deleted", id, true)}
-              />
-            )}
-          </For>
+      <div class="web-history-projects" inert={!props.grouped} aria-hidden={!props.grouped}>
+        <div>
+          <Show when={projectsOpened()}>
+            <For each={directoryOrder()}>
+              {(directory, index) => (
+                <>
+                  <Show when={
+                    preferences.projectSections[directory] &&
+                    preferences.projectSections[directoryOrder()[index() - 1]] !== preferences.projectSections[directory]
+                  }>
+                    <div class="web-history-section">{preferences.projectSections[directory]}</div>
+                  </Show>
+                  <DirectoryHistory
+                    directory={directory}
+                    project={projects().get(directory)}
+                    paths={directories().get(directory)?.paths ?? []}
+                    context={context}
+                    server={key}
+                    queryKey={queryKey}
+                    seed={directories().get(directory)?.sessions ?? []}
+                    deleted={state.deleted}
+                    pinned={preferences.pinned}
+                    onPin={(id) => setPreferences("pinned", id, (value) => !value)}
+                    expanded={preferences.expandedByUser[directory] ?? false}
+                    visible={props.visible && !!props.grouped}
+                    currentSessionID={props.currentSessionID}
+                    current={historyDirectoryKey(currentDirectory() ?? "") === directory}
+                    onToggle={() => setPreferences("expandedByUser", directory, (value) => !value)}
+                    projectPinned={!!preferences.pinnedProjects[directory]}
+                    onPinProject={() => setPreferences("pinnedProjects", directory, (value) => !value)}
+                    section={preferences.projectSections[directory]}
+                    sections={sectionNames()}
+                    onSection={(section) => setPreferences("projectSections", directory, section)}
+                    onRemove={(path) => closeProject(directory, path)}
+                    pendingSession={state.pendingSession}
+                    onSelectSession={selectSession}
+                    onNavigate={props.onNavigate}
+                    onArchive={(id) => setState("deleted", id, true)}
+                  />
+                </>
+              )}
+            </For>
+          </Show>
         </div>
-      </Show>
+      </div>
       <button
         class="web-history-heading"
         type="button"
         data-action="history-recent"
-      onScroll={(event) => {
-        if (!props.visible || !state.recentOpen || !history.hasNextPage || history.isFetching || history.isError) return
-        const list = event.currentTarget
-        if (list.scrollTop > 0 && list.scrollHeight - list.clientHeight - list.scrollTop < 120)
-          void history.fetchNextPage({ cancelRefetch: false })
-      }}
         aria-expanded={state.recentOpen}
         onClick={() => setState("recentOpen", !state.recentOpen)}
       >
@@ -277,6 +369,9 @@ function SessionHistory(props: {
         </span>
       </button>
       <div class="web-history-recent" hidden={!state.recentOpen} inert={!state.recentOpen} aria-hidden={!state.recentOpen}>
+        <Show when={history.isLoading && !sessions().length}>
+          <p class="web-history-message"><WebLoading /></p>
+        </Show>
         <For each={sessions().map((session) => session.id)}>
           {(sessionID) => (
             <Show when={byID().get(sessionID)}>
@@ -288,7 +383,8 @@ function SessionHistory(props: {
                   context={context}
                   server={key}
                   currentSessionID={props.currentSessionID}
-                  onNavigate={props.onNavigate}
+                  pending={state.pendingSession === sessionID}
+                  onSelectSession={selectSession}
                   onArchive={(id) => setState("deleted", id, true)}
                 />
               )}
@@ -333,13 +429,12 @@ function HistoryRow(props: {
   context: ServerCtx
   server: ServerConnection.Key
   currentSessionID?: string
-  onNavigate: () => void
+  pending: boolean
+  onSelectSession: (session: GlobalSession) => void
   onArchive: (id: string) => void
 }) {
   const language = useLanguage()
   const notification = useNotification()
-  const tabs = useTabs()
-  const navigate = useNavigate()
   const global = useGlobal()
   const [state, setState] = createStore({
     menu: false,
@@ -351,13 +446,18 @@ function HistoryRow(props: {
   })
   const previewID = createUniqueId()
   let hoverTimer: ReturnType<typeof setTimeout> | undefined
-  const hidePreview = () => {
+  let warmTimer: ReturnType<typeof setTimeout> | undefined
+  const stopPreview = () => {
     clearTimeout(hoverTimer)
+    clearTimeout(warmTimer)
+  }
+  const hidePreview = () => {
+    stopPreview()
     setState({ hover: false, pointer: false })
   }
   const showPreview = (element: HTMLElement) => {
-    clearTimeout(hoverTimer)
-    const rect = element.getBoundingClientRect()
+    stopPreview()
+    const rect = (element.closest(".web-history-row") ?? element).getBoundingClientRect()
     setState({
       pointer: true,
       hoverTime: Date.now(),
@@ -365,18 +465,30 @@ function HistoryRow(props: {
       top: Math.max(12, Math.min(rect.top, innerHeight - 96)),
     })
     hoverTimer = setTimeout(() => setState("hover", !state.menu), 400)
+    warmTimer = setTimeout(() => {
+      const context = props.context
+      const session = props.session
+      const selected = context.sync.session
+      if (state.menu || session.id === props.currentSessionID || selected.data.message[session.id] !== undefined) return
+      if (historyPreviewRequests.has(context)) return
+      if (!selected.peek(session.id)) selected.remember(session)
+      const requested = selected.prefetch(session.id)
+      historyPreviewRequests.set(context, requested)
+      const finish = () => historyPreviewRequests.delete(context)
+      void requested.then(finish, finish)
+    }, 120)
   }
   createEffect(() => {
     if (!state.pointer) return
     window.addEventListener("scroll", hidePreview, true)
     window.addEventListener("resize", hidePreview)
     onCleanup(() => {
-      clearTimeout(hoverTimer)
+      stopPreview()
       window.removeEventListener("scroll", hidePreview, true)
       window.removeEventListener("resize", hidePreview)
     })
   })
-  onCleanup(() => clearTimeout(hoverTimer))
+  onCleanup(stopPreview)
   const displayTitle = () =>
     isDefaultSessionTitle(props.session.title, props.session.metadata?.manualTitle)
       ? language.t("command.session.new")
@@ -429,34 +541,20 @@ function HistoryRow(props: {
         data-session-id={props.session.id}
         href={sessionHref(props.server, props.session.id)}
         aria-current={props.currentSessionID === props.session.id ? "page" : undefined}
+        aria-busy={props.pending || undefined}
         onClick={(event) => {
           if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
           event.preventDefault()
-          const selected = props.context.sync.session
-          if (!selected.peek(props.session.id)) selected.remember(props.session)
-          // Start the visible turn before opening the workspace fans out into directory queries.
-          void selected.sync(props.session.id).catch(() => {})
-          props.context.projects.open(props.session.directory)
-          props.context.projects.touch(props.session.directory)
-          const destination = global.webSessions.destination(props.context.sdk, props.session.id)
-          const server = destination ? ServerConnection.key(destination) : props.server
-          const target = destination ? global.ensureServerCtx(destination) : props.context
-          // The selected list row already has the title and directory. Seed
-          // only a missing entry; never replace newer live session metadata.
-          if (!target.sync.session.peek(props.session.id)) target.sync.session.remember(props.session)
-          notification.ensureServerState(props.server).session.markViewed(props.session.id)
-          notification.ensureServerState(server).session.markViewed(props.session.id)
-          tabs.addSessionTab({ server: props.server, sessionId: props.session.id })
-          navigate(sessionHref(props.server, props.session.id))
-          props.onNavigate()
+          hidePreview()
+          props.onSelectSession(props.session)
         }}
       >
-        <span>{displayTitle()}</span>
+        <span class="web-history-title">{displayTitle()}</span>
         <Show when={unread()}>
           <span class="web-unread-dot" role="status" aria-label={language.t("web.session.unread")} />
         </Show>
-        <Show when={busy()}>
-          <span class="web-running-ring" role="status" aria-label={language.t("ui.sessionTurn.status.thinking")} />
+        <Show when={busy() || props.pending}>
+          <span class="web-running-ring" role="status" aria-label={language.t(props.pending ? "common.loading" : "ui.sessionTurn.status.thinking")} />
         </Show>
       </a>
       <Show when={state.hover && !state.menu}>
@@ -502,7 +600,7 @@ function HistoryRow(props: {
 
 function DirectoryHistory(props: {
   directory: string
-  project?: { name?: string; worktree: string }
+  project?: LocalProject
   paths: string[]
   context: ServerCtx
   server: ServerConnection.Key
@@ -516,6 +614,14 @@ function DirectoryHistory(props: {
   visible: boolean
   currentSessionID?: string
   onToggle: () => void
+  projectPinned: boolean
+  onPinProject: () => void
+  section?: string
+  sections: string[]
+  onSection: (section: string | undefined) => void
+  onRemove: (directory: string) => void
+  pendingSession?: string
+  onSelectSession: (session: GlobalSession) => void
   onNavigate: () => void
   onArchive: (id: string) => void
 }) {
@@ -525,69 +631,122 @@ function DirectoryHistory(props: {
   const id = createUniqueId()
   const location = useLocation()
   const picker = useDirectoryPicker()
+  const queries = useQueryClient()
   const ownership = createSessionOwnership(() => `${props.server}:${location.pathname}${location.search}`)
   const openDraft = (directory: string) => {
-    props.context.projects.open(directory)
+    if (!props.project || historyDirectoryKey(props.project.worktree) !== historyDirectoryKey(directory))
+      props.context.projects.open(directory)
     props.context.projects.touch(directory)
     tabs.newDraft({ server: props.server, directory }, undefined, { fresh: true })
     props.onNavigate()
   }
-  const availability = useQuery(() => ({
-    ...loadPathQuery(props.context.sdk.scope, props.paths[0] ?? null, props.context.sdk.client),
-    enabled: props.visible && !!props.paths[0],
-    staleTime: 15_000,
-  }))
-  const [sources, setSources] = createStore<Record<string, DirectoryHistoryPage | undefined>>({})
-  const [state, setState] = createStore({ count: 5, present: props.expanded })
-  const historyOpened = createMemo<boolean>((opened) => opened || props.expanded, false)
-  const reducedMotion = createMediaQuery("(prefers-reduced-motion: reduce)")
-  let content: HTMLDivElement | undefined
-  createEffect(
-    on(
-      () => [props.expanded, reducedMotion()] as const,
-      ([expanded, reduced]) => {
-        if (expanded) setState("present", true)
-        const node = content
-        if (reduced || !node) {
-          setState("present", expanded)
-          return
-        }
-        const animation = node.animate(
-          [{ transform: "translateY(-4px)", opacity: 0 }, { transform: "translateY(0)", opacity: 1 }],
-          { duration: expanded ? 150 : 110, direction: expanded ? "normal" : "reverse", easing: "ease-out" },
-        )
-        animation.onfinish = () => { if (!expanded) setState("present", false) }
-        onCleanup(() => animation.cancel())
+  const path = () => props.project?.worktree ?? props.paths[0]
+  const pathQuery = () => loadPathQuery(props.context.sdk.scope, path() ?? null, props.context.sdk.client)
+  // Directory probes can start a full workspace runtime. Browse saved chats
+  // without probing every row; check availability on a deliberate new-chat action.
+  const availability = useQuery(() => ({ ...pathQuery(), enabled: false }))
+  const [checkingPath, setCheckingPath] = createStore({ pending: false })
+  const newSession = async () => {
+    const directory = path()
+    if (!directory || checkingPath.pending) return
+    const owner = ownership.capture()
+    setCheckingPath("pending", true)
+    const status = await queries.fetchQuery({ ...pathQuery(), staleTime: 15_000 })
+      .then((data) => data.directoryStatus)
+      .catch(() => "unavailable" as const)
+      .finally(() => setCheckingPath("pending", false))
+    if (!owner.current()) return
+    if (!status || status === "available") return openDraft(directory)
+    void picker({
+      server: props.context.sdk.server,
+      title: language.t("command.project.open"),
+      onSelect: (result) => {
+        const selected = Array.isArray(result) ? result[0] : result
+        if (selected && owner.current()) openDraft(selected)
       },
-      { defer: true },
-    ),
-  )
+    })
+  }
+  const [sources, setSources] = createStore<Record<string, DirectoryHistoryPage | undefined>>({})
+  const expanded = () => props.expanded
+  const [state, setState] = createStore({ count: 5, present: expanded(), height: 0, details: false })
+  createEffect(() => {
+    if (!props.visible) setState("details", false)
+  })
+  const historyOpened = createMemo<boolean>((opened) => opened || expanded(), false)
+  let content: HTMLDivElement | undefined
+  let toggle!: HTMLButtonElement
+  createEffect(on(expanded, (open) => {
+    if (open) {
+      setState("present", true)
+      return
+    }
+    // Let an in-flight height transition finish before releasing the rows.
+    // With reduced motion or a hidden sidebar there is nothing to wait for.
+    queueMicrotask(() => {
+      if (expanded()) return
+      const transitions = content?.getAnimations() ?? []
+      void Promise.allSettled(transitions.map(transition => transition.finished)).then(() => {
+        if (!expanded() && !content?.getAnimations().length) setState("present", false)
+      })
+    })
+  }))
   const histories = createMemo(() => props.paths.flatMap((path) => sources[path] ?? []))
   const loading = () => histories().some((source) => source.loading)
   const failed = () => histories().find((source) => source.failed)
   const next = () => histories().find((source) => source.hasNext)
   const fetching = () => histories().some((source) => source.fetching)
   const sessions = createMemo(() =>
-    !historyOpened() ? props.seed : mergeHistory([...props.seed, ...histories().flatMap((source) => source.sessions)], props.context, props.deleted)
+    !historyOpened() && !state.details ? props.seed :
+    mergeHistory([...props.seed, ...histories().flatMap((source) => source.sessions)], props.context, props.deleted)
       .filter((session) => historyDirectoryKey(session.directory) === props.directory)
       .sort((a, b) => Number(!!props.pinned[b.id]) - Number(!!props.pinned[a.id])),
   )
   const byID = createMemo(() => new Map(sessions().map((session) => [session.id, session])))
+  const project = () => ({ worktree: path() ?? "", expanded: false, ...props.project })
+  const title = () => project().name || path()?.split(/[\\/]/).filter(Boolean).at(-1) || path() || ""
+  const archiveProject = async () => {
+    const items = new Map<string, GlobalSession>()
+    const signal = new AbortController().signal
+    // Read all pages before archiving so updating their timestamps cannot
+    // change which conversations the remaining cursors enumerate.
+    for (const path of props.paths) {
+      let cursor: HistoryCursor | undefined
+      do {
+        const page = await loadHistoryPage(props.context.sdk.client, path, cursor, signal)
+        page.sessions.forEach((session) => items.set(session.id, session))
+        cursor = page.next
+      } while (cursor)
+    }
+    const failures: unknown[] = []
+    const client = props.context.sdk.client
+    for (const session of items.values()) {
+      await archiveHomeSession({
+        server: props.server,
+        session,
+        update: (input) => client.session.update(input, { throwOnError: true }),
+        remove: () => props.onArchive(session.id),
+        onError: (error) => failures.push(error),
+      })
+    }
+    void queries.invalidateQueries({ queryKey: props.queryKey })
+    void queries.invalidateQueries({ queryKey: ["web-session-search", props.server] })
+    if (failures.length) throw failures[0]
+  }
 
   return (
     <>
-      <For each={historyOpened() ? props.paths : []}>
+      <For each={historyOpened() || state.details ? props.paths : []}>
         {(directory) => (
           <DirectoryHistorySource
             directory={directory}
             client={props.context.sdk.client}
             queryKey={props.queryKey}
-            enabled={props.visible && props.expanded}
+            enabled={props.visible && (expanded() || state.details)}
             onChange={(source) => setSources(directory, source)}
           />
         )}
       </For>
-      <Show when={sessions().length || loading() || failed() || props.current || props.project}>
+      <Show when={props.paths.length}>
         <section
           class="web-history-directory"
           data-component="web-history-directory"
@@ -596,33 +755,33 @@ function DirectoryHistory(props: {
         >
           <div class="web-history-directory-heading">
             <button
+              ref={toggle}
               class="web-history-directory-toggle"
               type="button"
               data-action="history-directory-toggle"
               data-active={props.current}
-              title={props.paths[0]}
-              aria-expanded={props.expanded}
+              title={path()}
+              aria-expanded={expanded()}
               aria-controls={id}
               onClick={props.onToggle}
             >
               <svg
                 class="web-project-folder"
-                data-open={props.expanded}
+                data-open={expanded()}
                 width="16"
                 height="16"
-                viewBox="0 0 20 20"
+                viewBox="0 0 16 16"
                 fill="none"
                 stroke="currentColor"
-                stroke-width="1.2"
+                stroke-width="1.15"
+                stroke-linecap="round"
                 stroke-linejoin="round"
                 aria-hidden="true"
               >
-                <path class="web-project-folder-back" d="M3 16V4h5l2 2h7v10H3Z" />
-                <path class="web-project-folder-front" d="M3 16 5.5 8h13L16 16H3Z" />
+                <path class="web-project-folder-closed" d="M2 5A1.4 1.4 0 0 1 3.4 3.6H6l1.6 1.6h5A1.4 1.4 0 0 1 14 6.6v4.8a1.4 1.4 0 0 1-1.4 1.4H3.4A1.4 1.4 0 0 1 2 11.4Z M2.1 7.3h11.8" />
+                <path class="web-project-folder-open" d="M2 11.4V5A1.4 1.4 0 0 1 3.4 3.6H6l1.6 1.6h4.2a1.4 1.4 0 0 1 1.4 1.4v.7 M2 11.4l1.4-3.3a1.4 1.4 0 0 1 1.3-.8h8.7a1 1 0 0 1 .9 1.4l-1.2 3a1.5 1.5 0 0 1-1.4 1.1H3.4A1.4 1.4 0 0 1 2 11.4Z" />
               </svg>
-              <span>
-                {props.project?.name || props.paths[0]?.split(/[\\/]/).filter(Boolean).at(-1) || props.paths[0]}
-              </span>
+              <span>{title()}</span>
               <Show
                 when={props.paths.some(
                   (path) => notification.ensureServerState(props.server).project.unseenCount(path) > 0,
@@ -631,107 +790,110 @@ function DirectoryHistory(props: {
                 <span class="web-unread-dot" role="status" aria-label={language.t("web.session.unread")} />
               </Show>
             </button>
-            <button
-              type="button"
-              class="web-project-new-session"
-              data-action="history-directory-new"
-              aria-label={language.t("web.project.newSession")}
-              title={language.t("web.project.newSession")}
-              onClick={() => {
-                const directory = props.paths[0]
-                if (!directory) return
-                if (availability.data?.directoryStatus && availability.data.directoryStatus !== "available") {
-                  const owner = ownership.capture()
-                  void picker({
-                    server: props.context.sdk.server,
-                    title: language.t("command.project.open"),
-                    onSelect: (result) => {
-                      const selected = Array.isArray(result) ? result[0] : result
-                      if (selected && owner.current()) openDraft(selected)
-                    },
-                  })
-                  return
-                }
-                openDraft(directory)
-              }}
-            >
-              <Icon name="edit" />
-            </button>
+            <WebProjectActions
+              anchor={() => toggle}
+              context={props.context}
+              project={project()}
+              name={title()}
+              pinned={props.projectPinned}
+              onPin={props.onPinProject}
+              section={props.section}
+              sections={props.sections}
+              onSection={props.onSection}
+              onRemove={() => props.onRemove(project().worktree)}
+              onArchive={archiveProject}
+              onNew={() => void newSession()}
+              newPending={checkingPath.pending}
+              details={state.details}
+              onDetails={(open) => setState("details", open)}
+              countFailed={!!failed()}
+              count={histories().length && !loading() && !failed() ? sessions().length : undefined}
+              more={!!next()}
+            />
           </div>
           <div
             ref={content}
             id={id}
             class="web-history-directory-sessions"
-            hidden={!state.present}
-            inert={!props.expanded}
-            aria-hidden={!props.expanded}
+            style={{ height: expanded() ? state.height + "px" : "0px" }}
+            inert={!expanded()}
+            aria-hidden={!expanded()}
           >
             <Show when={state.present}>
-              <For
-                each={sessions()
-                  .slice(0, state.count)
-                  .map((session) => session.id)}
-              >
-                {(sessionID) => (
-                  <Show when={byID().get(sessionID)}>
-                    {(session) => (
-                      <HistoryRow
-                        session={session()}
-                        pinned={!!props.pinned[sessionID]}
-                        onPin={() => props.onPin(sessionID)}
-                        context={props.context}
-                        server={props.server}
-                        currentSessionID={props.currentSessionID}
-                        onNavigate={props.onNavigate}
-                        onArchive={props.onArchive}
-                      />
-                    )}
-                  </Show>
-                )}
-              </For>
-              <Show when={loading() && !sessions().length}>
-                <p class="web-history-message">
-                  <WebLoading />
-                </p>
-              </Show>
-              <Show when={failed()}>
-                <div class="web-history-message" role="alert">
-                  <p>{formatServerError(failed()?.error, language.t)}</p>
+              <div class="web-history-directory-rows" ref={(node) => {
+                const measure = () => setState("height", node.offsetHeight)
+                const observer = new ResizeObserver(measure)
+                observer.observe(node)
+                measure()
+                onCleanup(() => observer.disconnect())
+              }}>
+                <For
+                  each={sessions()
+                    .slice(0, state.count)
+                    .map((session) => session.id)}
+                >
+                  {(sessionID) => (
+                    <Show when={byID().get(sessionID)}>
+                      {(session) => (
+                        <HistoryRow
+                          session={session()}
+                          pinned={!!props.pinned[sessionID]}
+                          onPin={() => props.onPin(sessionID)}
+                          context={props.context}
+                          server={props.server}
+                          currentSessionID={props.currentSessionID}
+                          pending={props.pendingSession === sessionID}
+                          onSelectSession={props.onSelectSession}
+                          onArchive={props.onArchive}
+                        />
+                      )}
+                    </Show>
+                  )}
+                </For>
+                <Show when={loading() && !sessions().length}>
+                  <p class="web-history-message">
+                    <WebLoading />
+                  </p>
+                </Show>
+                <Show when={failed()}>
+                  <div class="web-history-message" role="alert">
+                    <p>{formatServerError(failed()?.error, language.t)}</p>
+                    <button
+                      type="button"
+                      data-action="history-directory-retry"
+                      onClick={() => {
+                        histories()
+                          .filter((source) => source.failed)
+                          .forEach((source) => source.retry())
+                      }}
+                    >
+                      {language.t("web.settings.retry")}
+                    </button>
+                  </div>
+                </Show>
+                <Show when={state.count < sessions().length || next()}>
                   <button
+                    class="web-history-more"
                     type="button"
-                    data-action="history-directory-retry"
+                    data-action="history-directory-more"
+                    disabled={loading() || !!failed() || fetching()}
                     onClick={() => {
-                      histories()
-                        .filter((source) => source.failed)
-                        .forEach((source) => source.retry())
+                      if (state.count < sessions().length) {
+                        setState("count", state.count + 5)
+                        return
+                      }
+                      setState("count", state.count + 5)
+                      const source = next()
+                      if (source) {
+                        source.fetchNext()
+                        return
+                      }
                     }}
                   >
-                    {language.t("web.settings.retry")}
+                    {loading() || fetching() ? <WebLoading /> : language.t("web.sidebar.showMore")}
                   </button>
-                </div>
-              </Show>
-              <Show when={state.count < sessions().length || next()}>
-                <button
-                  class="web-history-more"
-                  type="button"
-                  data-action="history-directory-more"
-                  disabled={loading() || !!failed() || fetching()}
-                  onClick={() => {
-                    if (state.count < sessions().length) {
-                      setState("count", state.count + 5)
-                      return
-                    }
-                    setState("count", state.count + 5)
-                    const source = next()
-                    if (source) {
-                      source.fetchNext()
-                      return
-                    }
-                  }}
-                >
-                  {loading() || fetching() ? <WebLoading /> : language.t("web.sidebar.showMore")}
-                </button>
-              </Show>
+                </Show>
+              </div>
             </Show>
           </div>
         </section>
@@ -767,7 +929,7 @@ function DirectoryHistorySource(props: {
     queryFn: ({ pageParam, signal }: { pageParam: HistoryCursor | undefined; signal: AbortSignal }) =>
       loadHistoryPage(props.client, props.directory, pageParam, signal),
     getNextPageParam: (page: HistoryPage) => page.next,
-    refetchOnMount: "always",
+    staleTime: 15_000,
     retry: false,
   }))
   createEffect(() =>
@@ -807,7 +969,9 @@ export async function loadHistoryPage(
   const cursor = raw === null ? undefined : Number(raw)
   const cursorID = response.response.headers.get("x-next-cursor-id") || undefined
   return {
-    sessions: response.data ?? [],
+    sessions: (response.data ?? []).filter((session) =>
+      directory === undefined || historyDirectoryKey(session.directory) === historyDirectoryKey(directory),
+    ),
     next:
       cursor !== undefined &&
       Number.isFinite(cursor) &&

@@ -1,3 +1,27 @@
+/* Native overflow can move from an inner panel to the document at short
+   window heights. Give either owner the same track; hidden and custom
+   scroll views keep their own display and hit testing. */
+@media (forced-colors: none) {
+  :where(html[data-web-layout], body[data-web-layout], body[data-web-layout] *) {
+    &::-webkit-scrollbar { width: 10px; height: 10px; }
+    &::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+    &::-webkit-scrollbar-track, &::-webkit-scrollbar-corner { background: transparent; }
+    &::-webkit-scrollbar-thumb {
+      border: 2px solid transparent;
+      border-radius: 999px;
+      background: light-dark(#ceced1, #616268) padding-box;
+    }
+    &::-webkit-scrollbar-thumb:hover, &::-webkit-scrollbar-thumb:active {
+      background-color: light-dark(#b5b6bb, #7e8086);
+    }
+  }
+  @supports not selector(::-webkit-scrollbar) {
+    :where(html[data-web-layout], body[data-web-layout]) {
+      scrollbar-color: light-dark(#ceced1, #616268) transparent;
+    }
+  }
+}
+
 [data-component="web-layout"] {
   .web-history-directory[data-directory-missing="true"] .web-history-directory-toggle {
     color: light-dark(#afb0b1, #797a7b);
@@ -135,7 +159,8 @@
   .web-history-session {
     display: flex;
     align-items: center;
-    width: 100%;
+    flex: 1;
+    gap: 8px;
     min-width: 0;
     min-height: 30px;
     padding: 5px 10px;
@@ -144,7 +169,8 @@
     font-size: 13px;
     line-height: 20px;
     text-decoration: none;
-    span {
+    .web-history-title {
+      flex: 1;
       min-width: 0;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -156,6 +182,8 @@
   }
   .web-history-row {
     position: relative;
+    display: flex;
+    align-items: center;
     margin-block: 1px;
     border-radius: 8px;
     content-visibility: auto;
@@ -166,18 +194,14 @@
       background: light-dark(#eeeeee, #2b2b2b);
     }
     .web-history-session {
-      padding-inline-end: 32px;
       background: transparent;
-    }
-    &[data-hovered] .web-history-session,
-    &:focus-within .web-history-session {
-      padding-inline-end: 60px;
     }
     .web-history-actions {
       position: absolute;
       inset-inline-end: 4px;
       top: 3px;
       display: flex;
+      flex: none;
       align-items: center;
       opacity: 0;
       pointer-events: none;
@@ -204,6 +228,7 @@
       pointer-events: none;
       &:focus-visible,
       &[aria-expanded="true"] {
+        position: static;
         opacity: 1;
         pointer-events: auto;
         background: var(--v2-background-bg-layer-03);
@@ -212,17 +237,18 @@
     &[data-hovered] .web-history-actions,
     &:focus-within .web-history-actions,
     &[data-menu-open] .web-history-actions {
+      position: static;
+      margin-inline-end: 4px;
       opacity: 1;
       pointer-events: auto;
     }
   }
   @media (hover: none) {
     .web-history-row .web-history-actions {
+      position: static;
+      margin-inline-end: 4px;
       opacity: 1;
       pointer-events: auto;
-    }
-    .web-history-row .web-history-session {
-      padding-inline-end: 84px;
     }
     .web-history-row .web-history-actions[data-compact="true"] .web-history-menu {
       position: static;
@@ -591,14 +617,9 @@
     }
   }
 
-  [data-component="session-panel"]:has(> [data-component="session-new-design"]) {
+  [data-component="new-session-page"] [data-component="session-panel"] {
     display: flex;
     flex-direction: column;
-    > div:has(> [data-component="provider-tip"]) {
-      position: static;
-      flex-shrink: 0;
-      padding-bottom: 12px;
-    }
   }
 
   .web-welcome {
@@ -678,17 +699,15 @@
     order: -1;
     flex-direction: row;
     flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
     white-space: nowrap;
     justify-content: flex-start;
     margin-inline: 16px;
     padding: 5px 12px;
-    gap: 12px;
+    gap: clamp(2px, 1cqw, 10px);
     min-height: 38px;
     background: light-dark(#f4f4f4, #272727);
     border-radius: 18px 18px 0 0;
-    > * {
+    > :is(.web-new-session-computer, .web-new-session-settings) {
       flex-shrink: 0;
     }
   }
@@ -924,6 +943,14 @@
       }
     }
   }
+  /* The chat viewport has its own size and scroll range. Measuring an incoming history
+     page should lay out its rows without invalidating the desktop shell. */
+  [data-component="session-timeline"] > .scroll-view > .scroll-view__viewport {
+    contain: strict;
+  }
+  [data-timeline-virtual-content] {
+    contain: layout style;
+  }
   [data-component="session-timeline"] [data-timeline-row][data-message-id] {
     max-width: 776px;
     margin-inline: auto;
@@ -1032,7 +1059,7 @@
   width: min(256px, calc(100vw - 24px));
   padding: 10px 12px 12px;
   border: 1px solid var(--border-weaker-base);
-  border-radius: 20px;
+  border-radius: var(--menu-surface-radius);
   background: var(--v2-background-bg-base);
   box-shadow: 0 6px 18px #00000012;
   transform-origin: bottom right;
@@ -1095,12 +1122,12 @@
 .web-composer-add-menu[data-component="menu-v2-content"],
 .web-composer-model-menu[data-component="menu-v2-content"] {
   border: 1px solid var(--border-weaker-base);
-  border-radius: 18px;
+  border-radius: var(--menu-surface-radius);
   background: var(--v2-background-bg-base);
   box-shadow: 0 6px 18px #00000012;
   max-width: calc(100vw - 24px);
   animation: web-composer-menu-in 120ms ease-out;
-  [data-component="menu-v2-item"] { transition: background-color 100ms ease-out; min-height: 28px; border-radius: 12px; font-size: 13px; }
+  [data-component="menu-v2-item"] { transition: background-color 100ms ease-out; min-height: 28px; border-radius: var(--menu-item-radius); font-size: 13px; }
   [data-slot="menu-v2-item-content"] { display: flex; align-items: center; gap: 8px; }
 }
 .web-composer-add-menu[data-component="menu-v2-content"] {
@@ -1247,26 +1274,6 @@ body[data-web-layout] :is(.web-subagents-list, .web-source-list, .web-workflow-t
 [data-component="web-layout"] {
   .web-projects-toggle .web-running-ring {
     margin-inline-start: auto;
-  }
-  .web-history-row .web-running-ring {
-    position: absolute;
-    right: 12px;
-    top: 9px;
-  }
-  .web-history-row[data-hovered] .web-running-ring,
-  .web-history-row:focus-within .web-running-ring {
-    right: 60px;
-  }
-  .web-history-row[data-busy="true"]:is([data-hovered], :focus-within) .web-history-session {
-    padding-inline-end: 80px;
-  }
-  @media (hover: none) {
-    .web-history-row .web-running-ring {
-      right: 84px;
-    }
-    .web-history-row[data-busy="true"] .web-history-session {
-      padding-inline-end: 104px;
-    }
   }
 }
 .web-history-preview {
@@ -1666,7 +1673,6 @@ body[data-web-layout] :is(.web-subagents-list, .web-source-list, .web-workflow-t
 .web-review-scope-menu [data-component="dropdown-menu-item"] {
   justify-content: space-between;
 }
-      scrollbar-gutter: auto;
 .web-review-commits {
   width: 320px;
   max-width: calc(100vw - 24px);
@@ -1751,11 +1757,11 @@ body[data-web-layout] :is(.web-subagents-list, .web-source-list, .web-workflow-t
 .web-review-row-menu {
   min-width: 220px;
   padding: 6px;
-  border-radius: 18px;
+  border-radius: var(--menu-surface-radius);
   [role="menuitem"] {
     min-height: 28px;
     padding: 4px 8px;
-    border-radius: 8px;
+    border-radius: var(--menu-item-radius);
     font-size: 13px;
   }
 }
@@ -1808,14 +1814,14 @@ body[data-web-layout] :is(.web-subagents-list, .web-source-list, .web-workflow-t
 #prompt-project-menu[data-web] {
   width: 260px;
   border: 1px solid var(--border-weak-base);
-  border-radius: 18px;
+  border-radius: var(--menu-surface-radius);
   background: var(--v2-background-bg-base);
   padding: 6px 4px;
 }
 #prompt-project-menu[data-web] [role="menuitemradio"],
 #prompt-project-menu[data-web] [role="menuitem"] {
   min-height: 30px;
-  border-radius: 9px;
+  border-radius: var(--menu-item-radius);
 }
 
 .web-workbench-frame {
@@ -2021,49 +2027,6 @@ body[data-web-layout] :is(.web-subagents-list, .web-source-list, .web-workflow-t
   [data-action="history-directory-toggle"] .web-unread-dot {
     margin-inline-start: auto;
   }
-  .web-history-row .web-unread-dot {
-    position: absolute;
-    right: 14px;
-    top: 11px;
-  }
-  .web-history-row[data-busy="true"] .web-unread-dot {
-    right: 32px;
-  }
-  .web-history-row:is([data-hovered], :focus-within) .web-unread-dot {
-    right: 62px;
-  }
-  .web-history-row[data-busy="true"]:is([data-hovered], :focus-within) .web-unread-dot {
-    right: 80px;
-  }
-}
-
-[data-component="web-layout"] {
-  .web-history-row[data-unread="true"] .web-history-session {
-    padding-inline-end: 32px;
-  }
-  .web-history-row[data-unread="true"][data-busy="true"] .web-history-session {
-    padding-inline-end: 50px;
-  }
-  .web-history-row[data-unread="true"]:is([data-hovered], :focus-within) .web-history-session {
-    padding-inline-end: 80px;
-  }
-  .web-history-row[data-unread="true"][data-busy="true"]:is([data-hovered], :focus-within) .web-history-session {
-    padding-inline-end: 98px;
-  }
-  @media (hover: none) {
-    .web-history-row .web-unread-dot {
-      right: 86px;
-    }
-    .web-history-row[data-busy="true"] .web-unread-dot {
-      right: 104px;
-    }
-    .web-history-row[data-unread="true"] .web-history-session {
-      padding-inline-end: 104px;
-    }
-    .web-history-row[data-unread="true"][data-busy="true"] .web-history-session {
-      padding-inline-end: 122px;
-    }
-  }
 }
 
 [data-component="web-layout"] .web-connection-address {
@@ -2233,7 +2196,7 @@ body[data-web-layout] :is(.web-subagents-list, .web-source-list, .web-workflow-t
       min-height: 128px;
       padding: 24px 16px;
       border: 1px solid light-dark(#e7e7e7, #444);
-      border-radius: 14px;
+      border-radius: var(--menu-surface-radius);
       background: light-dark(#fff, #191919);
       > span {
         font-size: 16px;
@@ -2280,7 +2243,7 @@ body[data-web-layout] :is(.web-subagents-list, .web-source-list, .web-workflow-t
     font-size: 12px;
   }
   [data-component="web-layout"] [data-component="new-session-workspace"] {
-    gap: 8px;
+    gap: 4px;
     margin-inline: 8px;
     padding-inline: 8px;
   }

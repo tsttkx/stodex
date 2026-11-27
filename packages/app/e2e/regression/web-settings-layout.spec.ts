@@ -162,16 +162,15 @@ for (const colorScheme of ["light", "dark"] as const) {
           await form.getByRole("button", { name: "取消" }).click()
           await expect(content).toBeVisible()
         }
-        if (name !== "模型") continue
-        const search = content.getByRole("searchbox")
-        await search.fill("no-matching-model")
-        await content.getByRole("button", { name: "清除", exact: true }).click()
-        await expect(search).toHaveValue("")
-        const control = content.locator('[data-slot="switch-control"]').first()
-        await control.hover()
-        const thumb = control.locator('[data-slot="switch-thumb"]')
-        await expect(thumb).toHaveCSS("border-radius", "50%")
-        await expect(thumb).toHaveCSS("width", "18px")
+        if (name !== "模型设置") continue
+        await content.getByRole("button", { name: "添加供应商", exact: true }).click()
+        await expect(content.locator(".model-detail h3")).toHaveText("新供应商")
+        await expect(content.getByRole("combobox")).toBeVisible()
+        await content.getByRole("button", { name: "添加模型", exact: true }).click()
+        const model = page.locator("dialog.model-dialog[open]")
+        await expect(model.getByLabel("视频", { exact: true })).toBeVisible()
+        await expect(model.getByLabel("PDF", { exact: true })).toHaveCount(0)
+        await model.getByRole("button", { name: "取消", exact: true }).click()
       }
       await dialog.getByRole("button", { name: "关闭", exact: true }).click()
       await expect(dialog).toHaveCount(0)
@@ -213,7 +212,7 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
     const dialog = page.getByRole("dialog", { name: "设置", exact: true })
     await open.click()
     await expect(dialog).toHaveCSS("animation-name", reducedMotion === "reduce" ? "none" : "web-modal-in")
-    for (const name of ["快捷键", "模型", "通用"]) {
+    for (const name of ["快捷键", "模型设置", "通用"]) {
       await dialog.getByRole("tab", { name, exact: true }).click()
       const panel = dialog.getByRole("tabpanel", { name, exact: true })
       await expect(panel).toBeVisible()

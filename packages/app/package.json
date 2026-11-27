@@ -86,6 +86,7 @@
     "fflate": "0.8.2",
     "fuzzysort": "catalog:",
     "ghostty-web": "github:anomalyco/ghostty-web#513463a6f1190253057e8a3f0dac8f6ee8393553",
+    "lucide-solid": "1.77.0",
     "luxon": "catalog:",
     "marked": "catalog:",
     "marked-shiki": "catalog:",

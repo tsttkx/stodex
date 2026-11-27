@@ -1,3 +1,4 @@
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { Popover } from "@kobalte/core/popover"
 import { For, Show, createMemo } from "solid-js"
 import { createStore } from "solid-js/store"
@@ -93,17 +94,7 @@ export function WebEffortControl(props: {
                 aria-label={language.locale().startsWith("zh") ? "恢复模型默认强度" : "Reset to model default"}
                 onClick={() => props.model.variant.set(undefined)}
               >
-                <svg
-                  width="16"
-                  height="16"
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.1"
-                  aria-hidden="true"
-                >
-                  <path d="M3 5a5.5 5.5 0 1 1-1 4M3 1v4h4" />
-                </svg>
+                <InterfaceIcon name="rotate-ccw" />
               </button>
             </div>
             <button type="button" class="web-effort-model" onClick={() => setState({ open: false, selectModel: true })}>

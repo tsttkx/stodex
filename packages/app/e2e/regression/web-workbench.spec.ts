@@ -636,32 +636,34 @@ test("canvas draft tests keep an independent panel and reopen the archived graph
   expect(errors).toEqual([])
 })
 
-test("workflow load errors name the failed project and preserve workflows from healthy projects", async ({ page }) => {
+test("personal workflows load once independently of unavailable projects and support retry", async ({ page }) => {
   const data = await setup(page)
   const failedDirectory = "D:/unavailable-workflow-project"
-  const failure = { active: true }
+  const directories: string[] = []
+  let unavailable = true
   await page.route((url) => url.pathname === "/project", (route) => route.fulfill({
     json: [fixture.project, { ...fixture.project, id: "unavailable-workflow-project", worktree: failedDirectory }],
   }))
   await page.route((url) => url.pathname === "/web/workbench" && url.searchParams.get("kind") === "workflow", (route) => {
     const directory = route.request().headers()["x-stodex-directory"] ?? new URL(route.request().url()).searchParams.get("directory") ?? ""
-    if (failure.active && decodeURIComponent(directory) === failedDirectory)
-      return route.fulfill({ status: 500, json: { message: "Project directory is unavailable" } })
+    directories.push(decodeURIComponent(directory))
+    if (unavailable)
+      return route.fulfill({ status: 503, json: { message: "Personal workflow storage is unavailable" } })
     return route.fallback()
   })
   await page.reload()
   await page.locator('[data-action="activity-workflows"]').click()
   const workspace = page.locator('.wb-page[data-page="workflows"]')
   const notice = workspace.getByRole("alert")
-  await expect(notice).toContainText("Some workflows could not be loaded")
-  await expect(workspace.locator(".wb-item").filter({ hasText: "Document review" }).first()).toBeVisible()
+  await expect(notice).toContainText("Couldn’t load your workflows")
   await notice.getByText("View details", { exact: true }).click()
-  await expect(notice.locator("details")).toContainText(failedDirectory)
-  await expect(notice.locator("details")).toContainText("Project directory is unavailable")
+  await expect(notice.locator("details")).toContainText("Personal workflow storage is unavailable")
   await notice.getByRole("button", { name: "Retry", exact: true }).focus()
-  failure.active = false
+  unavailable = false
   await page.keyboard.press("Enter")
   await expect(notice).toHaveCount(0)
+  await expect(workspace.locator(".wb-item").filter({ hasText: "Document review" }).first()).toBeVisible()
+  expect(directories).not.toContain(failedDirectory)
   expect(data.errors).toEqual([])
 })
 

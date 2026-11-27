@@ -247,6 +247,31 @@ describe("Dynamic Workflow Stodex adapter", () => {
     release.resolve()
   })
 
+  test.each([false, true])("a failed provider call records zero only when the provider reported usage (measured=%s)", async measured => {
+    await using tmp = await tmpdir()
+    const runtime = getDynamicWorkflowRuntime(tmp.path)
+    const finished = Promise.withResolvers<DynamicWorkflowRunProgress>()
+    const taskHost = host(new AbortController().signal, Promise.withResolvers<void>(), Promise.withResolvers<void>(), finished)
+    taskHost.task.execute = () => Effect.succeed({
+      title: "review", metadata: {}, output: "", error: "402 Insufficient Balance",
+      usage: { outputTokens: 0, toolCount: 1, sessionId: "ses_review", ...(measured ? { tokenCount: 0 } : {}) },
+    })
+    const script = `export const meta = { name: "studio-review", description: "Review" }
+      log('studio-node ' + JSON.stringify({node:'n_model',scope:'root',title:'Review',address:'root/n_model',status:'running'}))
+      await agent('review', { traceAddress: 'root/n_model' })`
+    await runtime.launch(await runtime.prepare({ script }), taskHost)
+    const run = await withTimeout(finished.promise)
+    expect(run.agents[0]).toMatchObject({ resultKind: "dead", toolCount: 1, sessionId: "ses_review" })
+    expect(run.agents[0]?.tokenCount).toBe(measured ? 0 : undefined)
+    expect(run.nodeTrace?.[0]?.address).toBe("root/n_model")
+    expect(run.nodeTrace?.[0]?.tokenCount).toBe(measured ? 0 : undefined)
+    const saved = await Effect.runPromise(pollWithTimeout(Effect.promise(async () => {
+      const history = await readDynamicWorkflowRun(tmp.path, run.runId)
+      return history?.status === run.status ? history : undefined
+    }), "provider failure was not persisted"))
+    expect(saved.nodeTrace?.[0]?.tokenCount).toBe(measured ? 0 : undefined)
+  })
+
   test("fallback Agent usage separates latest context from authoritative output spend", async () => {
     await using tmp = await tmpdir()
     const runtime = getDynamicWorkflowRuntime(tmp.path)

@@ -6,6 +6,7 @@ import type { Agent } from "@/agent/agent"
 import { EventV2Bridge } from "@/event-v2-bridge"
 import { InstanceState } from "@/effect/instance-state"
 import { Global } from "@stodex-ai/core/global"
+import { onPersonalPluginEdit } from "@stodex-ai/core/plugin/marketplace"
 import { SkillPlugin } from "@stodex-ai/core/plugin/skill"
 import { SkillMarkdown } from "@stodex-ai/core/skill/markdown"
 import { SkillSettings } from "@stodex-ai/core/skill/settings"
@@ -358,6 +359,7 @@ const layer = Layer.effect(
       return list.filter((skill) => Permission.evaluate("skill", skill.name, agent.permission).action !== "deny")
     })
 
+    yield* onPersonalPluginEdit(global.data, () => Effect.all([InstanceState.invalidateAll(discovered), InstanceState.invalidateAll(state)], { discard: true }))
     return Service.of({ get, require, all, dirs, available })
   }),
 )

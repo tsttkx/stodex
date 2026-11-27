@@ -7,6 +7,7 @@ export const useSessionHashScroll = (input: {
   sessionKey: () => string
   sessionID: () => string | undefined
   messagesReady: () => boolean
+  viewportRestoresPosition?: boolean
   visibleUserMessages: () => UserMessage[]
   historyMore: () => boolean
   historyLoading: () => boolean
@@ -19,7 +20,7 @@ export const useSessionHashScroll = (input: {
   autoScroll: { pause: () => void; forceScrollToBottom: () => void }
   scroller: () => HTMLDivElement | undefined
   anchor: (id: string) => string
-  revealMessage?: (id: string) => void
+  revealMessage?: (id: string) => boolean
   scheduleScrollState: (el: HTMLDivElement) => void
   consumePendingMessage: (key: string) => string | undefined
 }) => {
@@ -51,7 +52,7 @@ export const useSessionHashScroll = (input: {
     if (input.pendingMessage()) input.setPendingMessage(undefined)
     if (!location.hash) return
     clearing = true
-    navigate(location.pathname + location.search, { replace: true })
+    navigate(location.pathname + location.search, { replace: true, scroll: false })
   }
 
   const updateHash = (id: string) => {
@@ -60,6 +61,7 @@ export const useSessionHashScroll = (input: {
     clearing = false
     navigate(location.pathname + location.search + hash, {
       replace: true,
+      scroll: false,
     })
   }
 
@@ -77,7 +79,9 @@ export const useSessionHashScroll = (input: {
   }
 
   const seek = (id: string, behavior: ScrollBehavior, left = 4): boolean => {
-    input.revealMessage?.(id)
+    // The virtualizer tracks the row while its neighbours acquire their real
+    // heights. A second DOM scroll here would race that correction.
+    if (input.revealMessage?.(id)) return true
     const el = document.getElementById(input.anchor(id))
     if (el) return scrollToElement(el, behavior)
     if (left <= 0) return false
@@ -90,19 +94,14 @@ export const useSessionHashScroll = (input: {
   const scrollToMessage = (message: UserMessage, behavior: ScrollBehavior = "smooth") => {
     cancel()
     if (input.currentMessageId() !== message.id) input.setActiveMessage(message)
-    input.revealMessage?.(message.id)
-
-    if (seek(message.id, behavior)) {
-      updateHash(message.id)
-      return
-    }
-
+    seek(message.id, behavior)
     updateHash(message.id)
   }
 
   const applyHash = (behavior: ScrollBehavior) => {
     const hash = location.hash.slice(1)
     if (!hash) {
+      if (input.viewportRestoresPosition) return
       input.autoScroll.forceScrollToBottom()
       const el = input.scroller()
       if (el) input.scheduleScrollState(el)
@@ -218,6 +217,7 @@ export const useSessionHashScroll = (input: {
         return
       }
       // The hash loader owns pagination and seeks only after the turn is rendered.
+      input.setPendingMessage(id)
       updateHash(id)
     },
     applyHash,

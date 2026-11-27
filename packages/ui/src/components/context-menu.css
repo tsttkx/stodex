@@ -3,7 +3,7 @@
   min-width: 8rem;
   overflow: hidden;
   border: none;
-  border-radius: var(--radius-md);
+  border-radius: var(--menu-surface-radius);
   box-shadow: var(--shadow-xs-border);
   background-clip: padding-box;
   background-color: var(--surface-raised-stronger-non-alpha);
@@ -38,7 +38,7 @@
     align-items: center;
     gap: 8px;
     padding: 4px 8px;
-    border-radius: var(--radius-sm);
+    border-radius: var(--menu-item-radius);
     cursor: default;
     outline: none;
 
@@ -54,7 +54,7 @@
     }
     user-select: none;
 
-    &:hover {
+    &:hover, &[data-highlighted] {
       background-color: var(--surface-raised-base-hover);
     }
 

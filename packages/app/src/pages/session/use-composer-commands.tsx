@@ -39,7 +39,7 @@ export const useComposerCommands = (options?: { onOpenWorkflows?: () => void }) 
   const agentCommand = withCategory(language.t("command.category.agent"))
 
   const [query, setQuery] = useSearchParams<{ activity?: string }>()
-  const manageAgents = () => setQuery({ activity: "agents" }, { scroll: false, replace: !!query.activity })
+  const manageAgents = () => setQuery({ activity: "project-agents" }, { scroll: false, replace: !!query.activity })
 
   const chooseModel = async () => {
     const owner = sessionOwnership.capture()

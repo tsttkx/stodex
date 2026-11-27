@@ -20,6 +20,25 @@ const assistant = (text: string, busy = false): SessionMessage => ({
   content: [{ id: "txt_child_parity", type: "text", text }],
 })
 
+test("child replies render the same Chinese emphasis and LaTeX as the main transcript", async ({ page }, info) => {
+  const { panel } = await open(page, [
+    user,
+    assistant(
+      [
+        "**双边会晤是否有后续。**中文正文。",
+        String.raw`分式：$\frac{a+b}{c}$。`,
+        "\\[\n" + String.raw`\begin{bmatrix}1 & 2 \\ 3 & 4\end{bmatrix}` + "\n\\]",
+      ].join("\n\n"),
+    ),
+  ])
+  const markdown = panel.locator('[data-component="markdown"]')
+  await expect(markdown.locator("strong")).toHaveText("双边会晤是否有后续。")
+  await expect(markdown.locator(".katex")).toHaveCount(2)
+  await expect(markdown.locator(".katex-display")).toHaveCount(1)
+  await expect(markdown.locator(".katex-error")).toHaveCount(0)
+  await page.screenshot({ path: info.outputPath("child-latex.png") })
+})
+
 test("child memory notices and saved recaps use the main presentation and footer", async ({ page }) => {
   const { panel, editor } = await open(
     page,
@@ -217,13 +236,24 @@ test("jumping to the latest child follows streamed text until the reader scrolls
 })
 
 test("child tool expansion reveals its bottom and shares the configured message font", async ({ page }) => {
-  const answer = assistant(Array.from({ length: 8 }, (_, i) => `Evidence paragraph ${i}. ${"Verified source. ".repeat(8)}`).join("\n\n"), true)
+  const answer = assistant(
+    Array.from({ length: 8 }, (_, i) => `Evidence paragraph ${i}. ${"Verified source. ".repeat(8)}`).join("\n\n"),
+    true,
+  )
   if (answer.type !== "assistant") throw new Error("Expected assistant fixture")
   answer.content.push({
-    id: "call_child_evidence", type: "tool", name: "bash", provider: { executed: false },
+    id: "call_child_evidence",
+    type: "tool",
+    name: "bash",
+    provider: { executed: false },
     time: { created: 2100, completed: 2200 },
-    state: { status: "completed", input: { command: "check-evidence" }, outputPaths: [], structured: {},
-      content: [{ type: "text", text: Array.from({ length: 60 }, (_, i) => `Evidence line ${i}`).join("\n") }] },
+    state: {
+      status: "completed",
+      input: { command: "check-evidence" },
+      outputPaths: [],
+      structured: {},
+      content: [{ type: "text", text: Array.from({ length: 60 }, (_, i) => `Evidence line ${i}`).join("\n") }],
+    },
   })
   const { panel, editor } = await open(page, [user, answer], { busy: true, fontSize: 20 })
   await page.setViewportSize({ width: 1440, height: 740 })
@@ -236,15 +266,21 @@ test("child tool expansion reveals its bottom and shares the configured message 
   await trigger.click()
   const output = tool.locator(".web-tool-detail")
   await expect(output).toBeVisible()
-  await expect.poll(async () => {
-    const bounds = (await viewport.boundingBox())!
-    const body = (await output.boundingBox())!
-    return body.y + body.height - bounds.y - bounds.height
-  }).toBeLessThanOrEqual(-6)
+  await expect
+    .poll(async () => {
+      const bounds = (await viewport.boundingBox())!
+      const body = (await output.boundingBox())!
+      return body.y + body.height - bounds.y - bounds.height
+    })
+    .toBeLessThanOrEqual(-6)
   await expect(editor).toHaveText("Parent draft stays intact")
 })
 
-async function open(page: Page, messages: SessionMessage[], options: { busy?: boolean; recap?: string; fontSize?: number } = {}) {
+async function open(
+  page: Page,
+  messages: SessionMessage[],
+  options: { busy?: boolean; recap?: string; fontSize?: number } = {},
+) {
   const transport = await installSseTransport<unknown>(page, { server: fixture.serverKey })
   const child = {
     ...session(),
@@ -295,7 +331,11 @@ async function open(page: Page, messages: SessionMessage[], options: { busy?: bo
     localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [server] }))
     localStorage.setItem("stodex.global.dat:language", JSON.stringify({ locale: "en" }))
   }, fixture.serverKey)
-  if (options.fontSize) await page.addInitScript((size) => localStorage.setItem("settings.v3", JSON.stringify({ appearance: { messageFontSize: size } })), options.fontSize)
+  if (options.fontSize)
+    await page.addInitScript(
+      (size) => localStorage.setItem("settings.v3", JSON.stringify({ appearance: { messageFontSize: size } })),
+      options.fontSize,
+    )
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`)
   const editor = page.locator('[data-component="prompt-input"]')

@@ -21,7 +21,7 @@ export const SkillGroup = HttpApiGroup.make("server.skill")
       ),
     HttpApiEndpoint.patch("skill.updateMode", "/api/skill/mode", {
       query: LocationQuery,
-      payload: Schema.Struct({ name: Schema.String, mode: Skill.Mode }),
+      payload: Schema.Struct({ name: Schema.String, mode: Skill.Mode, scope: Schema.optional(Schema.Literals(["project", "global"])) }),
       success: Location.response(Schema.Array(Skill.Info)),
       error: [InvalidRequestError, UnknownError],
     })
@@ -29,7 +29,7 @@ export const SkillGroup = HttpApiGroup.make("server.skill")
       .annotateMerge(OpenApi.annotations({
         identifier: "v2.skill.updateMode",
         summary: "Change skill mode",
-        description: "Persist a skill's invocation mode for the requested project without restarting its sessions.",
+        description: "Set a user-wide default or a project override for skill invocation. The default write scope is project.",
       })),
   )
   .annotateMerge(

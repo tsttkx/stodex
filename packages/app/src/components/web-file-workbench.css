@@ -176,7 +176,7 @@
 }
 .web-file-actions-menu {
   min-width: 160px;
-  border-radius: 12px;
+  border-radius: var(--menu-surface-radius);
   padding: 5px;
 }
 .web-file-open-menu {

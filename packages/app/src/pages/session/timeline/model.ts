@@ -1,6 +1,7 @@
 import type { Message, UserMessage } from "@stodex-ai/sdk/v2"
 import { createMemo, createResource, onCleanup, untrack, type Accessor } from "solid-js"
 import { useServerSync } from "@/context/server-sync"
+import type { HistoryPageSize } from "@/context/session-v2-history"
 import { useSync } from "@/context/sync"
 import { same } from "@/utils/same"
 import { revertedMessageIDs } from "@/utils/session-revert"
@@ -69,7 +70,7 @@ export function createTimelineModel(input: {
     const id = input.sessionID()
     return id ? sync().session.history.loading(id) : false
   })
-  const loadOlder = async (options?: { count?: number; before?: () => void; after?: (done: boolean) => void }) => {
+  const loadOlder = async (options?: { count?: HistoryPageSize; before?: () => void; after?: (done: boolean) => void }) => {
     return loadOlderTimeline({
       sessionID: input.sessionID,
       more,

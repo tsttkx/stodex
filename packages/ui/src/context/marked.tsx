@@ -626,18 +626,18 @@ export const { use: useMarked, provider: MarkedProvider } = createSimpleContext(
     }
 
     return {
-      async parse(markdown: string, onLayout?: (html: string) => void): Promise<string> {
+      async parse(markdown: string, onLayout?: (html: string, complete: boolean) => void): Promise<string> {
         if (!onLayout) return jsParser.parse(markdown)
         const tokens = jsParser.lexer(markdown)
         const code: Token[] = []
         jsParser.walkTokens(tokens, (token) => {
           if (token.type === "code") code.push(token)
         })
-        if (!code.length) return jsParser.parser(tokens)
-
-        // Lay out the same token tree before the asynchronous language grammar is available.
         const layout = jsParser.parser(tokens)
-        onLayout(layout)
+        // Prose and tables already have their final HTML in this call. A cold
+        // transcript can mount them once, before the resource promise resolves.
+        onLayout(layout, code.length === 0)
+        if (!code.length) return layout
         try {
           await Promise.all(jsParser.walkTokens(code, jsParser.defaults.walkTokens!))
         } catch {

@@ -16,6 +16,46 @@ import {
 
 const code = Array.from({ length: 24 }, (_, i) => `int value_${i} = ${i};`).join("\n")
 
+test("rapid history reversals keep readable content in the viewport", async ({ page }) => {
+  await setupTimeline(page, { messages: historyMessages(160), settings: { newLayoutDesigns: true } })
+  const viewport = page.locator('[data-component="session-timeline"] .scroll-view__viewport')
+  await expect(viewport.locator('[data-timeline-row="bottom-spacer"]')).toBeInViewport()
+  await viewport.hover()
+  const monitor = await viewport.evaluateHandle(root => {
+    let frame = 0
+    let empty = 0
+    let samples = 0
+    const tick = () => {
+      const view = root.getBoundingClientRect()
+      const visible = [...root.querySelectorAll<HTMLElement>('[data-timeline-key]')].some(row => {
+        const rect = row.getBoundingClientRect()
+        if (rect.bottom <= view.top || rect.top >= view.bottom) return false
+        const content = row.firstElementChild
+        if (!content?.checkVisibility({ contentVisibilityAuto: true })) return false
+        const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT)
+        while (walker.nextNode()) {
+          if (!walker.currentNode.textContent?.trim()) continue
+          const range = document.createRange()
+          range.selectNodeContents(walker.currentNode)
+          const box = range.getBoundingClientRect()
+          if (box.height > 0 && box.top < view.bottom && box.bottom > view.top) return true
+        }
+        return false
+      })
+      samples++
+      if (!visible) empty++
+      frame = requestAnimationFrame(tick)
+    }
+    tick()
+    return () => { cancelAnimationFrame(frame); return { empty, samples } }
+  })
+  for (const delta of [-420, -1200, -700, 1200, -1500, 950, 3000])
+    for (let n = 0; n < 4; n++) await page.mouse.wheel(0, delta)
+  const result = await monitor.evaluate(stop => stop())
+  expect(result.samples).toBeGreaterThan(20)
+  expect(result.empty).toBe(0)
+})
+
 test("small wheel steps and reversals near the live end stay where the reader stops", async ({ page }) => {
   const live = textPart("prt_wheel_live", "Streaming reply")
   const timeline = await setupTimeline(page, { messages: [...historyMessages(60), userMessage(), assistantMessage([live], { completed: false })], settings: { newLayoutDesigns: true } })
@@ -329,7 +369,7 @@ test("several older rows resizing together keep the visible reply steady after w
 })
 
 for (const height of ["short", "one screen"] as const) {
-  test(`a ${height} history head keeps the latest reply in place while preparing the previous screen`, async ({ page }) => {
+  test(`a ${height} history head shows the latest reply while preparing the previous screen`, async ({ page }) => {
     const latest = height === "short"
       ? "Latest completed reply"
       : Array.from({ length: 21 }, (_, index) => `Paragraph ${index + 1} of the latest completed reply.`).join("\n\n")
@@ -360,7 +400,11 @@ for (const height of ["short", "one screen"] as const) {
       const reply = page.locator('[data-timeline-part-id="prt_recent_short"]')
       await expect(reply).toBeInViewport()
       await loading.promise
-      if (height === "one screen") {
+      if (height === "short") {
+        const gap = await page.locator('[data-timeline-row="UserMessage"]').first().evaluate(row =>
+          row.getBoundingClientRect().top - row.closest(".scroll-view__viewport")!.getBoundingClientRect().top)
+        expect(gap).toBeLessThanOrEqual(40)
+      } else {
         const screens = await reply.evaluate((node) => {
           const viewport = node.closest<HTMLElement>(".scroll-view__viewport")!
           const space = Number(viewport.closest<HTMLElement>("[data-history-space]")?.dataset.historySpace ?? 0)
@@ -380,7 +424,9 @@ for (const height of ["short", "one screen"] as const) {
         }
         return samples
       })
-      expect(Math.max(...positions.map(top => Math.abs(top - first)))).toBeLessThan(2)
+      if (height === "one screen") expect(Math.max(...positions.map(top => Math.abs(top - first)))).toBeLessThan(2)
+      await expect(reply).toBeInViewport()
+      await expect(page.locator('[data-timeline-row="bottom-spacer"]')).toBeInViewport()
       expect(pageSizes.filter(limit => limit !== 64)).toEqual([8])
       expect(pageSizes.filter(limit => limit === 64).length).toBeLessThanOrEqual(1)
     } finally {

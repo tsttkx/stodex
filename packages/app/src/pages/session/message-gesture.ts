@@ -1,4 +1,14 @@
 export const historyLoadDistance = 200
+// A native page counts provider steps, including steps folded into the same
+// visible tool group. Legacy pages count rendered messages and use a smaller batch.
+export function scrollHistoryPageSize(cursor?: string, viewport?: { height: number; contentHeight: number }) {
+  const sources = new URLSearchParams(cursor)
+  if (!sources.has("projected") || sources.has("legacy")) return 16
+  // A newly opened transcript has very little measured content. Mounting a
+  // full page of file cards and tables here competes with the first wheel.
+  if (viewport && viewport.height > 0 && viewport.contentHeight <= viewport.height * 6) return 8
+  return 64
+}
 export const historyPrefetchDistance = (viewportHeight: number) =>
   Math.max(historyLoadDistance, Math.min(1_440, Math.ceil(viewportHeight * 1.5)))
 

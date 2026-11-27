@@ -134,7 +134,7 @@ for (const destination of ["reopen", "experience"] as const)
     }
   })
 
-test("using another project's workflow prepares a draft in its owning project", async ({ request }, info) => {
+test("a personal workflow can start a new draft in the current project regardless of where it was created", async ({ request }, info) => {
   const setup = await native(info, request, "cross-project")
   try {
     const other = info.outputPath("other-project")
@@ -152,8 +152,8 @@ test("using another project's workflow prepares a draft in its owning project", 
     await composer.fill("甲项目草稿")
     const { workflows, item } = await openWorkflow(setup, request, other)
     const dialog = await openPreparation(workflows)
-    await expect(dialog.getByRole("combobox")).toHaveValue("new")
-    await expect(dialog.locator('option[value="current"]')).toHaveCount(0)
+    await expect(dialog.getByRole("combobox")).toHaveValue("current")
+    await dialog.getByRole("combobox").selectOption("new")
     await dialog.getByRole("textbox").fill("检查乙项目的交付")
     await dialog.getByRole("button", { name: "准备会话" }).click()
     await expect(composer).toContainText(item.id)
@@ -175,7 +175,7 @@ test("using another project's workflow prepares a draft in its owning project", 
           { key: setup.routeKey, windowID: setup.windowID },
         ),
       )
-      .toBe(other)
+      .toBe(setup.directory)
     const published = await request.get(`${setup.server.url}/web/workbench/workflow`, {
       headers: { ...setup.headers, "x-stodex-directory": other },
       params: { id: item.id },
