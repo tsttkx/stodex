@@ -122,7 +122,7 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
       if (rolesChanged) yield* agents.reload("global")
       if (modelsChanged) yield* providers.reload()
       const { Config } = yield* Effect.promise(() => import("@stodex-ai/core/config"))
-      const active = new Map((yield* RcMap.keys(locations.rcMap)).map(ref => [JSON.stringify([ref.directory, ref.workspaceID]), ref]))
+      const active = new Map(Array.from(yield* RcMap.keys(locations.rcMap), ref => [JSON.stringify([ref.directory, ref.workspaceID]), ref] as const))
       for (const key of pending.keys()) if (!active.has(key)) pending.delete(key)
       yield* Effect.forEach(active, ([key, ref]) => {
         const models = modelsChanged || pending.get(key)?.models === true
