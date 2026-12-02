@@ -5,6 +5,7 @@ import { createStore } from "solid-js/store"
 import type { DirectorySDK } from "@/context/sdk"
 import type { ServerSDK } from "@/context/server-sdk"
 import { Persist, persisted } from "@/utils/persist"
+import { conversationCanvasScope } from "./canvas-scope"
 
 export function canvasItemsKey(sdk: Pick<DirectorySDK, "scope">) {
   return [sdk.scope, "canvas-workflow-items"] as const
@@ -27,7 +28,7 @@ export async function loadCanvasItems(client: StodexClient, signal: AbortSignal)
 const isUnpublished = (item: WorkbenchSummary) => item.revision !== item.publishedRevision
 const unreadKey = (value: { id: string; revision: string }) => `${value.id}@${value.revision}`
 
-export function createCanvasActivity(sdk: DirectorySDK, server: ServerSDK) {
+export function createCanvasActivity(sdk: DirectorySDK, server: ServerSDK, sessionID: Accessor<string | undefined>) {
   const cache = useQueryClient()
   const items = useQuery(() => ({
     queryKey: canvasItemsKey(sdk),
@@ -69,8 +70,9 @@ export function createCanvasActivity(sdk: DirectorySDK, server: ServerSDK) {
   const mark = (key: string) => {
     if (!seenKeys().has(key)) setSeen("values", (keys) => [...keys, key])
   }
-  const runList = createMemo(() => runs.isSuccess ? runs.data : [])
-  const drafts = createMemo(() => itemList().filter(isUnpublished))
+  const scope = createMemo(() => conversationCanvasScope(itemList(), runs.isSuccess ? runs.data : [], sessionID()))
+  const runList = createMemo(() => scope().runs)
+  const drafts = createMemo(() => scope().items.filter(isUnpublished))
   const running = createMemo(() => runList().filter(ongoing))
   const finished = createMemo(() => runList().filter((run) => !ongoing(run)))
   const itemUnread = (item: WorkbenchSummary) => !templateKeys().has(unreadKey(item)) && !seenKeys().has(unreadKey(item))
@@ -79,7 +81,7 @@ export function createCanvasActivity(sdk: DirectorySDK, server: ServerSDK) {
     ...drafts().map((item) => item.id),
     ...running().flatMap((run) => run.canvas ? [run.canvas.itemID] : []),
   ]).size)
-  const unread = createMemo(() => itemList().some(itemUnread) || finished().some(runUnread))
+  const unread = createMemo(() => scope().items.some(itemUnread) || finished().some(runUnread))
 
   createEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -109,7 +111,7 @@ export function createCanvasActivity(sdk: DirectorySDK, server: ServerSDK) {
     drafts,
     running,
     finished,
-    items: itemList,
+    items: () => scope().items,
     runs: runList,
     count,
     unread,

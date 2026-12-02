@@ -7,6 +7,7 @@ import { Markdown } from "@stodex-ai/session-ui/markdown"
 import { WebLoading } from "../web-loading"
 import { useWebFileActions } from "../web-file-actions"
 import { useWorkbenchText } from "./copy"
+import { LibraryPanelResize } from "./library-panel-resize"
 
 const WebFilePreview = lazy(() => import("../web-file-preview"))
 
@@ -58,6 +59,7 @@ export function LibraryHistory(props: {
   })
   return (
     <aside class="wb-history-dock" aria-label={t("libraryHistory")}>
+      <LibraryPanelResize pane="history" />
       <div class="wb-history-actions">
         <button class="wb-secondary" type="button" onClick={props.onRestore}
           disabled={!older() || missing() || props.blocked || props.pending || !!props.error}>

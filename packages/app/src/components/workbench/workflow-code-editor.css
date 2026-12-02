@@ -1,0 +1,125 @@
+.wb-studio .wb-code-block {
+  position: relative;
+  inset: auto;
+  margin: 0;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: 1px solid var(--studio-line);
+  border-radius: 8px;
+  background: var(--studio-raised);
+  color: var(--studio-ink);
+  overflow: hidden;
+}
+.wb-code-block:focus-within { border-color: var(--studio-focus); }
+.wb-code-toolbar, .wb-code-assist, .wb-code-actions { display: flex; align-items: center; }
+.wb-code-toolbar {
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 6px 2px 9px;
+  min-height: 30px;
+  border-bottom: 1px solid var(--studio-line);
+  background: var(--studio-bg);
+}
+.wb-code-lang { position: relative; min-width: 0; }
+.wb-studio .wb-inspector .wb-code-lang select.wb-code-language {
+  display: block;
+  appearance: none;
+  width: auto;
+  field-sizing: content;
+  max-width: 100%;
+  min-height: 24px;
+  height: 24px;
+  padding: 0 16px 0 0;
+  margin: 0;
+  border: none;
+  box-shadow: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--studio-ink);
+  font-size: 11px;
+  font-weight: 650;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.wb-code-lang > span {
+  position: absolute;
+  inset-inline-end: 1px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+  font: 10px/5px system-ui;
+  color: var(--studio-label);
+}
+.wb-code-actions { gap: 2px; }
+.wb-studio .wb-inspector .wb-code-actions button {
+  display: grid; place-items: center; width: 24px; height: 24px; padding: 0;
+  border-radius: 4px; color: var(--studio-label);
+}
+.wb-code-actions button svg { width: 15px; height: 15px; }
+.wb-studio .wb-inspector .wb-code-actions button[data-action="assist-code"] { color: var(--icon-interactive-base); }
+.wb-studio .wb-inspector .wb-code-actions button:hover { background: var(--studio-tint); color: var(--studio-ink); }
+.wb-code-body {
+  display: flex; min-width: 0; overflow: hidden;
+  font: 12px/20px var(--font-family-mono, monospace);
+  background: var(--studio-raised);
+}
+.wb-code-gutter {
+  flex: none;
+  overflow: hidden;
+  text-align: end;
+  color: var(--studio-label);
+  border-inline-end: 1px solid var(--studio-line);
+  background: var(--studio-bg);
+  user-select: none;
+}
+.wb-code-gutter > div { padding: 6px 7px; }
+.wb-code-surface { position: relative; min-width: 0; flex: 1; }
+.wb-code-overlay { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.wb-code-ink, .wb-studio .wb-inspector textarea.wb-code-input {
+  margin: 0;
+  padding: 6px 8px;
+  font: inherit;
+  font-variant-ligatures: none;
+  letter-spacing: normal;
+  white-space: pre;
+  overflow-wrap: normal;
+  tab-size: 4;
+  text-align: start;
+}
+.wb-code-ink { width: max-content; }
+.wb-studio .wb-inspector textarea.wb-code-input {
+  display: block; position: absolute; inset: 0;
+  width: 100%; height: 100%; min-height: 0;
+  border: 0; border-radius: 0; resize: none;
+  outline: none; box-shadow: none;
+  color: transparent; caret-color: var(--studio-ink);
+  background: transparent; overflow: auto;
+}
+.wb-code-input::placeholder { color: var(--studio-label); opacity: .75; }
+.wb-code-input::selection { background: color-mix(in srgb, #4581ff 32%, transparent); color: transparent; }
+.wb-code-resize {
+  display: grid; place-items: center; height: 11px; cursor: ns-resize;
+  background: var(--studio-bg); touch-action: none; user-select: none;
+}
+.wb-code-resize span { width: 26px; height: 3px; border-radius: 3px; background: var(--studio-line); }
+.wb-code-resize:is(:hover,:focus-visible) span { background: var(--studio-label); }
+.wb-code-assist { gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--studio-line); }
+.wb-code-assist input { flex: 1; min-width: 0; }
+.wb-code-assist button { flex: none; padding: 3px 7px; }
+.wb-code-feedback { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+.wb-code-feedback[data-error="true"] { inset: 32px 6px auto auto; width: auto; height: auto; clip-path: none; color: var(--studio-ink); background: var(--studio-bg); padding: 2px 6px; }
+.wb-studio dialog.wb-code-block:modal {
+  position: fixed; inset: 0; margin: auto;
+  display: flex; flex-direction: column;
+  width: min(960px, 92vw); height: min(720px, 86vh);
+  box-shadow: 0 16px 48px #0003;
+}
+.wb-code-block:modal .wb-code-body { flex: 1; min-height: 0; }
+.wb-code-block::backdrop { background: #1118; }
+@media (forced-colors: active) {
+  .wb-code-overlay { visibility: hidden; }
+  .wb-studio .wb-inspector textarea.wb-code-input { color: CanvasText; caret-color: CanvasText; }
+}

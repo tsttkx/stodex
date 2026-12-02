@@ -1,4 +1,4 @@
-import { createEffect, createMemo, For, Show } from "solid-js"
+import { createEffect, createMemo, For, Show, type Accessor } from "solid-js"
 import { createStore } from "solid-js/store"
 import type { AssistantMessage, Message, ReasoningPart, TextPart, ToolPart } from "@stodex-ai/sdk/v2"
 import { MessageDivider, Part, partDefaultOpen, TextPartActions, type PartGroup } from "@stodex-ai/session-ui/message-part"
@@ -209,13 +209,18 @@ export function WebSubagentMessage(props: {
     return language.t("web.subagents.workDuration", { duration })
   }
   const getPart = (messageID: string, id: string) => props.processGroups.entries.get(partTextKey({ messageID, id }))
-  const renderStep = (group: PartGroup) => {
+  const renderStep = (current: Accessor<PartGroup>) => {
+    const group = current()
     if (group.type === "context") {
-      return <WebContextGroup
-        parts={group.refs.flatMap(ref => {
+      const parts = createMemo(() => {
+        const value = current()
+        return value.type === "context" ? value.refs.flatMap(ref => {
           const part = getPart(ref.messageID, ref.partID)
           return part?.type === "tool" ? [part] : []
-        })}
+        }) : []
+      })
+      return <WebContextGroup
+        parts={parts()}
         inline open={false} onOpenChange={() => {}}
         partOpen={part => toolOpen(partTextKey(part))}
         onPartOpenChange={(part, open) => setToolOpen(partTextKey(part), open)}

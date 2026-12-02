@@ -90,6 +90,9 @@ export const layer = Layer.effectDiscard(
           yield* updated(item.id, "change", target.directory)
           return item
         }
+        // Model-authored graphs must be executable before the tool reports a
+        // successful save. The editor's separate save route still accepts drafts.
+        if (input.data.kind === "workflow") yield* attempt(() => checkCanvasWorkflow(input))
         const conversation = yield* workbenchConversation(context.sessionID, location.directory)
         const target = yield* attempt(() => WorkbenchTools.writeTarget(global.data, location.directory, input.data.kind, input.id, input.copyFileToLibrary))
         const source = yield* attempt(() => WorkbenchTools.libraryCopySource(location.directory, input))
@@ -166,7 +169,7 @@ export const layer = Layer.effectDiscard(
           }),
         }), "read"),
         canvas_workflow_create: Tool.withPermission(Tool.make({
-          description: "Create a shared canvas workflow draft and record this conversation as its source. Provide title, description and graph. Shared resources and experience can be read with workspace_read. Saving does not run the workflow.",
+          description: "Create a reusable canvas workflow and record this conversation as its source. Provide title, description and a connected executable graph. Put user-varying requirements (for example story) in start.config.fields and reference them with {{n_start.story}}; do not hardcode the current story throughout the graph. LLM nodes handle scripts/plans using config.fields for structured output; media nodes use configured provider/model IDs and config.input or mediaInputs for references; Agent nodes execute authorized desktop/MCP/shell tools (including editing software) and can declare config.fields with typed media outputs {kind,path,name,mime}. Python/JavaScript Code nodes transform data in an isolated sandbox: source belongs in prompt, arguments in config.references; they cannot access the host filesystem, tools, shell or network. Connect every production stage and the final media to an output node. Saving validates the graph but does not execute it. When the user requested automatic creation and execution, next call canvas_workflow_run with the returned ID/revision and start-field args, then inspect status/result until completion. Do not execute production work in the host chat in place of those nodes or claim a saved draft has run.",
           searchHint: "create author visual workflow canvas",
           shouldDefer: true,
           input: Schema.Struct(CanvasFields),
@@ -174,7 +177,7 @@ export const layer = Layer.effectDiscard(
           execute: saveItem,
         }), "edit"),
         canvas_workflow_update: Tool.withPermission(Tool.make({
-          description: "Update a canvas workflow draft with the full edited graph and the expected revision from canvas_workflow_get. On conflict, read the latest graph and merge. Updating does not execute the graph.",
+          description: "Update a reusable canvas workflow with the full executable graph and the expected revision from canvas_workflow_get. Preserve start input fields, variable references and final output bindings. On conflict, read the latest graph and merge. Updating validates but does not execute the graph. For a user-requested end-to-end workflow, run the returned revision with canvas_workflow_run and inspect its status/result; do not replace node execution with ad hoc host-chat tool calls.",
           searchHint: "edit update visual workflow canvas",
           shouldDefer: true,
           input: Schema.Struct({ ...CanvasFields, id: Workbench.ID, expectedRevision: Schema.String }),

@@ -9,9 +9,10 @@ import { useSDK } from "@/context/sdk"
 import { useServerSDK } from "@/context/server-sdk"
 import { formatServerError } from "@/utils/server-errors"
 import { writeWebClipboard } from "@/utils/web-copy"
+import { downloadWebFile } from "../web-file-actions"
 import { useWorkflowText } from "./workflow-copy"
 import { WorkflowIcon } from "./workflow-nodes"
-import { requestWorkflowMedia, resultMedia, workflowPreviewURL, type WorkflowMedia } from "./workflow-media"
+import { downloadWorkflowMedia, requestWorkflowMedia, mediaResults, workflowPreviewURL, type WorkflowMedia } from "./workflow-media"
 import "./workflow-log-detail.css"
 
 const tabs = ["logInput", "logResult", "logDetails", "logTrace"] as const
@@ -23,13 +24,17 @@ function MediaPreview(props: { asset: WorkflowMedia; directory: string }) {
   const [source, setSource] = createSignal("")
   const [error, setError] = createSignal("")
   const [attempt, retry] = createSignal(0)
+  const [download, setDownload] = createStore({ busy: false, error: "" })
+  let mediaSignal: AbortSignal | undefined
   const previewKey = createMemo(() => JSON.stringify([server().scope, server().url, props.directory, props.asset.path, props.asset.name, attempt()]))
   createEffect(on(previewKey, () => {
     const controller = new AbortController()
+    mediaSignal = controller.signal
     onCleanup(() => controller.abort())
     const http = server().server.http
     setSource("")
     setError("")
+    setDownload({ busy: false, error: "" })
     void requestWorkflowMedia(http, props.directory, props.asset, controller.signal).then(data => {
       if (controller.signal.aborted) return
       const url = workflowPreviewURL(http.url, data)
@@ -39,6 +44,20 @@ function MediaPreview(props: { asset: WorkflowMedia; directory: string }) {
       if (!controller.signal.aborted) setError(formatServerError(cause, language.t))
     })
   }))
+  async function save() {
+    const signal = mediaSignal
+    if (!signal || signal.aborted || download.busy) return
+    const asset = props.asset
+    setDownload({ busy: true, error: "" })
+    try {
+      const blob = await downloadWorkflowMedia(server().server.http, props.directory, asset, signal)
+      if (!signal.aborted) downloadWebFile(blob, asset.name)
+    } catch (cause) {
+      if (!signal.aborted) setDownload("error", formatServerError(cause, language.t))
+    } finally {
+      if (!signal.aborted) setDownload("busy", false)
+    }
+  }
   return <figure class="wb-media-preview" data-media={props.asset.kind}>
     <div class="wb-media-stage">
       <Show when={source() && !error()} fallback={<div class="wb-media-preview-status">
@@ -46,7 +65,9 @@ function MediaPreview(props: { asset: WorkflowMedia; directory: string }) {
         <Show when={error()}><button type="button" onClick={() => retry(n => n + 1)}>{w("retryMedia")}</button></Show>
       </div>}>
         <Show when={props.asset.kind === "image"} fallback={
-          <video src={source()} controls preload="metadata" playsinline aria-label={props.asset.name} onError={() => setError(w("previewFailed"))} />
+          <Show when={props.asset.kind === "audio"} fallback={<video src={source()} controls preload="metadata" playsinline aria-label={props.asset.name} onError={() => setError(w("previewFailed"))} />}>
+            <audio src={source()} controls preload="metadata" aria-label={props.asset.name} onError={() => setError(w("previewFailed"))} />
+          </Show>
         }>
           <img src={source()} alt={props.asset.name} loading="lazy" onError={() => setError(w("previewFailed"))} />
         </Show>
@@ -55,11 +76,10 @@ function MediaPreview(props: { asset: WorkflowMedia; directory: string }) {
     <figcaption>
       <WorkflowIcon name={props.asset.kind === "image" ? "image-generation" : "video-generation"} />
       <span title={props.asset.path}>{props.asset.name}</span>
-      <Show when={source()}>{url =>
-        <a aria-label={w("downloadMedia") + " · " + props.asset.name} title={w("downloadMedia")} download={props.asset.name}
-          href={url() + "&download=1"}><WorkflowIcon name="download" /></a>
-      }</Show>
+      <button type="button" aria-label={w("downloadMedia") + " · " + props.asset.name} title={w("downloadMedia")}
+        disabled={download.busy} aria-busy={download.busy} onClick={() => void save()}><WorkflowIcon name="download" /></button>
     </figcaption>
+    <Show when={download.error}><p class="wb-media-preview-status" role="alert">{download.error}</p></Show>
   </figure>
 }
 
@@ -74,12 +94,14 @@ export function runTokens(run: DynamicWorkflowRunProgress) {
 
 function MediaOutput(props: { value?: unknown; text?: string; size?: number; title: string; empty: string; directory: string }) {
   const w = useWorkflowText()
-  const files = createMemo(() => resultMedia(props.value))
+  const batch = createMemo(() => mediaResults(props.value))
+  const files = () => batch().files
   const data = () => <JsonBlock title={props.title} value={props.text} size={props.size} empty={props.empty} />
   return <Show when={files().size} fallback={data()}>
     <div class="wb-media-results"><For each={[...files().keys()]}>{path =>
       <MediaPreview asset={files().get(path)!} directory={props.directory} />
     }</For></div>
+    <For each={batch().failures}>{error => <p class="wb-minimax-error" role="status">{w("imageField")} {error.index + 1} · {error.message}</p>}</For>
     <details class="wb-media-data"><summary>{w("outputData")}</summary>{data()}</details>
   </Show>
 }
@@ -170,7 +192,7 @@ export function WorkflowLogDetail(props: {
     retry: false,
     gcTime: 30_000,
   }))
-  const run = () => query.data ?? props.summary
+  const run = () => (query.isSuccess && query.data ? query.data : props.summary)
   const started = () => run().nodeTrace?.find((step) => step.kind === "start" && step.scope === "root")
   const output = createMemo(() => run().returnValue === undefined ? undefined : JSON.stringify(run().returnValue, null, 2))
   const empty = () => w(run().status === "running" ? "logPending" : "logNone")

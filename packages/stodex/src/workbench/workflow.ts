@@ -1,5 +1,6 @@
 import { Script } from "node:vm"
 import { Workbench } from "@stodex-ai/schema/workbench"
+import { MediaGeneration } from "@stodex-ai/schema/media-generation"
 import { Schema } from "effect"
 import { executeGraph, type WorkflowPlan } from "./workflow-runner"
 
@@ -137,10 +138,19 @@ function validateNode(node: Workbench.Node) {
   if (node.kind === "image-generation" || node.kind === "video-generation") {
     if (!config.model || !/^[^/\s]+\/\S+$/.test(config.model)) throw invalid("select a configured provider/model")
     if (!node.prompt.trim()) throw invalid("enter a generation prompt")
+    if ((config.input || config.imageSelector) && config.mediaInputs?.length) throw invalid("choose either a single image input or ordered media references")
+    if (config.input && config.imageSelector && config.input !== config.imageSelector)
+      throw invalid("choose one image input; input and imageSelector reference different values")
+    const modelID = config.model.slice(config.model.indexOf("/") + 1)
+    const roles = config.mediaInputs?.map(ref => ref.role) ?? (config.input || config.imageSelector ? [node.kind === "image-generation" ? "reference_image" as const : "first_frame" as const] : [])
+    if (MediaGeneration.miniMaxTask(modelID)) {
+      const problem = MediaGeneration.checkMiniMax(modelID, node.kind === "image-generation" ? "image" : "video", config.media ?? {}, roles, config.size, config.seconds)
+      if (problem) throw invalid(problem)
+    }
     if (config.size && !/^[1-9]\d{0,4}x[1-9]\d{0,4}$/.test(config.size)) throw invalid("enter the size as WIDTHxHEIGHT")
     if (config.seconds !== undefined && (node.kind !== "video-generation" || !Number.isInteger(config.seconds) || config.seconds < 1))
       throw invalid("enter a positive video duration in seconds")
-  }
+  } else if (config.effort !== undefined && (!config.effort.trim() || config.effort.length > 64)) throw invalid("choose a valid reasoning effort")
   if (config.maxTokens !== undefined && config.maxTokens < 1) throw invalid("enter a positive output token limit")
   if (config.retry?.enabled && (!["code", "llm"].includes(node.kind) || config.retry.maxRetries > 10 || config.retry.intervalMs > 5000))
     throw invalid("use up to 10 retries with an interval of up to 5,000 ms on Code or LLM nodes")
@@ -164,8 +174,8 @@ function validateNode(node: Workbench.Node) {
     throw invalid("use distinct names for up to 24 fields")
   if (node.kind === "extract" && !fields.length) throw invalid("add at least one output field")
   for (const field of fields) {
-    if ((field.type === "image" || field.type === "video") && node.kind !== "start" && node.kind !== "output")
-      throw invalid("use media fields on a Start or Output node")
+    if ((field.type === "image" || field.type === "video" || field.type === "audio") && !["start", "agent", "output"].includes(node.kind))
+      throw invalid("use media fields on a Start, Agent or Output node")
     if (field.widget && (field.type !== "string" || node.kind !== "start"))
       throw invalid("only text start fields have a text, paragraph or select control")
     if (field.widget === "select" && (!field.options?.length || field.options.some((value) => !value.trim()) ||
@@ -209,7 +219,7 @@ function validateNode(node: Workbench.Node) {
   const rules = [...branches.flatMap((branch) => branch.rules), ...(config.rules ?? []), ...(config.until ? [config.until] : [])]
   const refs = Object.entries(config.references ?? {})
   if (refs.some(([name]) => !validKey(name)) ||
-    [...refs.map(([, value]) => value), ...(config.input ? [config.input] : []), ...(config.outputSelector ? [config.outputSelector] : []), ...rules.map((rule) => rule.input)]
+    [...refs.map(([, value]) => value), ...(config.input ? [config.input] : []), ...(config.imageSelector ? [config.imageSelector] : []), ...(config.contextSelector ? [config.contextSelector] : []), ...(config.mediaInputs ?? []).map(ref => ref.source), ...(config.outputSelector ? [config.outputSelector] : []), ...rules.map((rule) => rule.input)]
       .some((value) => !reference.test(value))) throw invalid("choose a valid variable reference")
   if (rules.some((rule) => !["empty", "not-empty", "is-null", "not-null", "exists", "not-exists"].includes(rule.operator) && rule.value === undefined))
     throw invalid("enter a value for each comparison")
@@ -282,8 +292,17 @@ export function canvasRunGraph(source: string): Workbench.Workflow | undefined {
   return graph._tag === "Some" ? graph.value : undefined
 }
 
-export async function checkCanvasWorkflow(input: Pick<Workbench.Save, "title" | "description" | "data">) {
-  const compiled = compileWorkflow({ ...input, id: "draft", revision: "" })
-  const { parseScript } = await import("@stodex-ai/workflow-engine")
+export async function checkCanvasWorkflow(input: Pick<Workbench.Save, "title" | "description" | "data"> & { id?: string; revision?: string }, nodeID?: string) {
+  const compiled = compileWorkflow({ ...input, id: input.id ?? "draft", revision: input.revision ?? "" }, nodeID)
+  const { parseScript, validatePythonNode } = await import("@stodex-ai/workflow-engine")
   parseScript(compiled.source)
+  if (input.data.kind === "workflow") {
+    const selected = nodeID ? canvasRunGraph(compiled.source) ?? input.data : input.data
+    const nodes = [selected, ...Object.values(selected.scopes ?? {})].flatMap(graph => graph.nodes)
+    await Promise.all(nodes.filter(node => node.kind === "code" && node.config?.language === "python3")
+      .map(node => validatePythonNode(node.prompt).catch(error => {
+        throw new Error(`${node.title}: ${error instanceof Error ? error.message : String(error)}`)
+      })))
+  }
+  return compiled
 }

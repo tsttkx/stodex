@@ -103,6 +103,15 @@
 }
 .web-file-link > svg { width: 14px; height: 14px; flex: none; align-self: center; }
 .web-file-link:hover { text-decoration: underline; }
+.web-file-link:has(> code) {
+  font-family: var(--font-family-mono);
+  white-space: break-spaces;
+}
+.web-file-link.web-code-file-pending {
+  color: inherit;
+  cursor: text;
+  text-decoration: none;
+}
 .web-file-path-tooltip {
   z-index: 1000;
   max-width: min(560px, calc(100vw - 24px));

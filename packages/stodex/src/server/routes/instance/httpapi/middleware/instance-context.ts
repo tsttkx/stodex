@@ -57,7 +57,20 @@ function provideInstanceContext<E>(
     // The session PATCH handler checks the decoded payload before any mutation.
     const read = request.method === "GET"
     const sessionPatch = !route.workspaceID && request.method === "PATCH" && /^\/session\/ses_[\w-]+$/.test(url.pathname)
-    const ctx = yield* read && url.pathname === "/config/providers"
+    // Workbench storage/validation routes only need the resolved directory context,
+    // not a full project bootstrap (LSP/VCS/Snapshot/Plugin) which can stall on home dirs.
+    const workbenchPlacement = !route.workspaceID && (
+      url.pathname === "/web/workbench" ||
+      url.pathname === "/web/workbench/item" ||
+      url.pathname === "/web/workbench/workflow" ||
+      url.pathname === "/web/workbench/workflow/check" ||
+      url.pathname === "/web/workbench/workflow/runs" ||
+      url.pathname === "/web/workbench/library/initialize" ||
+      url.pathname === "/web/workbench/library/history" ||
+      url.pathname === "/web/workbench/library/item" ||
+      url.pathname === "/web/workbench/library/files"
+    )
+    const ctx = yield* (read && url.pathname === "/config/providers") || workbenchPlacement
       ? store.placement({ directory: route.directory })
       : sessionPatch || (read && !route.workspaceID && (
         ["/agent", "/permission", "/question", "/session/status", "/event",

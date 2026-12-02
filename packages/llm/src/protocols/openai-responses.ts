@@ -894,19 +894,43 @@ const onOutputItemDone = Effect.fn("OpenAIResponses.onOutputItemDone")(function*
     const tools = Object.hasOwn(state.tools, item.id)
       ? state.tools
       : ToolStream.start(state.tools, item.id, { id: item.call_id, name: item.name })
-    const result =
+    const result = yield* (
       item.arguments === undefined
-        ? yield* ToolStream.finish(ADAPTER, tools, item.id)
-        : yield* ToolStream.finishWithInput(ADAPTER, tools, item.id, item.arguments)
+        ? ToolStream.finish(ADAPTER, tools, item.id)
+        : ToolStream.finishWithInput(ADAPTER, tools, item.id, item.arguments)
+    ).pipe(Effect.catch((error) => {
+      // A completed function call with malformed arguments is a model mistake,
+      // not a broken transport. Keep sibling calls and let the model correct it.
+      if (error.reason._tag !== "InvalidProviderOutput") return Effect.fail(error)
+      const tool = tools[item.id!]!
+      const remaining = { ...tools }
+      delete remaining[item.id!]
+      return Effect.succeed({
+        tools: remaining,
+        events: [
+          LLMEvent.toolInputEnd({ id: tool.id, name: tool.name, providerMetadata: tool.providerMetadata }),
+          LLMEvent.toolError({
+            id: tool.id,
+            name: tool.name,
+            message: `${error.reason.message}. This call was not executed. Submit corrected JSON arguments to continue the task. Received: ${(error.reason.raw ?? "").slice(0, 4096)}`,
+            providerMetadata: tool.providerMetadata,
+          }),
+        ],
+      })
+    }))
     const events: LLMEvent[] = []
     const resultEvents = result.events ?? []
     const lifecycle = resultEvents.length ? Lifecycle.stepStart(state.lifecycle, events) : state.lifecycle
+    if (!Object.hasOwn(state.tools, item.id)) {
+      events.push(LLMEvent.toolInputStart({ id: item.call_id, name: item.name }))
+      if (item.arguments) events.push(LLMEvent.toolInputDelta({ id: item.call_id, name: item.name, text: item.arguments }))
+    }
     events.push(...resultEvents)
     return [
       {
         ...state,
         lifecycle,
-        hasFunctionCall: resultEvents.some(LLMEvent.is.toolCall) ? true : state.hasFunctionCall,
+        hasFunctionCall: resultEvents.some((event) => LLMEvent.is.toolCall(event) || LLMEvent.is.toolError(event)) ? true : state.hasFunctionCall,
         tools: result.tools,
       },
       events,

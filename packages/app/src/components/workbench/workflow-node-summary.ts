@@ -27,7 +27,7 @@ function fieldIcon(field: Workbench.Field) {
   if (field.widget === "select") return "chevrons-up-down" as const
   return ({
     string: "scan-text", number: "table-2", boolean: "circle-check", object: "code-xml",
-    array: "list", image: "image", video: "circle-play",
+    array: "list", image: "image", video: "circle-play", audio: "circle-play",
   } as const)[field.type]
 }
 
@@ -38,7 +38,7 @@ export function workflowNodeSummary(node: Workbench.Node, zh: boolean): NodeSumm
     for (const field of cfg.fields ?? []) {
       const type = zh ? {
         string: field.widget === "paragraph" ? "多行文本" : "文本", number: "数字", boolean: "布尔", object: "对象",
-        array: "数组", image: "图片", video: "视频",
+        array: "数组", image: "图片", video: "视频", audio: "音频",
       }[field.type] : field.type
       const required = field.required ? zh ? "必填" : "Required" : undefined
       rows.push({

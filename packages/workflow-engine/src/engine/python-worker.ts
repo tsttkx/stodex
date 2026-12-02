@@ -18,7 +18,10 @@ self.onmessage = async ({ data }) => {
     }
     const template = data.language === "jinja2"
     if (template) fs["/jinja.zip"] = { path: "/jinja.zip", mode: "binary", content: await Bun.file(jinja).bytes(), timestamps }
-    const program = template
+    const program = data.language === "python3-validate"
+      ? 'import ast, json\ntree = ast.parse(open("/source").read(), filename="<node>")\n' +
+        'assert any(isinstance(node, ast.FunctionDef) and node.name == "main" for node in tree.body), "Python nodes require def main(...); put source code in prompt and bind arguments in config.references"\nresult = True'
+      : template
       ? 'import sys, json\nsys.path.insert(0,"/jinja.zip")\nfrom jinja2.sandbox import SandboxedEnvironment\n' +
         'result = SandboxedEnvironment().from_string(open("/template").read()).render(**json.load(open("/inputs")))'
       : 'import json, base64\nnamespace = {"json": json, "base64": base64, "__name__": "__main__"}\nexec(compile(open("/source").read(), "<node>", "exec"), namespace)\n' +

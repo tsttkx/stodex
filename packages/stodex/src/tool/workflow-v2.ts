@@ -34,6 +34,7 @@ import { MessageID, SessionID } from "@/session/schema"
 import type { DynamicWorkflowHost } from "@/dynamic-workflow/runtime"
 import { VisualWorkflowLaunch } from "@/workbench/launch"
 import { makeWorkflowMediaTool } from "./workflow-media-v2"
+import { Catalog } from "@stodex-ai/core/catalog"
 import { workbenchConversations } from "@/workbench/conversation"
 import { Parameters } from "./workflow-schema"
 import type { WorkflowDefinition } from "./workflow"
@@ -47,7 +48,7 @@ type Input = {
 export const make = (input: Input) =>
   Effect.gen(function* () {
     const permission = yield* PermissionV2.Service
-    const mediaServices = yield* Effect.context<SessionV2.Service | SessionStore.Service | ToolRegistry.Service | PermissionV2.Service>()
+    const mediaServices = yield* Effect.context<SessionV2.Service | SessionStore.Service | ToolRegistry.Service | PermissionV2.Service | Catalog.Service>()
     const sessions = yield* SessionStore.Service
     const agents = yield* AgentV2.Service
     const database = yield* Database.Service
@@ -81,8 +82,15 @@ export const make = (input: Input) =>
             const bridge = yield* EffectBridge.make()
             const visual = yield* VisualWorkflowLaunch
             const conversationID = visual ? yield* workbenchConversation(context.sessionID, location.directory) : context.sessionID
-            const host: Pick<DynamicWorkflowHost, "task" | "notifyFinished" | "authorizeHttp" | "callMedia" | "readMedia" | "canvasConversationID"> = {
+            const host: Pick<DynamicWorkflowHost, "task" | "notifyFinished" | "authorizeHttp" | "callMedia" | "readMedia" | "verifyMedia" | "canvasConversationID"> = {
               callMedia: visual ? yield* makeWorkflowMediaTool(context).pipe(Effect.provide(mediaServices)) : undefined,
+              verifyMedia: visual ? async ref => {
+                const { registerWorkflowMedia } = await import("@/workbench/media")
+                return registerWorkflowMedia(location.directory, ref, file => bridge.promise((context.permissionSource ?? permission).assert({
+                  sessionID: context.sessionID, agent: context.agent, action: "read", resources: [file], save: [file],
+                  source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
+                }).pipe(Effect.provide(mediaServices))))
+              } : undefined,
               readMedia: visual ? async (ref, remaining, signal) => {
                 const { projectMedia } = await import("@/workbench/media")
                 const file = await projectMedia(location.directory, ref.path)
@@ -125,6 +133,11 @@ export const make = (input: Input) =>
                     const agent = AgentV2.ID.make(task.subagent_type)
                     if (!(yield* agents.get(agent))) return yield* Effect.die(`Unknown agent type: ${agent}`)
                     const requestedModel = childContext.extra?.dynamicWorkflowModel
+                    const requestedEffort =
+                      typeof childContext.extra?.dynamicWorkflowEffort === "string" &&
+                      childContext.extra.dynamicWorkflowEffort.trim()
+                        ? ModelV2.VariantID.make(childContext.extra.dynamicWorkflowEffort.trim())
+                        : undefined
                     const parsed =
                       typeof requestedModel === "string" && requestedModel.includes("/")
                         ? ModelV2.parse(requestedModel)
@@ -134,11 +147,19 @@ export const make = (input: Input) =>
                         ? {
                             providerID: parsed?.providerID ?? parentModel.providerID,
                             id: parsed?.modelID ?? ModelV2.ID.make(requestedModel),
+                            ...(requestedEffort ? { variant: requestedEffort } : {}),
                           }
-                        : undefined
+                        : requestedEffort
+                          ? {
+                              providerID: parentModel.providerID,
+                              id: parentModel.id,
+                              variant: requestedEffort,
+                            }
+                          : undefined
                     const budget = childContext.extra?.dynamicWorkflowMaxTokens
                     const metadata = {
                       dynamicWorkflow: {
+                        ...(visual ? { canvas: true } : {}),
                         workflowID: childContext.extra?.dynamicWorkflowID,
                         agentID: childContext.extra?.dynamicWorkflowAgentID,
                         attemptID: childContext.extra?.dynamicWorkflowAttemptID,
@@ -158,9 +179,14 @@ export const make = (input: Input) =>
                     })
                     const outcome = yield* spawn({
                       agent,
+                      // Canvas nodes receive their declared task and upstream values, not the host chat transcript.
+                      contextMode: visual ? "fresh" : undefined,
                       prompt: task.prompt,
                       files: Array.isArray(childContext.extra?.dynamicWorkflowImages) ? childContext.extra.dynamicWorkflowImages : undefined,
                       system: typeof childContext.extra?.dynamicWorkflowSystem === "string" ? childContext.extra.dynamicWorkflowSystem : undefined,
+                      format: childContext.extra?.dynamicWorkflowSchema ? {
+                        type: "json_schema", schema: childContext.extra.dynamicWorkflowSchema as Record<string, unknown>,
+                      } : undefined,
                       description: task.description,
                       model,
                       permissions: inherited,
@@ -216,6 +242,8 @@ export const make = (input: Input) =>
                       title: task.description,
                       metadata: { sessionId: result.taskID, worktree: result.worktree },
                       output: result.output,
+                      structured: last?.type === "assistant" ? last.structured : undefined,
+                      structuredExpected: !!childContext.extra?.dynamicWorkflowSchema,
                       error: last?.type === "assistant" ? last.error?.message : undefined,
                       usage: {
                         outputTokens: tokens ? tokens.output + tokens.reasoning : result.usage.output_tokens,
@@ -346,6 +374,7 @@ export const node = (input: Input) =>
     ),
     deps: [
       ToolRegistry.toolsNode,
+      Catalog.node,
       ToolRegistry.node,
       SessionV2.node,
       PermissionV2.node,

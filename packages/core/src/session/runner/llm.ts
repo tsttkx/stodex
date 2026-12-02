@@ -830,6 +830,8 @@ const layer = Layer.effect(
       const agent = observed ? observed.agent : yield* selectAgent(forkTranscript?.agent ?? session.agent)
       const ordinaryTask = yield* SessionAgentTask.latest(db, session.id)
       const workflow = session.metadata?.staticWorkflow !== undefined || session.metadata?.dynamicWorkflow !== undefined
+      const dynamic = session.metadata?.dynamicWorkflow
+      const canvas = typeof dynamic === "object" && dynamic !== null && "canvas" in dynamic && dynamic.canvas === true
       const ensured = !workflow &&
         !session.parentID &&
         session.metadata?.interactive === true &&
@@ -1049,11 +1051,15 @@ const layer = Layer.effect(
           model,
           toolMaterialization,
           subagentPolicy: ordinary ? subagentPolicy : undefined,
-          thinking: forkTranscript?.runtimeOptions ? forkTranscript.runtimeOptions.thinking : runtimeOptions.thinking,
+          thinking: forkTranscript?.runtimeOptions && (!session.model?.variant || (canvas && session.model.variant === "default"))
+            ? forkTranscript.runtimeOptions.thinking
+            : runtimeOptions.thinking,
           effort:
-            teamMember && forkTranscript?.runtimeOptions
-              ? forkTranscript.runtimeOptions.effort
-              : inherited?.runtimeOptions ? inherited.runtimeOptions.effort : runtimeOptions.effort,
+            session.model?.variant && (!canvas || session.model.variant !== "default")
+              ? runtimeOptions.effort
+              : (teamMember || canvas) && forkTranscript?.runtimeOptions
+                ? forkTranscript.runtimeOptions.effort
+                : inherited?.runtimeOptions ? inherited.runtimeOptions.effort : runtimeOptions.effort,
           promptCacheKey:
             inherited?.promptCacheKey ??
             (/^ses_[0-9a-f]{64}$/.test(session.id) ? session.id.slice(4) : session.id),
@@ -1270,6 +1276,12 @@ const layer = Layer.effect(
             toolUseContext: {
               ...inheritedCacheSafeParams.toolUseContext,
               model: prepared.cacheSafeParams.toolUseContext.model,
+              ...(session.model?.variant
+                ? {
+                    thinking: prepared.cacheSafeParams.toolUseContext.thinking,
+                    effort: prepared.cacheSafeParams.toolUseContext.effort,
+                  }
+                : {}),
               toolMaterialization: prepared.cacheSafeParams.toolUseContext.toolMaterialization,
             },
           }
@@ -1412,16 +1424,21 @@ const layer = Layer.effect(
             )
           }
           const isolate = yield* isolatedFork
+          const dynamic = spawn.metadata?.dynamicWorkflow
+          const canvas = typeof dynamic === "object" && dynamic !== null && "canvas" in dynamic && dynamic.canvas === true
           const fork = isolate(
             {
               id: childID,
               isolation: spawn.isolation,
               parent: session,
-              prompt: Prompt.make({ text: spawn.prompt, system: spawn.system, files: spawn.files }),
-              ...(memberSubagent ? { contextMode: "fresh" as const } : { teamMemberName: spawn.name }),
+              prompt: Prompt.make({ text: spawn.prompt, system: spawn.system, files: spawn.files, format: spawn.format }),
+              ...(memberSubagent ? { contextMode: "fresh" as const } : { contextMode: spawn.contextMode, teamMemberName: spawn.name }),
               cacheSafeParams: {
                 ...cacheSafeParams,
-                toolUseContext: { ...cacheSafeParams.toolUseContext, agent: childAgent },
+                toolUseContext: {
+                  ...cacheSafeParams.toolUseContext, agent: childAgent,
+                  ...(canvas ? { thinking: request.thinking, effort: request.effort } : {}),
+                },
                 forkContextMessages: [...cacheSafeParams.forkContextMessages],
               },
               querySource: `agent:builtin:${childAgent}`,
@@ -2399,6 +2416,7 @@ const layer = Layer.effect(
                 }
               }
               yield* publish(event)
+              if (event.type === "tool-error" && toolMaterialization && !singleResponse) needsContinuation = true
               if (event.type !== "tool-call" || event.providerExecuted) return
               if (!toolMaterialization) {
                 yield* withPublication(publisher.failUnsettledTools(singleResponse

@@ -38,9 +38,11 @@ export interface Input {
   readonly apiKey: string
   readonly apiFormat: "openai_chat" | "openai_responses" | "anthropic_messages"
   readonly model: string
+  readonly headers?: Readonly<Record<string, string>>
 }
 
 export interface Interface {
+  readonly list: (input: Input) => Effect.Effect<readonly ModelInfo[], Error>
   readonly lookup: (input: Input) => Effect.Effect<ModelInfo | undefined>
   readonly refresh: (input: Input) => Effect.Effect<void>
   readonly changes: Stream.Stream<string>
@@ -157,9 +159,9 @@ export const layerWith = (options: { ttl?: number; backoff?: number; timeout?: n
             visited.add(url.href)
             const response = yield* HttpClientRequest.get(url.href).pipe(
               HttpClientRequest.setHeaders(
-                input.apiFormat === "anthropic_messages"
-                  ? { "x-api-key": input.apiKey, "anthropic-version": "2023-06-01" }
-                  : { authorization: `Bearer ${input.apiKey}` },
+                { ...(input.apiFormat === "anthropic_messages" ? { "anthropic-version": "2023-06-01" } : {}),
+                  ...(input.apiKey ? input.apiFormat === "anthropic_messages" ? { "x-api-key": input.apiKey } : { authorization: `Bearer ${input.apiKey}` } : {}),
+                  ...input.headers },
               ),
               http.execute,
             )
@@ -222,6 +224,9 @@ export const layerWith = (options: { ttl?: number; backoff?: number; timeout?: n
       })
 
       return Service.of({
+        list: input => fetchModels(input).pipe(Effect.mapError(error => new Error(
+          error instanceof Error && /^Model discovery returned HTTP \d{3}$/.test(error.message)
+            ? error.message : "Could not read a complete model list from this endpoint."))),
         lookup: (input) =>
           Effect.gen(function* () {
             const entry = yield* load(key(input))

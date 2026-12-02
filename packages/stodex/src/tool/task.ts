@@ -551,10 +551,14 @@ export const TaskTool = Tool.define(
               Effect.orDie,
             )
         if (msg && msg.info.role !== "assistant") return yield* Effect.fail(new Error("Not an assistant message"))
+        const dynamicWorkflowEffort =
+          typeof ctx.extra?.dynamicWorkflowEffort === "string" && ctx.extra.dynamicWorkflowEffort.trim()
+            ? ctx.extra.dynamicWorkflowEffort.trim()
+            : undefined
         const variant =
+          dynamicWorkflowEffort ??
           (ctx.extra?.coordinatorVariant as SessionV1.Assistant["variant"] | undefined) ??
           (msg?.info.role === "assistant" ? msg.info.variant : undefined)
-
         const model =
           (typeof dynamicWorkflowModel === "string" && dynamicWorkflowModel && msg?.info.role === "assistant"
             ? dynamicWorkflowModel.includes("/")

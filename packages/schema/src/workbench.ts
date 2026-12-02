@@ -1,5 +1,6 @@
 import { Schema } from "effect"
 import { NonNegativeInt, optional } from "./schema"
+import { MediaGeneration } from "./media-generation"
 
 export const Kind = Schema.Literals(["page", "file", "folder", "space", "workflow", "experience"]).annotate({
   identifier: "Workbench.Kind",
@@ -38,7 +39,7 @@ export const Branch = Schema.Struct({
 })
 export const ValueType = Schema.Literals(["string", "number", "boolean", "object", "array"])
 export const MediaReference = Schema.Struct({
-  kind: Schema.Literals(["image", "video"]),
+  kind: Schema.Literals(["image", "video", "audio"]),
   path: Schema.String,
   name: Schema.String,
   mime: Schema.String,
@@ -48,7 +49,7 @@ export interface MediaReference extends Schema.Schema.Type<typeof MediaReference
 export interface Field extends Schema.Schema.Type<typeof Field> {}
 export const Field = Schema.Struct({
   name: Schema.String,
-  type: Schema.Literals(["string", "number", "boolean", "object", "array", "image", "video"]),
+  type: Schema.Literals(["string", "number", "boolean", "object", "array", "image", "video", "audio"]),
   required: Schema.Boolean,
   description: optional(Schema.String),
   label: optional(Schema.String),
@@ -118,8 +119,11 @@ export const NodeConfig = Schema.Struct({
   flatten: optional(Schema.Boolean),
   outputSelector: optional(Schema.String),
   model: optional(Schema.String),
+  effort: optional(Schema.String),
   size: optional(Schema.String),
   seconds: optional(NonNegativeInt),
+  media: optional(MediaGeneration.Options),
+  mediaInputs: optional(Schema.Array(MediaGeneration.Input)),
   systemPrompt: optional(Schema.String),
   contextSelector: optional(Schema.String),
   imageSelector: optional(Schema.String),

@@ -23,7 +23,7 @@ const portGap = 25
 const loopPadding = 24
 const canvasControl = ".wb-node-body, .wb-port, .wb-edge-hit, .wb-loop-add"
 const nextID = () => `n_${crypto.randomUUID()}`
-const bound = (value: number) => Math.min(20_000, Math.max(12, value))
+const bound = (value: number) => Math.min(20_000, Math.max(-20_000, value))
 type Point = { x: number; y: number }
 type NodeBox = Point & { width: number; height: number; child?: Point }
 type GraphLayout = { boxes: Map<string, NodeBox>; left: number; top: number; right: number; bottom: number }
@@ -38,6 +38,7 @@ export default function WorkflowEditor(props: {
   directory: string
   disabled: boolean
   readOnly?: boolean
+  reachedNodes?: ReadonlySet<string>
   inspectorHidden?: boolean
   returnPanelLabel?: string
   onInspect: () => void
@@ -46,7 +47,6 @@ export default function WorkflowEditor(props: {
   focused: boolean
   agents: Agent[]
   onChange: (value: Workbench.Workflow, group?: string) => void
-  onChat: (instructions: string) => void
   undo: () => void
   redo: () => void
   canUndo: boolean
@@ -55,6 +55,7 @@ export default function WorkflowEditor(props: {
   save: () => void
   run: () => void
   runStep: (node: Workbench.Node) => void
+  onEditCode?: (instructions: string) => void
   toggleFocus: () => void
 }) {
   const t = useWorkbenchText()
@@ -71,7 +72,6 @@ export default function WorkflowEditor(props: {
     menu: false,
     nodesMenu: true,
     search: "",
-    comment: "",
     error: "",
     viewport: { x: 0, y: 0, width: 0, height: 0 },
     connecting: undefined as { id: string; branch: string | undefined } | undefined,
@@ -152,8 +152,8 @@ export default function WorkflowEditor(props: {
         boxes,
         left: values.length ? Math.min(...values.map((box) => box.x)) : 0,
         top: values.length ? Math.min(...values.map((box) => box.y)) : 0,
-        right: Math.max(nodeWidth, ...values.map((box) => box.x + box.width)),
-        bottom: Math.max(60, ...values.map((box) => box.y + box.height)),
+        right: values.length ? Math.max(...values.map((box) => box.x + box.width)) : nodeWidth,
+        bottom: values.length ? Math.max(...values.map((box) => box.y + box.height)) : 60,
       }
       layouts.set(id, layout)
       return layout
@@ -176,8 +176,8 @@ export default function WorkflowEditor(props: {
     return boxes
   })
   const minimap = createMemo(() => ({
-    left: Math.min(0, -state.viewport.x / state.zoom),
-    top: Math.min(0, -state.viewport.y / state.zoom),
+    left: Math.min(bounds().left - 48, -state.viewport.x / state.zoom),
+    top: Math.min(bounds().top - 48, -state.viewport.y / state.zoom),
     right: Math.max(bounds().right + 48, (state.viewport.width - state.viewport.x) / state.zoom),
     bottom: Math.max(bounds().bottom + 48, (state.viewport.height - state.viewport.y) / state.zoom),
   }))
@@ -402,7 +402,7 @@ export default function WorkflowEditor(props: {
       }) })
       return
     }
-    if (pan && distance(pan.from, point(event)) > 3) {
+    if (pan && (dragged || distance(pan.from, point(event)) > 3)) {
       dragged = true
       return
     }
@@ -477,6 +477,10 @@ export default function WorkflowEditor(props: {
       }
       for (const node of canvas.nodes.filter(node => upstream.has(node.id))) {
         refs.set(node.id, node.kind === "image-generation" ? "image" : node.kind === "video-generation" ? "video" : undefined)
+        if (node.kind === "image-generation" && (node.config?.media?.count ?? 1) > 1) {
+          refs.set(node.id + ".images", "array")
+          for (let i = 0; i < node.config!.media!.count!; i++) refs.set(node.id + ".images." + i, "image")
+        }
         for (const field of node.config?.fields ?? []) {
           refs.set(node.id + "." + field.name, field.type)
           if (node.kind === "start" && index === scopes.length - 1) refs.set("task." + field.name, field.type)
@@ -595,6 +599,7 @@ export default function WorkflowEditor(props: {
       if (target?.closest(".wb-studio-run-panel, .wb-studio-run-history")) return
       const action = workflowShortcut(event)
       if (!action) return
+      if (action !== "save" && target?.closest("[data-workflow-code-editor]")) return
       const editable = target?.closest("input, textarea, select, [contenteditable]:not([contenteditable=false])")
       if (action === "escape" && !(state.menu || state.connecting || selection().size || state.edge || scope())) return
       if (action !== "save" && action !== "escape" && editable) return
@@ -665,6 +670,7 @@ export default function WorkflowEditor(props: {
       const summaryID = createUniqueId()
       return (
         <article class="wb-node" data-node-id={id} data-kind={item().kind} data-selected={selection().has(id)}
+          data-run-reached={props.reachedNodes?.has(id) || undefined}
           data-inline-loop={!!box()?.child || undefined}
           style={{
             left: `${box()?.x ?? 0}px`, top: `${box()?.y ?? 0}px`,
@@ -677,7 +683,7 @@ export default function WorkflowEditor(props: {
           <button class="wb-node-body" type="button" aria-pressed={selection().has(id)} aria-label={item().title}
             aria-describedby={summary().rows.length ? summaryID : undefined}
             onClick={(event) => {
-              if (!hand() && (event.detail === 0 || !dragged)) select(id)
+              if (event.detail === 0 || !dragged) select(id)
             }}
             onPointerDown={(event) => {
               if (props.disabled || state.connecting || event.button !== 0 || hand() || !event.isPrimary) return
@@ -728,7 +734,9 @@ export default function WorkflowEditor(props: {
               style={{ top: `${portTop + index() * portGap}px` }}
               aria-label={`${t("connect")} ${item().title} · ${portText(port)}`} disabled={props.disabled}
               data-connecting={state.connecting?.id === id && state.connecting.branch === port.id}
-              onPointerDown={() => set("connecting", { id, branch: port.id })}
+              onPointerDown={(event) => {
+                if (event.isPrimary && event.button === 0 && !hand()) set("connecting", { id, branch: port.id })
+              }}
               onClick={() => menu({ id, branch: port.id })}><Icon name="plus" /></button>
           )}</For>
           <Show when={box()?.child}>
@@ -788,7 +796,10 @@ export default function WorkflowEditor(props: {
               set("pan", { id: event.pointerId, from: at, origin: { x: state.viewport.x, y: state.viewport.y } })
             else if (!props.disabled && !state.connecting)
               set("marquee", { id: event.pointerId, scope: targetScope(event.target), from: at, to: { ...at } })
-            canvas.setPointerCapture(event.pointerId)
+            // Capturing on the card preserves its native click for a tap in hand mode.
+            // Movement still bubbles to the canvas and suppresses that click after a pan.
+            const capture = event.button === 0 && item && item.matches(".wb-node-body") ? item : canvas
+            capture.setPointerCapture(event.pointerId)
           }}
           onPointerMove={(event) => {
             const at = point(event)
@@ -804,6 +815,8 @@ export default function WorkflowEditor(props: {
             }
             const pan = state.pan
             if (pan?.id === event.pointerId) {
+              if (!dragged && distance(pan.from, at) <= 3) return
+              dragged = true
               set("viewport", { x: pan.origin.x + at.x - pan.from.x, y: pan.origin.y + at.y - pan.from.y })
               return
             }
@@ -923,16 +936,6 @@ export default function WorkflowEditor(props: {
               </Show>
             </div>
           </div>
-          <form class="wb-canvas-chat" onSubmit={(event) => {
-            event.preventDefault()
-            if (state.comment.trim()) props.onChat(state.comment.trim())
-          }}>
-            <input aria-label={t("graphEdit")} placeholder={t("graphEditPlaceholder")} value={state.comment}
-              onInput={(event) => set("comment", event.currentTarget.value)} />
-            <button type="submit" class="wb-primary" disabled={!state.comment.trim() || props.disabled} aria-label={t("graphEdit")}>
-              <WorkflowIcon name="send" />
-            </button>
-          </form>
         </div>
       </div>
       <Show when={selected()}>
@@ -952,8 +955,9 @@ export default function WorkflowEditor(props: {
                 onClick={() => props.runStep(item())}><WorkflowIcon name="play" /></button>
               <button type="button" title={t("cancel")} aria-label={t("cancel")} onClick={() => set("selected", "")}><Icon name="close" /></button>
             </header>
+            <div class="wb-inspector-scroll">
             <fieldset disabled={props.disabled}>
-              <WorkflowNodeConfig node={item()} disabled={props.disabled} directory={props.directory} agents={props.agents} variables={variables()} onChange={edit}
+              <WorkflowNodeConfig node={item()} disabled={props.disabled} directory={props.directory} agents={props.agents} variables={variables()} onChange={edit} onEditCode={props.onEditCode}
                 startID={graph().nodes.find(candidate => candidate.kind === "start")?.id}
                 variableLabel={reference => {
                   const [id, ...path] = reference.split(".")
@@ -995,21 +999,23 @@ export default function WorkflowEditor(props: {
                 </section>
               </Show>
               <Show when={item().kind !== "start"}>
-                <details class="wb-predecessors">
+                <details class="wb-predecessors wb-inspector-section">
                   <summary>{t("inputs")}</summary>
-                  <For each={graph().nodes.filter((node) => node.id !== item().id && node.kind !== "output")}>
-                    {(node) => <For each={workflowPorts(node)}>{(port) => (
-                      <label>
-                        <input type="checkbox" checked={graph().edges.some((edge) =>
-                          edge.source === node.id && edge.target === item().id && edge.branch === port.id)}
-                          onChange={(event) => {
-                            if (event.currentTarget.checked) event.currentTarget.checked = link(node.id, item().id, port.id)
-                            else disconnect({ source: node.id, target: item().id, branch: port.id })
-                          }} />
-                        <span>{node.title} {port.id ? `· ${portText(port)}` : ""}</span>
-                      </label>
-                    )}</For>}
-                  </For>
+                  <div class="wb-inspector-section-body wb-predecessors-list">
+                    <For each={graph().nodes.filter((node) => node.id !== item().id && node.kind !== "output")}>
+                      {(node) => <For each={workflowPorts(node)}>{(port) => (
+                        <label>
+                          <input type="checkbox" checked={graph().edges.some((edge) =>
+                            edge.source === node.id && edge.target === item().id && edge.branch === port.id)}
+                            onChange={(event) => {
+                              if (event.currentTarget.checked) event.currentTarget.checked = link(node.id, item().id, port.id)
+                              else disconnect({ source: node.id, target: item().id, branch: port.id })
+                            }} />
+                          <span>{node.title} {port.id ? `· ${portText(port)}` : ""}</span>
+                        </label>
+                      )}</For>}
+                    </For>
+                  </div>
                 </details>
               </Show>
               <Show when={state.error}><p class="wb-help" data-error="true" role="alert">{state.error}</p></Show>
@@ -1017,6 +1023,7 @@ export default function WorkflowEditor(props: {
                 <button type="button" class="wb-remove-node" onClick={() => remove(new Set([item().id]))}>{t("removeNode")}</button>
               </Show>
             </fieldset>
+            </div>
           </aside>
         )}
       </Show>

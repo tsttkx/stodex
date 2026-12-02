@@ -5,7 +5,10 @@ import { Effect, Schema } from "effect"
 import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../runtime-api"
-import { ProviderAuthApiError } from "../groups/provider"
+import { DiscoverProvider, ProviderAuthApiError } from "../groups/provider"
+import { ModelDiscovery } from "@stodex-ai/core/model-discovery"
+import { ConfigModelAPI } from "@stodex-ai/core/config/model-api"
+import { Config } from "@/config/config"
 import { ProviderV2 } from "@stodex-ai/core/provider"
 import { noStoreCredentialResponse } from "@stodex-ai/server/credential-response"
 
@@ -33,6 +36,46 @@ export const providerHandlers = HttpApiBuilder.group(InstanceHttpApi, "provider"
   Effect.gen(function* () {
     const provider = yield* Provider.Service
     const svc = yield* ProviderAuth.Service
+    const discovery = yield* ModelDiscovery.Service
+    const config = yield* Config.Service
+
+    const discover = Effect.fn("ProviderHttpApi.discover")(function* (ctx: { payload: typeof DiscoverProvider.Type }) {
+      yield* noStoreCredentialResponse
+      const input = ctx.payload
+      const bad = (message: string) => new ProviderAuthApiError({ name: "BadRequest", data: { message } })
+      if (input.providerID && input.headers)
+        return yield* bad("Custom headers can only be supplied for a new connection.")
+      const configs = input.providerID ? yield* config.getGlobal() : undefined
+      const saved = input.providerID ? configs?.provider?.[input.providerID] : undefined
+      const legacy = configs?.models?.find(item => ConfigModelAPI.providerID(item) === input.providerID)
+      const active = input.providerID ? (yield* provider.list())[input.providerID] : undefined
+      const sample = Object.values(active?.models ?? {})[0]
+      const configuredBase = saved?.options?.baseURL ?? saved?.api
+      const activeBase = active?.options.baseURL ?? sample?.api.url
+      const savedBase = legacy?.baseUrl ?? configuredBase ?? activeBase
+      const baseUrl = input.baseURL ?? savedBase
+      const url = typeof baseUrl === "string" ? URL.parse(baseUrl) : null
+      if (!url || !["https:", "http:"].includes(url.protocol) || url.username || url.password || url.hash || url.search)
+        return yield* Effect.fail(bad("Enter a valid provider Base URL."))
+      const matchesOrigin = (base: unknown) => typeof base === "string" && URL.parse(base)?.origin === url.origin
+      const sameOrigin = matchesOrigin(savedBase)
+      const suppliedKey = input.apiKey?.trim()
+      if (input.providerID && !sameOrigin && !suppliedKey)
+        return yield* bad("Enter a new API key for the changed provider Base URL.")
+      const npm = saved?.npm ?? sample?.api.npm
+      const apiFormat = input.apiFormat ?? legacy?.apiFormat ?? (npm === "@ai-sdk/anthropic" ? "anthropic_messages" : "openai_chat")
+      // Older profiles may define the same ID at different origins in the two configuration formats.
+      const options = sameOrigin && matchesOrigin(configuredBase ?? savedBase) ? saved?.options : undefined
+      const connected = sameOrigin && matchesOrigin(activeBase ?? savedBase) ? active : undefined
+      const storedKey = [sameOrigin ? legacy?.apiKey : undefined, options?.apiKey, connected?.options.apiKey, connected?.key]
+        .find((value): value is string => typeof value === "string" && !!value.trim())
+      const custom = input.headers ?? options?.headers ?? connected?.options.headers
+      const headers = Object.fromEntries(Object.entries(custom ?? {}).filter((pair): pair is [string, string] =>
+        typeof pair[1] === "string" && !(suppliedKey && ["authorization", "x-api-key"].includes(pair[0].toLowerCase())),
+      ))
+      return yield* discovery.list({ baseUrl: url.href, apiKey: suppliedKey || storedKey?.trim() || "", apiFormat, model: "", headers })
+        .pipe(Effect.mapError(error => bad(error.message)))
+    })
 
     const list = Effect.fn("ProviderHttpApi.list")(function* () {
       yield* noStoreCredentialResponse
@@ -92,6 +135,7 @@ export const providerHandlers = HttpApiBuilder.group(InstanceHttpApi, "provider"
 
     return handlers
       .handle("list", list)
+      .handle("discover", discover)
       .handle("auth", auth)
       .handleRaw("authorize", authorizeRaw)
       .handle("callback", callback)

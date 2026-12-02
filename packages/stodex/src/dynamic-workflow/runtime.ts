@@ -44,6 +44,8 @@ type WorkflowTask = {
     title: string
     metadata: Record<string, unknown>
     output: string
+    structured?: unknown
+    structuredExpected?: boolean
     error?: string
     errorReason?: "worktree-failed" | "runagent-threw"
     usage?: { outputTokens: number; tokenCount?: number; toolCount: number; model?: string; sessionId?: string }
@@ -60,6 +62,7 @@ export type DynamicWorkflowHost = {
   authorizeHttp?: (request: { runId: string; method: string; url: string }, signal: AbortSignal) => Promise<void>
   callMedia?: WorkflowMediaTool
   readMedia?: (file: Workbench.MediaReference, remaining: number, signal: AbortSignal) => Promise<string>
+  verifyMedia?: (file: Workbench.MediaReference) => Promise<Workbench.MediaReference>
   publishUpdated: (runId: string) => void
   notifyFinished: (run: DynamicWorkflowRunProgress, message: string) => void
 }
@@ -561,7 +564,7 @@ function makeStodexAdapter(): AgentAdapter {
         ? [
             params.prompt,
             "",
-            "Return exactly one JSON object and no surrounding prose. It must satisfy this JSON Schema:",
+            "Provide the final result using StructuredOutput when available; otherwise return exactly one complete JSON object, with no surrounding prose. The result must satisfy this JSON Schema:",
             JSON.stringify(params.schema),
           ].join("\n")
         : params.prompt
@@ -588,9 +591,11 @@ function makeStodexAdapter(): AgentAdapter {
                 dynamicWorkflowHostSessionID: host.context.sessionID,
                 dynamicWorkflowInteractive: host.interactive,
                 dynamicWorkflowModel: params.model,
+                dynamicWorkflowEffort: params.effort,
                 dynamicWorkflowSystem: params.systemPrompt,
                 dynamicWorkflowImages: params.images ? await workflowImages(params.images, host.readMedia, controller.signal) : undefined,
                 dynamicWorkflowSampling: params.sampling,
+                dynamicWorkflowSchema: params.schema,
                 dynamicWorkflowIsolation: params.isolation,
                 dynamicWorkflowMaxTokens: params.maxTokens,
                 dynamicWorkflowAllowedTools: normalizeAllowedTools(params.allowedTools),
@@ -611,7 +616,9 @@ function makeStodexAdapter(): AgentAdapter {
                   usage: { outputTokens: taskResult.usage.outputTokens },
                   ...agentMetadata(taskResult.usage),
                 }
-              return agentResult(params, taskText(taskResult.output), taskResult.usage)
+              return agentResult(params, taskText(taskResult.output), taskResult.usage, {
+                value: taskResult.structured, required: taskResult.structuredExpected, verifyMedia: host.verifyMedia,
+              })
             }
             const sessionId =
               typeof taskResult.metadata.sessionId === "string" ? taskResult.metadata.sessionId : undefined
@@ -645,7 +652,7 @@ function makeStodexAdapter(): AgentAdapter {
               toolCount: tools.length,
               model,
               sessionId,
-            })
+            }, { value: taskResult.structured, required: taskResult.structuredExpected, verifyMedia: host.verifyMedia })
           },
           (error): AgentRunResult => {
             if (context.signal.aborted) throw new WorkflowAbortedError()
@@ -671,9 +678,10 @@ async function agentResult(
   params: AgentRunParams,
   text: string,
   usage: { outputTokens: number; tokenCount?: number; toolCount: number; model?: string; sessionId?: string },
+  structured?: { value?: unknown; required?: boolean; verifyMedia?: DynamicWorkflowHost["verifyMedia"] },
 ): Promise<AgentRunResult> {
   const metadata = { usage: { outputTokens: usage.outputTokens }, ...agentMetadata(usage) }
-  if (text.trim().length === 0) {
+  if (text.trim().length === 0 && structured?.value === undefined) {
     return {
       kind: "dead",
       reason: "no-structured-output",
@@ -688,12 +696,13 @@ async function agentResult(
       ...metadata,
     }
   }
-  const output = findJsonObject(text)
-  if (!output) {
+  const decoded = Schema.decodeUnknownOption(Schema.UnknownFromJsonString)(text.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n?```$/i, "$1"))
+  const output = structured?.required ? structured.value : decoded._tag === "Some" ? decoded.value : undefined
+  if (typeof output !== "object" || output === null || Array.isArray(output)) {
     return {
       kind: "dead",
       reason: "no-structured-output",
-      detail: text.slice(0, 200),
+      detail: structured?.required ? "Agent did not provide its declared StructuredOutput result" : "Return one complete JSON object matching the declared output fields",
       ...metadata,
     }
   }
@@ -708,7 +717,21 @@ async function agentResult(
         ...metadata,
       }
     }
-    return { kind: "ok", output, ...metadata }
+    if (!structured?.verifyMedia) return { kind: "ok", output, ...metadata }
+    const verifyMedia = structured.verifyMedia
+    const { Workbench } = await import("@stodex-ai/schema/workbench")
+    const verify = async (value: unknown): Promise<unknown> => {
+      if (Schema.is(Workbench.MediaReference)(value)) {
+        return verifyMedia(value)
+      }
+      if (Array.isArray(value)) return Promise.all(value.map(verify))
+      if (typeof value === "object" && value !== null)
+        return Object.fromEntries(await Promise.all(Object.entries(value).map(async ([key, entry]) => [key, await verify(entry)])))
+      return value
+    }
+    return { kind: "ok", output: Object.fromEntries(await Promise.all(
+      Object.entries(output).map(async ([key, value]) => [key, await verify(value)]),
+    )), ...metadata }
   } catch (error) {
     // Schema compilation happens after provider work; its failure must retain known spend and child identity.
     return {
@@ -823,48 +846,6 @@ async function writeSourceHash(directory: string, runId: string, sourceHash: str
 
 function taskText(output: string) {
   return output.match(/<task_result>\r?\n?([\s\S]*?)\r?\n?<\/task_result>/)?.[1]?.trim() ?? output
-}
-
-function findJsonObject(text: string): Record<string, unknown> | undefined {
-  const candidates = [
-    ...[...text.matchAll(/```[\t ]*[a-zA-Z0-9_-]*\s*\n([\s\S]*?)\n?```/g)].map((match) => match[1] ?? ""),
-    ...balancedObjects(text),
-  ]
-  return candidates
-    .map((candidate) => {
-      try {
-        const value: unknown = JSON.parse(candidate.trim())
-        return typeof value === "object" && value !== null && !Array.isArray(value) ? value : undefined
-      } catch {
-        return
-      }
-    })
-    .find((value): value is Record<string, unknown> => value !== undefined)
-}
-
-function balancedObjects(text: string) {
-  return [...text.matchAll(/{/g)].flatMap((match) => {
-    const start = match.index ?? 0
-    const end = matchingBrace(text, start)
-    return end < 0 ? [] : [text.slice(start, end + 1)]
-  })
-}
-
-function matchingBrace(text: string, start: number) {
-  let depth = 0
-  let quoted = false
-  for (let index = start; index < text.length; index++) {
-    const character = text[index]
-    if (quoted && character === "\\") {
-      index++
-      continue
-    }
-    if (character === '"') quoted = !quoted
-    if (quoted) continue
-    if (character === "{") depth++
-    if (character === "}" && --depth === 0) return index
-  }
-  return -1
 }
 
 function formatReturnValue(value: unknown) {

@@ -100,7 +100,7 @@ export async function executeGraph(
     for (const field of schema) {
       const actual = get(resolved, field.name)
       if (actual === undefined && !field.required) continue
-      const media = field.type === "image" || field.type === "video"
+      const media = field.type === "image" || field.type === "video" || field.type === "audio"
       if (media ? !isMedia(actual, field.type) : fieldType(actual) !== field.type)
         throw new Error(`${label} "${field.name}" must be ${field.type}`)
       if (field.maxLength !== undefined && typeof actual === "string" && actual.length > field.maxLength)
@@ -110,7 +110,7 @@ export async function executeGraph(
     }
     return resolved
   }
-  function isMedia(value: unknown, kind: "image" | "video") {
+  function isMedia(value: unknown, kind: "image" | "video" | "audio") {
     const mime = get(value, "mime")
     return get(value, "kind") === kind && typeof mime === "string" && mime.startsWith(kind + "/") &&
       typeof get(value, "path") === "string" && !!get(value, "path") && typeof get(value, "name") === "string"
@@ -259,6 +259,7 @@ export async function executeGraph(
         phase,
         traceAddress: address,
         ...(config.model ? { model: config.model } : {}),
+        ...(config.effort ? { effort: config.effort } : {}),
         ...(config.systemPrompt ? { systemPrompt: render(config.systemPrompt, context, inputs) } : {}),
         ...(config.sampling ? { sampling: config.sampling } : {}),
         ...(images ? { images } : {}),
@@ -282,21 +283,39 @@ export async function executeGraph(
       case "image-generation":
       case "video-generation": {
         if (!host.media) throw new Error("Media generation requires a visual workflow launch")
-        const reference = config.input ? input() : undefined
-        if (config.input && !isMedia(reference, "image")) throw new Error("Select an image from a preceding node")
+        // Older authored graphs used the model image selector for generated media.
+        // Keep that reference rather than silently turning image-to-video into text-to-video.
+        const source = config.input ?? config.imageSelector
+        const reference = source ? read(context, source) : undefined
+        if (source && !isMedia(reference, "image")) throw new Error("Select an image from a preceding node")
+        const references = config.mediaInputs?.map(ref => {
+          const asset = read(context, ref.source)
+          const kind = ref.role === "reference_video" ? "video" : ref.role === "reference_audio" ? "audio" : "image"
+          if (typeof asset !== "string" && !isMedia(asset, kind)) throw new Error("Missing " + kind + " reference: " + ref.source)
+          return { role: ref.role, asset }
+        })
         const request = { kind: node.kind === "image-generation" ? "image" : "video", model: config.model, title: node.title,
           prompt: prompt(), ...(reference ? { reference } : {}), ...(config.size ? { size: config.size } : {}),
+          ...(references?.length ? { references } : {}), ...(config.media ? { media: config.media } : {}),
           ...(config.seconds ? { seconds: config.seconds } : {}) }
         record(request)
         return { value: await host.media(address, request) }
       }
-      case "agent": return { value: await model(withContext()) }
+      case "agent":
       case "llm": {
         const declared = config.fields ?? []
         const schema = declared.length ? outputSchema(Object.fromEntries(declared.map((field) => [field.name, {
-          type: field.type, description: field.description, ...(field.type === "array" ? { items: {} } : {}),
+          description: [field.description, ...(["image", "video", "audio"].includes(field.type)
+            ? ["Return the actual exported file inside the current project, with its project-relative path, filename and matching MIME type. The workflow verifies and registers it for downstream nodes. Missing or invalid files fail validation."] : [])].filter(Boolean).join(" "),
+          ...(["image", "video", "audio"].includes(field.type) ? {
+            type: "object", required: ["kind", "path", "name", "mime"],
+            properties: { kind: { type: "string", const: field.type }, path: { type: "string", minLength: 1 },
+              name: { type: "string", minLength: 1 }, mime: { type: "string", pattern: "^" + field.type + "/" } },
+          } : { type: field.type, ...(field.type === "array" ? { items: {} } : {}) }),
         }])), declared.filter((field) => field.required).map((field) => field.name)) : undefined
-        const result = await model(withContext(), [], schema)
+        // Agent nodes retain authorized tools, while LLM nodes are text-only. Both
+        // use the engine's structured-output contract; prose is never parsed as JSON.
+        const result = await model(withContext(), node.kind === "llm" ? [] : undefined, schema)
         return { value: declared.length ? fields(result, declared, "Output") : result }
       }
       case "condition": {

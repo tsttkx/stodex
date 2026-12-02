@@ -121,6 +121,8 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
   const teamMember = team && ordinaryAgent
   const contextMode = teamMember ? "fresh" : input.contextMode
   const fresh = contextMode === "fresh"
+  const dynamic = input.metadata?.dynamicWorkflow
+  const canvas = typeof dynamic === "object" && dynamic !== null && "canvas" in dynamic && dynamic.canvas === true
   const placement = input.location ?? input.parent.location
   const agent = input.agent ? yield* agents.get(input.agent) : undefined
   const catalog =
@@ -172,7 +174,7 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
             fork: contextMode === "fork",
             available: catalog ? yield* catalog.model.available() : undefined,
           })
-        : input.model ?? (fresh ? agent?.model : undefined) ?? input.parent.model,
+        : input.model ?? (fresh && !canvas ? agent?.model : undefined) ?? input.parent.model,
     cost: 0,
     tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
     permission: permissions.map((rule) => ({
@@ -206,7 +208,7 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
         toolNames: input.cacheSafeParams.toolUseContext.toolMaterialization?.definitions.map((tool) => tool.name),
         toolDefinitions: input.contextMode === "fork" ? input.cacheSafeParams.toolUseContext.toolMaterialization?.definitions : undefined,
         runtimeOptions:
-          fresh && !teamMember
+          fresh && !teamMember && !canvas
             ? { thinking: input.cacheSafeParams.toolUseContext.thinking }
             : {
               thinking: input.cacheSafeParams.toolUseContext.thinking,

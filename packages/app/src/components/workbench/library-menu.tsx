@@ -27,7 +27,7 @@ export function LibraryMenu(props: {
         </Show>
         <MenuV2.Separator />
         <MenuV2.Item disabled={props.disabled} onSelect={() => props.onAction("trash")}>
-          <WorkbenchIcon name="trash" size={16} />{t("libraryTrashItem")}
+          <WorkbenchIcon name="trash" size={16} />{t(props.rootOnly ? "libraryDeleteSpace" : "libraryTrashItem")}
         </MenuV2.Item>
       </Show>
     </>

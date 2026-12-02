@@ -21,6 +21,7 @@ export type AgentRunParams = {
   /** JSON Schema; when provided, agent returns a validated object instead of text. */
   schema?: object
   model?: string
+  effort?: string
   systemPrompt?: string
   images?: ({ name?: string; mime: string; base64: string } |
     { kind: "image" | "video"; name: string; mime: string; path: string; bytes?: number })[]

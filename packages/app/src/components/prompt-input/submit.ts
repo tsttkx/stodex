@@ -184,13 +184,17 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
     model: { ...input.draft.model, variant: input.draft.variant },
   }
 
-  const add = () =>
+  const add = () => {
+    // Admission does not start another turn. Busy-session input becomes visible
+    // only when the runner promotes it after the current provider/tool boundary.
+    if (input.web && !input.optimisticBusy) return
     destination.optimistic.add({
       directory: input.draft.sessionDirectory,
       sessionID: input.draft.sessionID,
       message,
       parts: optimisticParts,
     })
+  }
 
   const remove = () => {
     destination.optimistic.remove({
@@ -834,6 +838,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
 
     const submittedContext = context.filter((item) => item.type === "workspace" || !!item.comment?.trim())
     const messageID = Identifier.ascending("message")
+    const optimisticBusy = sessionDirectory === projectDirectory && !input.working()
 
     const removeOptimisticMessage = () => {
       currentSync.session.optimistic.remove({
@@ -912,7 +917,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       serverSync: currentServerSync,
       draft,
       messageID,
-      optimisticBusy: sessionDirectory === projectDirectory,
+      optimisticBusy,
       before: waitForWorktree,
       web: isWebInterface(platform)
         ? {
@@ -951,7 +956,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
         })
         return
       }
-      if (sessionDirectory === projectDirectory) {
+      if (optimisticBusy) {
         currentSync.set("session_status", session.id, { type: "idle" })
       }
       showToast({

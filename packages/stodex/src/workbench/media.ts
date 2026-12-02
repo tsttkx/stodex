@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto"
 import { link, lstat, mkdir, open, realpath, unlink } from "node:fs/promises"
 import path from "node:path"
+import type { Workbench } from "@stodex-ai/schema/workbench"
 
 const formats: Record<string, string> = {
   ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif",
   ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime",
+  ".heif": "image/heif", ".heic": "image/heic", ".wav": "audio/wav", ".mp3": "audio/mpeg",
 }
 const previewTickets = new Map<string, { directory: string; file: string; expires: number; modified: number; size: number; name: string }>()
 
@@ -32,6 +34,10 @@ function matchesSignature(mime: string, bytes: Buffer) {
     case "image/jpeg": return bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255
     case "image/gif": return text.startsWith("GIF87a") || text.startsWith("GIF89a")
     case "image/webp": return text.startsWith("RIFF") && text.slice(8, 12) === "WEBP"
+    case "audio/wav": return text.startsWith("RIFF") && text.slice(8, 12) === "WAVE"
+    case "audio/mpeg": return text.startsWith("ID3") || bytes[0] === 255 && (bytes[1] & 224) === 224
+    case "image/heif":
+    case "image/heic": return text.slice(4, 8) === "ftyp" && /^(?:hei[cf]|he[iv][cx]|mi[fs]1|msf1)$/.test(text.slice(8, 12))
     case "video/webm": return bytes.subarray(0, 4).equals(Buffer.from("1a45dfa3", "hex"))
     default: return text.slice(4, 8) === "ftyp"
   }
@@ -40,9 +46,9 @@ function matchesSignature(mime: string, bytes: Buffer) {
 export async function importWorkflowMedia(directory: string, name: string, body: ReadableStream<Uint8Array> | null, length: number) {
   const ext = path.extname(name).toLowerCase()
   const mime = formats[ext]
-  if (!mime || !body) throw new Error("Choose a supported image or video file")
-  const kind = mime.startsWith("image/") ? "image" as const : "video" as const
-  const max = kind === "image" ? 25_000_000 : 512 * 1024 * 1024
+  if (!mime || !body) throw new Error("Choose a supported image, video or audio file")
+  const kind = mime.startsWith("image/") ? "image" as const : mime.startsWith("audio/") ? "audio" as const : "video" as const
+  const max = kind === "image" ? 64 * 1024 * 1024 : kind === "audio" ? 15_000_000 : 512 * 1024 * 1024
   if (length > max) throw new Error("Selected media file is too large")
   const folder = await workflowMediaDirectory(directory)
   const id = randomUUID()
@@ -90,6 +96,39 @@ export async function projectMedia(directory: string, input: string) {
   const info = await lstat(resolved)
   if (!info.isFile() || info.nlink !== 1) throw new Error("Workflow media file is unavailable")
   return { file: resolved, size: info.size, modified: info.mtimeMs, mime: formats[path.extname(file).toLowerCase()] }
+}
+
+/** A structured agent result is not proof that a media file was actually produced. */
+export async function verifyWorkflowMedia(directory: string, ref: { path: string; mime: string; kind: string }) {
+  const file = await projectMedia(directory, ref.path)
+  if (!file.size || file.mime !== ref.mime || !file.mime.startsWith(ref.kind + "/"))
+    throw new Error("The agent's media output does not match an existing project artifact")
+  const bytes = Buffer.from(await Bun.file(file.file).slice(0, 16).arrayBuffer())
+  if (!matchesSignature(file.mime, bytes)) throw new Error("The agent's media output has invalid file contents")
+}
+
+/** Register a real editor export without requiring an application-specific export directory. */
+export async function registerWorkflowMedia(directory: string, ref: Workbench.MediaReference, authorize: (file: string) => Promise<void>) {
+  const root = await realpath(directory)
+  const file = path.resolve(root, ref.path)
+  const relative = path.relative(root, file)
+  if (!relative || relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative))
+    throw new Error("The agent's media output must be inside the current project")
+  if (path.relative(file, await realpath(file)) !== "") throw new Error("Linked workflow media is unavailable")
+  const info = await lstat(file)
+  if (!info.isFile() || info.nlink !== 1 || !info.size || formats[path.extname(file).toLowerCase()] !== ref.mime || !ref.mime.startsWith(ref.kind + "/"))
+    throw new Error("The agent's media output does not match an existing project artifact")
+  await authorize(file)
+  if (relative.replaceAll("\\", "/").startsWith(".stodex/workflow-media/")) {
+    await verifyWorkflowMedia(root, ref)
+    return { ...ref, path: relative.replaceAll("\\", "/"), bytes: info.size }
+  }
+  // Copy exports into the same managed storage used by generated media, so the
+  // existing preview/download route and later nodes consume a durable reference.
+  const result = await importWorkflowMedia(root, path.basename(file), Bun.file(file).stream(), info.size)
+  const latest = await lstat(file)
+  if (latest.size !== info.size || latest.mtimeMs !== info.mtimeMs) throw new Error("The editor export changed while registering it")
+  return { ...result, name: displayName(ref.name, file) }
 }
 
 export async function previewWorkflowMedia(directory: string, input: string, name?: string) {

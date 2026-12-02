@@ -60,8 +60,9 @@ export const relaunchDynamicWorkflow = (sessionID: SessionSchema.ID, input: Work
             {
               id: childID,
               isolation: spawn.isolation,
+              contextMode: spawn.contextMode,
               parent,
-              prompt: Prompt.make({ text: spawn.prompt, system: spawn.system, files: spawn.files }),
+              prompt: Prompt.make({ text: spawn.prompt, system: spawn.system, files: spawn.files, format: spawn.format }),
               cacheSafeParams: { ...cache, toolUseContext: { ...cache.toolUseContext, agent } },
               querySource: `agent:builtin:${agent}`,
               forkLabel: spawn.description,

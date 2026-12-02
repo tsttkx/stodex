@@ -27,7 +27,7 @@ export function WorkflowSourceSelect(props: {
     key === ":custom" ? w("customMediaSource") : props.sourceLabel(key)
   return <div class="wb-source-select">
     <SelectV2 class="wb-node-select" aria-label={props.label} options={[...(props.optional ? [":none"] : []), ...options(), ":custom"]}
-      placeholder={props.label} current={selected()} label={label} disabled={props.disabled} onSelect={key => {
+      placeholder={props.label} current={selected()} label={label} disabled={props.disabled} allowDuplicateSelectionEvents={false} onSelect={key => {
         if (!key || props.disabled) return
         setEditing(key === ":custom" ? props.node : "")
         if (key !== ":custom") props.onChange(key === ":none" ? "" : key)

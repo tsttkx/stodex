@@ -186,7 +186,7 @@ export const make = Effect.fn("OrdinaryTask.make")(function* (runner: {
         toolCallID: spawn.toolCallID,
         ...(spawn.messageSenderSessionID ? { senderSessionID: spawn.messageSenderSessionID } : {}),
       },
-      prompt: Prompt.make({ text: spawn.prompt }),
+      prompt: Prompt.make({ text: spawn.prompt, system: spawn.system, files: spawn.files, format: spawn.format }),
       delivery: "steer" as const,
       guard: spawn.authorization,
     }

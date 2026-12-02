@@ -5,19 +5,20 @@ import { authTokenFromCredentials } from "@/utils/server"
 export type WorkflowMedia = Workbench.MediaReference
 
 const formats = {
-  image: ["image/png", "image/jpeg", "image/webp", "image/gif"],
+  image: ["image/png", "image/jpeg", "image/webp", "image/gif", "image/heic", "image/heif"],
+  audio: ["audio/mpeg", "audio/wav", "audio/x-wav"],
   video: ["video/mp4", "video/webm", "video/quicktime"],
 }
 
 export function acceptsMedia(kind: WorkflowMedia["kind"], file: File) {
   if (formats[kind].includes(file.type)) return true
   if (file.type && file.type !== "application/octet-stream") return false
-  return (kind === "image" ? /\.(png|jpe?g|webp|gif)$/i : /\.(mp4|webm|mov)$/i).test(file.name)
+  return (kind === "image" ? /\.(png|jpe?g|webp|gif|heic|heif)$/i : kind === "audio" ? /\.(mp3|wav)$/i : /\.(mp4|webm|mov)$/i).test(file.name)
 }
 
 export function isWorkflowMedia(value: unknown): value is WorkflowMedia {
   if (!value || typeof value !== "object") return false
-  return "kind" in value && (value.kind === "image" || value.kind === "video")
+  return "kind" in value && (value.kind === "image" || value.kind === "video" || value.kind === "audio")
     && "mime" in value && typeof value.mime === "string" && formats[value.kind].includes(value.mime)
     && "name" in value && typeof value.name === "string"
     && "path" in value && typeof value.path === "string" && !!value.path
@@ -25,10 +26,22 @@ export function isWorkflowMedia(value: unknown): value is WorkflowMedia {
 }
 
 export function resultMedia(value: unknown) {
+  return mediaResults(value).files
+}
+
+export function mediaResults(value: unknown) {
   const files = new Map<string, WorkflowMedia>()
+  const failures = new Map<string, { index: number; message: string }>()
   const visit = (item: unknown) => {
     if (isWorkflowMedia(item)) {
       files.set(item.path, item)
+      if ("images" in item && Array.isArray(item.images)) {
+        item.images.forEach(visit)
+        if ("errors" in item && Array.isArray(item.errors)) for (const error of item.errors) {
+          if (error && Number.isInteger(error.index) && error.index >= 0 && typeof error.message === "string")
+            failures.set(item.path + ":" + error.index, { index: error.index, message: error.message })
+        }
+      }
       return
     }
     if (item && typeof item === "object") Object.values(item).forEach(visit)
@@ -42,7 +55,7 @@ export function resultMedia(value: unknown) {
   } else {
     visit(value)
   }
-  return files
+  return { files, failures: [...failures.values()] }
 }
 
 export async function requestWorkflowMedia(server: ServerConnection.HttpBase, directory: string, source: File | WorkflowMedia, signal: AbortSignal) {
@@ -72,4 +85,18 @@ export function workflowPreviewURL(server: string, response: unknown) {
   if (url.origin !== base.origin || url.username || url.password || !url.searchParams.get("ticket")) return
   if (url.pathname === "/web/workbench/media/play") url.pathname = path
   if (url.pathname === path) return url.href
+}
+
+export async function downloadWorkflowMedia(server: ServerConnection.HttpBase, directory: string, asset: WorkflowMedia, signal: AbortSignal) {
+  // A result can stay open longer than its preview ticket is valid.
+  const ticket = await requestWorkflowMedia(server, directory, asset, signal)
+  const source = workflowPreviewURL(server.url, ticket)
+  if (!source) throw new Error("Invalid workflow media ticket")
+  const url = new URL(source)
+  url.searchParams.set("download", "1")
+  const response = await fetch(url, { credentials: "omit", redirect: "error", signal })
+  if (response.status !== 200) throw new Error(`HTTP ${response.status}`)
+  const type = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase()
+  if (!type || !formats[asset.kind].includes(type)) throw new Error("Unexpected workflow media type")
+  return response.blob()
 }

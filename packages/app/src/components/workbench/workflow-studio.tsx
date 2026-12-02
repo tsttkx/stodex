@@ -53,6 +53,7 @@ export default function WorkflowStudio(props: {
   onUse: () => void
   onOpenConversation: (sessionID: string | undefined) => void
   onBack: () => void
+  onDelete: (trigger: HTMLElement) => void
 }) {
   const sdk = useSDK()()
   const server = useServerSDK()
@@ -91,7 +92,7 @@ export default function WorkflowStudio(props: {
     enabled: !!id(), retry: false, staleTime: 3000,
     queryFn: async ({ signal }) => (await sdk.client.workbench.publication({ id: id()! }, { signal, throwOnError: true })).data,
   }))
-  const published = () => publication.isPending ? undefined : publication.data
+  const published = () => publication.isSuccess ? publication.data : undefined
   const activityKey = () => [server().scope, "studio-workflow-history", id()]
   const activity = useQuery<DynamicWorkflowRunProgress[]>(() => ({
     queryKey: activityKey(),
@@ -107,7 +108,7 @@ export default function WorkflowStudio(props: {
       return response.data.runs
     },
   }))
-  const runs = () => activity.data ?? []
+  const runs = () => activity.isSuccess ? activity.data : []
   const runIndex = createMemo(() => new Map(runs().map(run => [run.runId, run])))
   const selection = (getID: () => string) => createMemo<DynamicWorkflowRunProgress | undefined>(previous => {
     const key = getID()
@@ -115,6 +116,8 @@ export default function WorkflowStudio(props: {
   })
   const selected = selection(() => state.runID)
   const selectedTest = selection(() => state.testRunID)
+  const reachedNodes = createMemo(() => new Set(selectedTest()?.nodeTrace
+    ?.filter(step => step.status !== "skipped").map(step => step.node)))
   const runTitles = createMemo(() => {
     const counts = { draft: 0, published: 0 }
     return new Map([...runs()].reverse().map(run => {
@@ -242,7 +245,7 @@ export default function WorkflowStudio(props: {
     return [[field.name, JSON.parse(value)]]
   }))
   const upload = async (field: Workbench.Field, file?: File) => {
-    if (!file || working() || (field.type !== "video" && field.type !== "image")) return
+    if (!file || working() || (field.type !== "video" && field.type !== "image" && field.type !== "audio")) return
     const project = runtime()
     set({ action: "upload:" + field.name, error: "" })
     try {
@@ -348,9 +351,9 @@ export default function WorkflowStudio(props: {
       onSnapshot={(snapshot) => cache.setQueryData<DynamicWorkflowRunProgress[]>(activityKey(), list => {
         const previous = list?.find(item => item.runId === snapshot.runId)
         if (!previous || Number(snapshot.updatedAt) < Number(previous.updatedAt)) return list
-        if (snapshot.updatedAt === previous.updatedAt && snapshot.status === previous.status && snapshot.paused === previous.paused) return list
         return list?.map(item => item === previous
-          ? { ...item, status: snapshot.status, updatedAt: snapshot.updatedAt, agents: snapshot.agents, paused: snapshot.paused }
+          ? { ...item, status: snapshot.status, updatedAt: snapshot.updatedAt, agents: snapshot.agents, paused: snapshot.paused,
+              nodeTrace: snapshot.nodeTrace?.map(({ input, output, ...metadata }) => metadata) }
           : item)
       })}
       stamp={stamp} openChat={props.onOpenConversation} stop={() => control(run())}
@@ -392,8 +395,8 @@ export default function WorkflowStudio(props: {
               return isWorkflowMedia(file) && file.kind === field.type ? file : undefined
             } catch { return undefined }
           }
-          if (field.type === "image" || field.type === "video") {
-            const choose = () => w(field.type === "image" ? "chooseImage" : "chooseVideo")
+          if (field.type === "image" || field.type === "video" || field.type === "audio") {
+            const choose = () => w(field.type === "image" ? "chooseImage" : field.type === "video" ? "chooseVideo" : "chooseAudio")
             const label = createUniqueId()
             return <div class="wb-media-field">
               <span id={label}>{field.label || field.name}{field.required ? " *" : ""}</span>
@@ -404,7 +407,7 @@ export default function WorkflowStudio(props: {
                   <WorkflowIcon name="upload" />
                   <input type="file" aria-label={choose()} aria-describedby={label} disabled={working()}
                     required={field.required && !selectedFile()}
-                    accept={field.type === "image" ? "image/png,image/jpeg,image/webp,image/gif" : "video/mp4,video/webm,video/quicktime,.mov"}
+                    accept={field.type === "image" ? "image/png,image/jpeg,image/webp,image/gif,.heic,.heif" : field.type === "audio" ? "audio/mpeg,audio/wav,.mp3,.wav" : "video/mp4,video/webm,video/quicktime,.mov"}
                     onChange={event => {
                       const input = event.currentTarget
                       const file = input.files?.[0]
@@ -488,6 +491,10 @@ export default function WorkflowStudio(props: {
             </button>
           )}</For>
         </nav>
+        <button type="button" class="wb-studio-remove" disabled={working()} aria-label={t("deleteWorkflow")} title={t("deleteWorkflow")}
+          onClick={event => props.onDelete(event.currentTarget)}>
+          <WorkbenchIcon name="trash" size={16} /><span>{t("deleteWorkflow")}</span>
+        </button>
         <button type="button" class="wb-studio-collapse" onClick={() => set("collapsed", !state.collapsed)}
           aria-pressed={state.collapsed} title={w(state.collapsed ? "expandNavigation" : "collapseNavigation")}
           aria-label={w(state.collapsed ? "expandNavigation" : "collapseNavigation")}>
@@ -495,10 +502,10 @@ export default function WorkflowStudio(props: {
         </button>
       </aside>
       <div class="wb-studio-main">
-        <header class="wb-studio-toolbar" hidden={state.view === "logs"}>
+        <header class="wb-studio-toolbar" hidden={state.view !== "editor"}>
           <div class="wb-studio-status">
             <Show when={historical()} fallback={<>
-            <span role="status" data-dirty={props.dirty}>
+            <span role="status" data-dirty={props.dirty} data-saving={props.saving || undefined}>
               {props.saving ? t("saving") : props.dirty ? t("unsaved") : props.savedAt ? `${t("saved")} · ${stamp(props.savedAt)}` : t("saved")}
             </span>
             <Show when={props.savedAt && !props.dirty}><span class="wb-autosave-label">{w("autoSaved")}</span></Show>
@@ -566,10 +573,12 @@ export default function WorkflowStudio(props: {
         <div class="wb-studio-editor" data-run-panel={showRunPanel()} hidden={state.view !== "editor"}>
           <div class="wb-studio-edit-canvas" hidden={historical()}>
           <WorkflowEditor value={graph()} directory={props.runDirectory} agents={props.agents} disabled={working()} focused={state.canvasFocus}
+            onEditCode={props.onChat}
+            reachedNodes={reachedNodes()}
             inspectorHidden={showRunPanel()} returnPanelLabel={runPanelLabel()}
             onInspect={() => set("inspectingNode", true)} onLeaveInspector={() => { if (!historical()) set("inspectingNode", false) }}
             active={state.view === "editor" && !historical() && (!state.sheet || state.sheet === "run") && !dialog.active}
-            onChange={(data, group) => revise({ data }, group)} onChat={props.onChat} undo={undo} redo={redo}
+            onChange={(data, group) => revise({ data }, group)} undo={undo} redo={redo}
             canUndo={state.before.length > 0} canRedo={state.after.length > 0} history={() => open("history")}
             save={() => { if (props.dirty) void props.onSave() }} run={() => open("run")}
             runStep={(node) => {
@@ -600,14 +609,15 @@ export default function WorkflowStudio(props: {
           </div>
           <Show when={historical()}>
             <div class="wb-studio-review-canvas">
-              <Show when={archivedGraph.data} fallback={<p class="wb-studio-review-empty" role="status">
+              <Show when={archivedGraph.isSuccess ? archivedGraph.data : undefined} fallback={<p class="wb-studio-review-empty" role="status">
                 {archivedGraph.isFetching ? t("loading") : w("missingRunGraph")}
               </p>}>
                 {(graph) => <WorkflowEditor value={graph()} directory={directoryOf(selectedTest())} agents={props.agents} disabled readOnly focused={false}
+                  reachedNodes={reachedNodes()}
                   inspectorHidden={showRunPanel()} returnPanelLabel={runPanelLabel()}
                   onInspect={() => set("inspectingNode", true)} onLeaveInspector={() => set("inspectingNode", false)}
                   active={!state.runHistory && !dialog.active}
-                  onChange={() => undefined} onChat={() => undefined} undo={() => undefined} redo={() => undefined}
+                  onChange={() => undefined} undo={() => undefined} redo={() => undefined}
                   canUndo={false} canRedo={false} history={() => undefined} save={() => undefined}
                   run={() => undefined} runStep={() => undefined} toggleFocus={() => undefined} />}
               </Show>

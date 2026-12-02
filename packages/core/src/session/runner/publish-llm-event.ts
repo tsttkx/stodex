@@ -414,7 +414,8 @@ export const createLLMEventPublisher = (events: EventV2.Interface, input: Input)
       }
       case "tool-error": {
         const tool = tools.get(event.id)
-        if (!tool?.called) return yield* Effect.die(`Tool error before call: ${event.id}`)
+        // Invalid completed JSON input can fail before local tool dispatch.
+        if (!tool || (!tool.called && !tool.inputEnded)) return yield* Effect.die(`Tool error before input completed: ${event.id}`)
         if (tool.name !== event.name)
           return yield* Effect.die(`Tool error name changed for ${event.id}: ${tool.name} -> ${event.name}`)
         if (tool.settled) return yield* Effect.die(`Duplicate tool error: ${event.id}`)

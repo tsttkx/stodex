@@ -77,6 +77,12 @@
   max-width: min(220px, 100%);
   border: 1px solid var(--wb-line);
 }
+.wb-workbook-footer > strong {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .wb-workbook-footer > select:focus-visible { outline: 1px solid var(--border-focus); }
 .wb-workbook-range button { width: 25px; height: 25px; border-radius: 5px; }
 
@@ -103,6 +109,10 @@
 .wb-workbook-formatbar button:is(:hover, [aria-expanded="true"]):not(:disabled) { background: var(--wb-tint); }
 .wb-workbook-formatbar button[aria-pressed="true"] { background: var(--wb-selected); color: var(--text-interactive-base); }
 .wb-workbook-formatbar button:disabled { opacity: .42; }
+@container (max-width: 600px) {
+  .wb-workbook-formatbar { gap: 1px; padding-inline: 8px; }
+  .wb-workbook-formatbar button { gap: 3px; padding-inline: 4px; }
+}
 .wb-cell-address { min-width: 40px; margin-right: 4px; padding-right: 6px; color: var(--wb-muted); border-right: 1px solid var(--wb-line); }
 .wb-fill-swatch, .wb-border-glyph { display: inline-block; width: 15px; height: 15px; border: 1px solid currentColor; border-radius: 3px; }
 .wb-fill-swatch { border-color: #0003; background-color: var(--wb-paper); }

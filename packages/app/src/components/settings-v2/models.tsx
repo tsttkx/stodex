@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createResource, createSignal, For, Show } from "solid-js"
+import { batch, createEffect, createMemo, createResource, createSignal, For, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import type { Config, Model, ProviderConfig } from "@stodex-ai/sdk/v2/client"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
@@ -26,8 +26,11 @@ import Unplug from "lucide-solid/icons/unplug"
 import Check from "lucide-solid/icons/check"
 import X from "lucide-solid/icons/x"
 import { ModelEditor } from "./model-editor"
+import { ModelDiscoveryDialog } from "./model-discovery-dialog"
+import { MediaGeneration } from "@stodex-ai/schema/media-generation"
+import type { ProviderDiscoverResponse } from "@stodex-ai/sdk/v2/client"
+import Download from "lucide-solid/icons/download"
 import { modelTask } from "@/utils/model-task"
-import { SettingsAudioModels } from "./media-models"
 import "./models.css"
 
 const formats = {
@@ -44,7 +47,7 @@ const localID = (name: string) => name.trim().toLocaleLowerCase("en-US")
 type Definition = NonNullable<ProviderConfig["models"]>[string]
 type Legacy = NonNullable<Config["models"]>[number]
 
-export function SettingsModelsV2(props: { newProvider?: boolean; mediaDefaults?: boolean }) {
+export function SettingsModelsV2(props: { newProvider?: boolean }) {
   const dialog = useDialog()
   const connector = useProviderConnectController()
   const language = useLanguage()
@@ -85,7 +88,7 @@ export function SettingsModelsV2(props: { newProvider?: boolean; mediaDefaults?:
   const [search, setSearch] = createSignal("")
   const [page, setPage] = createSignal(30)
   const [editor, setEditor] = createSignal<{ id?: string }>()
-  const [mediaDefaults, showMediaDefaults] = createSignal(!!props.mediaDefaults)
+  const [discovering, setDiscovering] = createSignal(false)
   const [draft, setDraft] = createStore({
     id: "",
     name: "",
@@ -165,6 +168,7 @@ export function SettingsModelsV2(props: { newProvider?: boolean; mediaDefaults?:
     setShown(false)
     setNotice("")
     setEditor(undefined)
+    setDiscovering(false)
     setSearch("")
     setPage(30)
     setDraft({ id: "", name: "", key: "", url: "", npm: "", pending: {}, enabled: true, headers: "", changed: false })
@@ -353,6 +357,40 @@ export function SettingsModelsV2(props: { newProvider?: boolean; mediaDefaults?:
         }),
     })
     if (!existingModel) models.setVisibility({ providerID, modelID: key }, true)
+  }
+  const fetchModels = async (signal: AbortSignal) => {
+    const edited = adding() || draft.changed && (draft.url !== url() || !!draft.key || draft.npm !== format())
+    const params = edited ? {
+      ...(!adding() && { providerID: id() }),
+      baseURL: draft.url.trim(),
+      apiFormat: (Object.keys(legacyFormat) as Legacy["apiFormat"][]).find(key => legacyFormat[key] === draft.npm) ?? "openai_chat",
+      ...(draft.key.trim() && { apiKey: draft.key.trim() }),
+      ...(adding() && draft.headers.trim() ? { headers: JSON.parse(draft.headers) as Record<string,string> } : {}),
+    } : { providerID: id() }
+    const result = await server().client.provider.discover(params, { signal, throwOnError: true })
+    return result.data
+  }
+  const addDiscovered = async (items: ProviderDiscoverResponse) => {
+    const knownInputs = ["text","image","audio","video"] as const
+    const definitions = Object.fromEntries(items.filter(row => !entries().includes(row.id)).map(row => {
+      const nativeTask = MediaGeneration.miniMaxTask(row.id)
+      const task = nativeTask ?? (row.outputModalities?.includes("video") ? "video" : row.outputModalities?.includes("image") ? "image" : undefined)
+      const inputs = knownInputs.filter(kind => kind === "text" || (row.inputModalities?.includes(kind) ??
+        (nativeTask ? MediaGeneration.availableRoles(row.id, nativeTask).some(role => MediaGeneration.roleKind(role) === kind) : false)))
+      const outputs = knownInputs.filter(kind => row.outputModalities?.includes(kind))
+      const definition: Definition = { name: row.name || row.id,
+        ...(row.context && row.output && row.output <= row.context ? { limit: { context: row.context, output: row.output } } : {}),
+        ...(task || row.inputModalities || outputs.length ? { modalities: { input: inputs, output: outputs.length ? outputs : [task ?? "text"] } } : {}),
+        ...(task ? {compat: {stodexTask: task}} : {}),
+        ...(row.tools !== undefined ? {tool_call: row.tools} : {}),
+        ...(row.reasoning !== undefined && !task ? {reasoning: row.reasoning} : {}) }
+      return [row.id, definition] as const
+    }))
+    if (!Object.keys(definitions).length) return
+    if (adding()) { setDraft("pending", current => ({...current, ...definitions})); return }
+    const key = id()
+    await update({ provider: { [key]: { models: definitions } } })
+    batch(() => Object.keys(definitions).forEach(modelID => models.setVisibility({ providerID: key, modelID }, true)))
   }
   const face = (key: string) =>
     isCustom(key) || key === ":new" ? <Box size={17} /> : <ProviderIcon id={key} width={18} height={18} />
@@ -657,10 +695,15 @@ export function SettingsModelsV2(props: { newProvider?: boolean; mediaDefaults?:
               </form>
               <div class="model-list-head">
                 <h4>{l("模型列表", "Models")}</h4>
+                <div class="model-list-actions">
+                <button type="button" class="model-outline" disabled={busy() || (adding() && !draft.url.trim())} onClick={() => setDiscovering(true)}>
+                  <Download size={14} />{l("拉取模型", "Fetch models")}
+                </button>
                 <button type="button" class="model-soft" disabled={busy()} onClick={() => setEditor({})}>
                   <Plus size={14} />
                   {l("添加模型", "Add model")}
                 </button>
+                </div>
               </div>
               <Show
                 when={entries().length}
@@ -684,7 +727,7 @@ export function SettingsModelsV2(props: { newProvider?: boolean; mediaDefaults?:
                     }}
                   />
                 </Show>
-                <div class="model-entries">
+                <div class="model-entries model-scroll-list" role="region" tabindex={filtered().length > 8 ? 0 : undefined} aria-label={l("已配置模型", "Configured models")}>
                   <For each={filtered().slice(0, page())}>
                     {(key) => (
                       <div class="model-entry">
@@ -755,10 +798,10 @@ export function SettingsModelsV2(props: { newProvider?: boolean; mediaDefaults?:
           </div>
         </div>
       </Show>
-      <details class="model-media-defaults" open={mediaDefaults()} onToggle={(e) => showMediaDefaults(e.currentTarget.open)}>
-        <summary>{l("Video Agent Kit 配音与转写", "Video Agent Kit narration and transcription")}</summary>
-        <Show when={mediaDefaults()}><SettingsAudioModels /></Show>
-      </details>
+      <Show when={discovering()}>
+        <ModelDiscoveryDialog fetch={fetchModels} miniMax={["api.minimax.cn","api.minimax.io","api.minimaxi.com","api.minimax.chat"].includes(URL.parse(adding() || draft.changed ? draft.url : url())?.hostname ?? "")}
+          exists={key => entries().includes(key)} add={addDiscovered} close={() => setDiscovering(false)} />
+      </Show>
       <Show when={editor()} keyed>
         {(item) => (
           <ModelEditor

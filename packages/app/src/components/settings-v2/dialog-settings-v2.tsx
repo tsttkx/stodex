@@ -196,7 +196,7 @@ export const DialogSettings: Component<{
           <SettingsServersV2 />
         </SettingsPanel>
         <SettingsPanel value="models">
-          <SettingsModelsV2 newProvider={props.defaultValue === "new-provider"} mediaDefaults={props.defaultValue === "media-models"} />
+          <SettingsModelsV2 newProvider={props.defaultValue === "new-provider"} />
         </SettingsPanel>
         <Show when={isWebInterface(platform)}>
           <SettingsPanel value="computer-control" class="settings-v2-computer-panel">

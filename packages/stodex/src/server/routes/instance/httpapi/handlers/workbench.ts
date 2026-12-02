@@ -18,6 +18,7 @@ import { LocationServiceMap } from "@stodex-ai/core/location-service-map"
 import { SessionV2 } from "@stodex-ai/core/session"
 import { SessionSchema } from "@stodex-ai/core/session/schema"
 import {
+  deleteCanvasWorkflow,
   libraryHistory,
   listWorkbench,
   mutateLibrary,
@@ -143,12 +144,28 @@ export const workbenchHandlers = HttpApiBuilder.group(InstanceHttpApi, "workbenc
       .handle("libraryMutation", (ctx) =>
         Effect.gen(function* () {
           const directory = yield* InstanceState.directory
-          const item = yield* Effect.tryPromise({
-            try: () => mutateLibrary(directory, ctx.payload),
+          const result = yield* Effect.tryPromise({
+            try: async () => {
+              if (ctx.payload.action === "trash") {
+                const shared = sharedPath(global.data)
+                const id = ctx.payload.id
+                // Workflows are shared across projects. A legacy project can still
+                // hold its original copy until the first catalog read migrates it.
+                const local = path.relative(shared, directory) !== "" && await hasItem(directory, id)
+                const workflow = local
+                  ? (await readWorkbench(directory, id)).data.kind === "workflow"
+                  : await hasItem(shared, id)
+                if (workflow) {
+                  const target = await sharedWorkbench(global.data, directory)
+                  return { directory: target, item: await deleteCanvasWorkflow(target, id, ctx.payload.expectedRevision) }
+                }
+              }
+              return { directory, item: await mutateLibrary(directory, ctx.payload) }
+            },
             catch: writeFailure,
           })
-          yield* publishItem(directory, item.id, "change")
-          return item
+          yield* publishItem(result.directory, result.item.id, "change")
+          return result.item
         }),
       )
       .handle("libraryUpload", (ctx) =>

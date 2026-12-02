@@ -30,18 +30,18 @@
 .wb-log-drawer.wb-run-detail {
   flex: 0 0 min(52%, 660px); min-width: 0; min-height: 0; margin: 8px 8px 8px 0;
   display: flex; flex-direction: column; overflow: hidden; z-index: 2;
-  background: var(--studio-bg); border: 1px solid var(--studio-line); border-radius: 12px;
-  box-shadow: -4px 6px 22px light-dark(#1823390d, #0003);
+  background: var(--studio-raised); border: 1px solid var(--studio-line); border-radius: 16px;
+  box-shadow: var(--studio-shadow);
   animation: wb-log-enter 160ms ease-out;
 }
-.wb-log-drawer .wb-log-heading { padding: 13px 13px 5px 18px; display: flex; justify-content: space-between; align-items: center; }
-.wb-log-heading h2 { font-size: 18px; font-weight: 650; margin: 0; }
-.wb-log-heading button, .wb-log-json header button { display: inline-grid; place-items: center; width: 27px; height: 27px; border-radius: 5px; color: var(--studio-label); }
-.wb-log-heading button:hover, .wb-log-json header button:hover { background: var(--studio-line); color: var(--text-strong); }
-.wb-log-tabs { display: flex; gap: 4px; flex: none; padding: 5px 12px; border-bottom: 1px solid var(--studio-line); overflow-x: auto; }
-.wb-log-tabs button { padding: 5px 10px; font-size: 13px; border-radius: 999px; white-space: nowrap; color: var(--studio-label); }
+.wb-log-drawer .wb-log-heading { padding: 12px 14px 8px 18px; display: flex; justify-content: space-between; align-items: center; }
+.wb-log-heading h2 { font-size: 16px; font-weight: 600; margin: 0; color: var(--studio-ink); }
+.wb-log-heading button, .wb-log-json header button { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; color: var(--studio-label); }
+.wb-log-heading button:hover, .wb-log-json header button:hover { background: var(--studio-tint); color: var(--studio-ink); }
+.wb-log-tabs { display: flex; gap: 4px; flex: none; padding: 6px 12px; border-bottom: 1px solid var(--studio-line); overflow-x: auto; }
+.wb-log-tabs button { padding: 5px 11px; font-size: 12px; font-weight: 500; border-radius: 999px; white-space: nowrap; color: var(--studio-label); }
 .wb-log-tabs button[aria-selected="true"] { background: var(--studio-tint); color: var(--studio-ink); }
-.wb-log-body { min-height: 0; flex: 1; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 10px 8px; }
+.wb-log-body { min-height: 0; flex: 1; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 12px 10px; background: var(--studio-bg); }
 .wb-log-body[data-tab="logDetails"] { padding: 16px; background: var(--studio-raised); }
 .wb-log-body h3 { margin: 26px 0 13px; font-size: 13px; font-weight: 600; }
 .wb-log-body .wb-log-summary { display: flex; flex-wrap: wrap; gap: 12px 32px; margin: 0 0 16px; padding: 11px 13px; border: 1px solid color-mix(in srgb, var(--log-color) 38%, var(--studio-line)); border-radius: 8px; background: color-mix(in srgb, var(--log-color) 8%, var(--studio-raised)); }
@@ -74,8 +74,8 @@
 .wb-media-preview figcaption { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 10px; min-height: 36px; font-size: 12px; }
 .wb-media-preview figcaption > svg { color: var(--studio-label); flex: none; width: 15px; }
 .wb-media-preview figcaption > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.wb-media-preview figcaption a { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 5px; color: var(--studio-ink); }
-.wb-media-preview figcaption a:hover { background: var(--studio-bg); }
+.wb-media-preview figcaption button { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 5px; color: var(--studio-ink); }
+.wb-media-preview figcaption button:hover { background: var(--studio-bg); }
 .wb-media-data > summary { padding-block: 7px; font-size: 12px; cursor: pointer; color: var(--studio-label); }
 .wb-log-kind:is([data-kind="http"],[data-kind="llm"],[data-kind="agent"]) { --symbol: #8059f2; }
 .wb-log-kind[data-kind="output"] { --symbol: #f18b0c; }
@@ -87,7 +87,7 @@
 .wb-log-status { display: grid; place-items: center; width: 14px; height: 14px; border-radius: 50%; background: var(--log-color); color: var(--studio-raised); font: 600 12px/1 sans-serif; }
 .wb-log-status svg { width: 12px; height: 12px; stroke-width: 2.5; }
 .wb-log-step-values { padding: 1px 5px 5px; }
-.wb-log-json { min-width: 0; overflow: hidden; border: 1px solid light-dark(#ccd4e1, #444d5e); border-radius: 8px; background: var(--studio-bg); }
+.wb-log-json { min-width: 0; overflow: hidden; border: 1px solid var(--studio-line); border-radius: 10px; background: var(--studio-raised); }
 .wb-log-json + .wb-log-json { margin-top: 7px; }
 .wb-log-json header { display: flex; align-items: center; padding: 3px 8px 3px 12px; border-bottom: 1px solid var(--studio-line); background: color-mix(in srgb, var(--studio-raised) 42%, var(--studio-bg)); }
 .wb-log-json header strong { margin-inline-end: auto; font-size: 12px; color: var(--text-strong); }

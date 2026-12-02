@@ -256,10 +256,22 @@ function executeIsolated(body: string, hooks: WorkflowHooks, args: unknown, budg
 }
 
 let activeInterpreters = 0
+const validatedPython = new Map<string, Promise<unknown>>()
+
+/** Parse source in the same isolated interpreter used by Code nodes, without executing it. */
+export async function validatePythonNode(source: string) {
+  const cached = validatedPython.get(source)
+  if (cached) return void await cached
+  const pending = runPython([source, "{}", "python3-validate"], new AbortController().signal)
+  validatedPython.set(source, pending)
+  if (validatedPython.size > 64) validatedPython.delete(validatedPython.keys().next().value!)
+  await pending.catch(error => { validatedPython.delete(source); throw error })
+}
+
 async function runPython(args: unknown[], signal: AbortSignal) {
   const [source, inputs, language] = args
   if (typeof source !== "string" || source.length > 20_000 || typeof inputs !== "string" || inputs.length > 256_000 ||
-    (language !== "python3" && language !== "jinja2")) throw new ScriptError("Invalid Python node input")
+    (language !== "python3" && language !== "jinja2" && language !== "python3-validate")) throw new ScriptError("Invalid Python node input")
   while (activeInterpreters >= 4 && !signal.aborted) await Bun.sleep(25)
   if (signal.aborted) throw new WorkflowAbortedError()
   const target = typeof STODEX_PYTHON_WORKER_PATH === "string" ? STODEX_PYTHON_WORKER_PATH :

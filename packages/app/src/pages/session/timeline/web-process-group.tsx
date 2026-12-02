@@ -1,5 +1,5 @@
 import { DisclosurePanel } from "@/components/disclosure-panel"
-import { createEffect, createMemo, createUniqueId, For, Match, on, onCleanup, Show, Switch, type JSX } from "solid-js"
+import { createEffect, createMemo, createUniqueId, For, Match, on, onCleanup, Show, Switch, untrack, type Accessor, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Dynamic } from "solid-js/web"
 import { useFileComponent } from "@stodex-ai/ui/context/file"
@@ -113,7 +113,7 @@ export function WebProcessGroup(props: {
   groups: PartGroup[]
   images?: boolean
   part: (messageID: string, partID: string) => Part | undefined
-  render: (group: PartGroup) => JSX.Element
+  render: (group: Accessor<PartGroup>) => JSX.Element
   busy: boolean
   open?: boolean
   onOpenChange: (value: boolean | undefined) => void
@@ -123,6 +123,7 @@ export function WebProcessGroup(props: {
   const [state, setState] = createStore({ elapsed: 0, baseline: 0, mounted: false })
   let header: HTMLButtonElement | undefined
   let content: HTMLDivElement | undefined
+  const groups = createMemo(() => new Map(props.groups.map(group => [group.key, group])))
   const parts = createMemo(() =>
     props.groups.flatMap((group) =>
       (group.type === "context" ? group.refs : [group.ref]).flatMap(
@@ -256,7 +257,10 @@ export function WebProcessGroup(props: {
       </Match>
       <Match when={tools().length === 1 && parts().length === 1 &&
         (tools()[0].tool === "canvas_workflow_run" || webToolFiles(tools()[0]).length === 1)}>
-        {props.render(props.groups[0])}
+        <For each={[...groups().keys()]}>{key => {
+          const group = createMemo<PartGroup>(previous => groups().get(key) ?? previous, groups().get(key)!)
+          return untrack(() => props.render(group))
+        }}</For>
       </Match>
       <Match when={true}>
         <section class="assistant-process" data-active={props.busy}>
@@ -309,8 +313,13 @@ export function WebProcessGroup(props: {
             }}>
             <Show when={state.mounted}>
               <div ref={content} id={id} class="assistant-process-steps" data-scrollable tabIndex={0} aria-hidden={!open()} inert={!open()}>
-                <For each={props.groups}>
-                  {(group) => <div class="assistant-process-step">{props.render(group)}</div>}
+                <For each={[...groups().keys()]}>
+                  {(key) => {
+                    // Streaming rebuilds group objects. Keep mounted rows keyed by identity
+                    // so appending a thought cannot clear the inner scroll container.
+                    const group = createMemo<PartGroup>(previous => groups().get(key) ?? previous, groups().get(key)!)
+                    return <div class="assistant-process-step">{untrack(() => props.render(group))}</div>
+                  }}
                 </For>
               </div>
             </Show>
@@ -370,6 +379,7 @@ export function WebContextGroup(props: {
   const dialog = useDialog()
   const id = createUniqueId()
   const reveal = createDisclosureReveal()
+  const parts = createMemo(() => new Map(props.parts.map(part => [part.id, part])))
   const groups = createMemo(() =>
     [...new Set(props.parts.map((part) => part.tool))]
       .map((tool) => {
@@ -398,14 +408,15 @@ export function WebContextGroup(props: {
       </Show>
       <DisclosurePanel id={id} open={!!props.inline || props.open}>
         <div class="web-context-steps">
-          <For each={props.parts}>
-            {(part) => {
+          <For each={[...parts().keys()]}>
+            {(partID) => {
+              const part = createMemo<ToolPart>(previous => parts().get(partID) ?? previous, parts().get(partID)!)
               const outputID = createUniqueId()
               const output = () => {
-                const value = part.state
+                const value = part().state
                 if (value.status === "error") return value.error
                 if (value.status !== "completed") return ""
-                if (part.tool !== "read") return value.output
+                if (part().tool !== "read") return value.output
                 return (
                   value.output
                     .match(
@@ -414,26 +425,30 @@ export function WebContextGroup(props: {
                     .trim() ?? value.output
                 )
               }
-              const title = () => toolSummary(part, language)
-              const image = () => webReadImages(part)[0]?.url
+              const title = () => toolSummary(part(), language)
+              const image = () => webReadImages(part())[0]?.url
+              const metadata = () => {
+                const state = part().state
+                return state.status === "completed" ? state.metadata : undefined
+              }
               return (
-                <div class="web-tool-step" data-timeline-part-id={part.id}>
+                <div class="web-tool-step" data-timeline-part-id={partID}>
                   <button
                     type="button"
                     class="web-tool-row"
-                    aria-expanded={props.partOpen(part)}
+                    aria-expanded={props.partOpen(part())}
                     aria-controls={outputID}
                     onClick={(event) => {
-                      props.onPartOpenChange(part, !props.partOpen(part))
+                      props.onPartOpenChange(part(), !props.partOpen(part()))
                       reveal(event.currentTarget)
                     }}
                     title={title()}
                   >
-                    <WebActivityIcon tool={part.tool} />
+                    <WebActivityIcon tool={part().tool} />
                     <span>{title()}</span>
                     <DisclosureChevron />
                   </button>
-                  <DisclosurePanel id={outputID} open={props.partOpen(part)}>
+                  <DisclosurePanel id={outputID} open={props.partOpen(part())}>
                     <div class="web-tool-output">
                       <Show when={image()}>
                         <WebToolActions output={output()} />
@@ -443,16 +458,16 @@ export function WebContextGroup(props: {
                         fallback={
                           <WebTextOutput
                             title={
-                              part.tool === "read"
-                                ? String(part.state.input.filePath ?? part.state.input.path ?? "")
+                              part().tool === "read"
+                                ? String(part().state.input.filePath ?? part().state.input.path ?? "")
                                     .split(/[\\/]/)
                                     .pop()
                                 : undefined
                             }
                             output={
-                              part.state.status === "completed"
+                              part().state.status === "completed"
                                 ? output() || language.t("web.tool.noOutput")
-                                : output() || JSON.stringify(part.state.input, null, 2)
+                                : output() || JSON.stringify(part().state.input, null, 2)
                             }
                           />
                         }
@@ -469,31 +484,30 @@ export function WebContextGroup(props: {
                         )}
                       </Show>
                       <Show when={
-                        part.state.status === "completed" &&
-                        part.state.metadata.type === "text-page" &&
-                        (Number(part.state.metadata.offset) > 1 ||
-                          part.state.metadata.truncated === true ||
-                          typeof part.state.metadata.next === "number")
+                        metadata()?.type === "text-page" &&
+                        (Number(metadata()?.offset) > 1 ||
+                          metadata()?.truncated === true ||
+                          typeof metadata()?.next === "number")
                       }>
                         <div class="web-read-pagination" data-component="tool-output-metadata">
                           <Show
-                            when={part.state.status === "completed" && typeof part.state.metadata.offset === "number"}
+                            when={typeof metadata()?.offset === "number"}
                           >
                             <span>
                               {language.t("web.tool.readOffset", {
-                                offset: part.state.status === "completed" ? Number(part.state.metadata.offset) : 0,
+                                offset: Number(metadata()?.offset),
                               })}
                             </span>
                           </Show>
-                          <Show when={part.state.status === "completed" && part.state.metadata.truncated === true}>
+                          <Show when={metadata()?.truncated === true}>
                             <span>{language.t("web.tool.readTruncated")}</span>
                           </Show>
                           <Show
-                            when={part.state.status === "completed" && typeof part.state.metadata.next === "number"}
+                            when={typeof metadata()?.next === "number"}
                           >
                             <span>
                               {language.t("web.tool.readNext", {
-                                offset: part.state.status === "completed" ? Number(part.state.metadata.next) : 0,
+                                offset: Number(metadata()?.next),
                               })}
                             </span>
                           </Show>

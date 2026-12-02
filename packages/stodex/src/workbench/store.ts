@@ -4,7 +4,7 @@ import { copyFile, lstat, realpath, readdir, mkdir, rename, unlink, open } from 
 import { Schema, type Types } from "effect"
 import { Workbench } from "@stodex-ai/schema/workbench"
 import { Flock } from "@stodex-ai/core/util/flock"
-import { arrangeDraftNodes, compileWorkflow } from "./workflow"
+import { arrangeDraftNodes, checkCanvasWorkflow } from "./workflow"
 
 export class WorkbenchConflict extends Error {}
 const missing = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT"
@@ -87,6 +87,7 @@ export async function listWorkbench(
 export async function readWorkbench(directory: string, id: string): Promise<Workbench.Item> {
   const root = await projectRoot(directory)
   const item = await readStoredWorkbench(root, id)
+  if (item.data.kind === "workflow" && item.deletedAt !== undefined) throw new Error("This workflow has been deleted")
   if (await inTrash(root, item)) throw new Error("This item is in the library trash")
   return item
 }
@@ -99,7 +100,10 @@ async function readStoredWorkbench(root: string, id: string) {
 
 async function readItemDocument(root: string, file: string) {
   await checkPath(root, file)
-  const info = await lstat(file)
+  const info = await lstat(file).catch((error: unknown) => {
+    if (missing(error)) throw new Error("Workspace item was not found")
+    throw error
+  })
   if (!info.isFile() || info.size > 1_000_000) throw new Error("Workspace item is not a supported document")
   return Schema.decodeUnknownSync(Workbench.Item)(await Bun.file(file).json())
 }
@@ -159,7 +163,7 @@ export async function saveWorkbench(directory: string, payload: Workbench.Save, 
         previous.data.kind !== input.data.kind) throw new WorkbenchConflict("The delivery ID is already in use")
       return previous
     }
-    if ((previous?.revision ?? undefined) !== input.expectedRevision || (!!input.id && !previous))
+    if ((previous?.revision ?? undefined) !== input.expectedRevision || (!!input.id && !!input.expectedRevision && !previous))
       throw new WorkbenchConflict("This item changed. Reload it before saving; your edits are still available.")
     if (previous && previous.data.kind !== input.data.kind) throw new Error("An item's type cannot be changed")
     const parentID = input.parentID === undefined ? previous?.parentID : input.parentID
@@ -192,8 +196,8 @@ export async function saveWorkbench(directory: string, payload: Workbench.Save, 
     if (previous && isLibraryItem(item.data.kind)) await archiveLibraryItem(root, previous)
     await writeText(root, file, JSON.stringify(item, null, 2) + "\n")
     return item
-  })
-  return isLibraryItem(input.data.kind) ? Flock.withLock(treeLock(root), save) : save()
+  }, { timeoutMs: 15_000 })
+  return isLibraryItem(input.data.kind) ? Flock.withLock(treeLock(root), save, { timeoutMs: 15_000 }) : save()
 }
 
 export async function mutateLibrary(directory: string, input: Workbench.LibraryMutation) {
@@ -232,6 +236,30 @@ export async function mutateLibrary(directory: string, input: Workbench.LibraryM
     await writeText(root, file, JSON.stringify(next, null, 2) + "\n")
     return next
   }))
+}
+
+export async function deleteCanvasWorkflow(directory: string, id: string, expectedRevision: string) {
+  const root = await projectRoot(directory)
+  const file = itemFile(root, id)
+  return Flock.withLock(file, async () => {
+    const current = await readStoredWorkbench(root, id)
+    if (current.data.kind !== "workflow") throw new Error("Choose a canvas workflow")
+    if (current.deletedAt === undefined && current.revision !== expectedRevision)
+      throw new WorkbenchConflict("The workflow changed. Reload it before deleting it.")
+    const now = Date.now()
+    const deleted = current.deletedAt === undefined
+      ? { ...current, deletedAt: now, updatedAt: now, revision: crypto.randomUUID() }
+      : current
+    // Keep the ID occupied so an old project import or a delayed save cannot recreate this workflow.
+    if (deleted !== current) await writeText(root, file, JSON.stringify(deleted, null, 2) + "\n")
+    // A renamed workflow can have multiple published names. Match the full ID in each
+    // script header. A retry also finishes removing publications after a partial failure.
+    for (const entry of await publicationFiles(root)) {
+      const owned = await readPublished(root, id, [entry], false)
+      if (owned) await unlink(path.join(root, owned.publication.path))
+    }
+    return deleted
+  }, { timeoutMs: 15_000 })
 }
 
 export async function libraryHistory(directory: string, id: string) {
@@ -321,7 +349,7 @@ export async function importProjectDefinitions(sourceDirectory: string, target: 
     await mkdir(path.dirname(file), { recursive: true })
     await Flock.withLock(file, async () => {
       if (await Bun.file(file).exists()) return
-      if (item.data.kind === "workflow") {
+      if (item.data.kind === "workflow" && item.deletedAt === undefined) {
         const published = await readPublished(source, id, await publicationFiles(source))
         if (published) {
           const script = path.join(target, published.publication.path)
@@ -469,7 +497,7 @@ export async function publishWorkbench(directory: string, id: string, revision: 
   const root = await projectRoot(directory)
   const item = await readWorkbench(root, id)
   if (item.revision !== revision) throw new WorkbenchConflict("The workflow changed. Reload it before using it.")
-  const compiled = compileWorkflow(item)
+  const compiled = await checkCanvasWorkflow(item)
   const target = path.join(root, ".stodex", "workflows", `${compiled.name}.js`)
   await checkPath(root, target)
   await mkdir(path.dirname(target), { recursive: true })

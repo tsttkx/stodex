@@ -8,6 +8,7 @@ import { WebReviewToolbarButton } from "../web-review-toolbar-icon"
 import { useWebFileActions } from "../web-file-actions"
 import { useWorkbenchText } from "./copy"
 import { libraryFileIcon, WorkbenchIcon } from "./icon"
+import { LibraryPanelResize } from "./library-panel-resize"
 
 const WebFilePreview = lazy(() => import("../web-file-preview"))
 
@@ -39,6 +40,7 @@ export function LibraryReferencePane(props: {
   const language = useLanguage()
   return (
     <aside class="wb-reference-pane" hidden={props.hidden} aria-label={t("libraryRightPane")}>
+      <LibraryPanelResize pane="reference" />
       <Tabs value={props.active} onChange={(id) => props.onActivate(id)}>
         <header class="wb-reference-tabs">
           <Tabs.List aria-label={t("libraryRightPane")}>

@@ -151,6 +151,19 @@ public sealed class StodexFeedbackSurface : NativeWindow, IDisposable {
 
 public static class StodexDesktopFeedback {
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [StructLayout(LayoutKind.Sequential)] struct MouseInput { public int x,y; public uint data,flags,time; public UIntPtr extra; }
+    [StructLayout(LayoutKind.Sequential)] struct KeyboardInput { public ushort key,scan; public uint flags,time; public UIntPtr extra; }
+    [StructLayout(LayoutKind.Explicit)] struct InputData { [FieldOffset(0)] public MouseInput mouse; [FieldOffset(0)] public KeyboardInput keyboard; }
+    [StructLayout(LayoutKind.Sequential)] struct Input { public uint type; public InputData data; }
+    [DllImport("user32.dll")] static extern uint SendInput(uint count, Input[] input, int size);
+    static void ReleaseInput(int mouse, ushort[] keys) {
+        // This separate process survives termination of a blocked/cancelled
+        // automation worker, so an interrupted drag cannot leave a button held.
+        var inputs = new List<Input>();
+        if (mouse!=0) inputs.Add(new Input { type=0, data=new InputData { mouse=new MouseInput { flags=(uint)mouse } } });
+        foreach (var key in keys) inputs.Add(new Input { type=1, data=new InputData { keyboard=new KeyboardInput { key=key, flags=2 } } });
+        if (inputs.Count>0) SendInput((uint)inputs.Count,inputs.ToArray(),Marshal.SizeOf(typeof(Input)));
+    }
 
     public static void Run() {
         SetThreadDpiAwarenessContext(new IntPtr(-4));
@@ -161,6 +174,15 @@ public static class StodexDesktopFeedback {
             StodexFeedbackSurface pointer=null;
             var clock=Stopwatch.StartNew();
             bool active=false, tracking=false, hasPointer=false;
+            int heldMouse=0;
+            ushort[] heldKeys=new ushort[0];
+            var inputLock=new object();
+            Action releaseInput=()=>{
+                lock(inputLock) {
+                    ReleaseInput(heldMouse,heldKeys);
+                    heldMouse=0; heldKeys=new ushort[0];
+                }
+            };
             var at=Point.Empty;
             var monitor=IntPtr.Zero;
             long released=0, lastEdge=-100;
@@ -218,12 +240,22 @@ public static class StodexDesktopFeedback {
                     if (line==">") dispatch.BeginInvoke((Action)(()=>{ tracking=true; hasPointer=true; tick(); }));
                     if (line=="<") dispatch.BeginInvoke((Action)(()=>{ at=Cursor.Position; tracking=false; tick(); }));
                     if (line=="-") dispatch.BeginInvoke((Action)(()=>{ active=false; released=clock.ElapsedMilliseconds; }));
+                    if (line.StartsWith("=")) {
+                        var held=line.Substring(1).Split(':');
+                        int mouse=int.Parse(held[0]);
+                        var keys=held[1].Length==0 ? new ushort[0] : Array.ConvertAll(held[1].Split(','),ushort.Parse);
+                        lock(inputLock) { heldMouse=mouse; heldKeys=keys; }
+                        Console.OpenStandardOutput().WriteByte(2);
+                    }
+                    if (line=="!") { releaseInput(); Console.OpenStandardOutput().WriteByte(3); }
                 }
+                releaseInput();
+                Console.OpenStandardOutput().WriteByte(3);
                 dispatch.BeginInvoke((Action)Application.ExitThread);
             }) { IsBackground=true };
             reader.Start();
             Console.OpenStandardOutput().WriteByte(1);
-            try { Application.Run(); } finally { hide(); }
+            try { Application.Run(); } finally { releaseInput(); hide(); }
         }
     }
     [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(Point point, uint flags);

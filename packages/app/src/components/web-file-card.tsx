@@ -106,7 +106,9 @@ function WebCodeFileLink(props: {
     ([, text]) => props.resolve(text),
   )
   return (
-    <Show when={props.known ?? (path.state === "ready" && path())} fallback={<code>{props.text}</code>}>
+    <Show when={props.known ?? (path.state === "ready" && path())} fallback={
+      <span class="web-file-link web-code-file-pending"><code>{props.text}</code></span>
+    }>
       {(href) => (
         <WebFileCard
           input={{ href: href(), title: props.text, inline: true, code: true }}

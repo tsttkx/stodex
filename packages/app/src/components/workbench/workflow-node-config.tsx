@@ -2,16 +2,20 @@ import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { SelectV2 } from "@stodex-ai/ui/v2/select-v2"
 import { useQuery } from "@tanstack/solid-query"
 import { For, Index, Match, Show, Switch, createMemo, createSignal, createUniqueId } from "solid-js"
+import { ModelEffort } from "@stodex-ai/schema/model-effort"
 import type { Workbench } from "@stodex-ai/schema/workbench"
 import type { Agent } from "@stodex-ai/sdk/v2"
 import { useWorkbenchText } from "./copy"
 import { useWorkflowText } from "./workflow-copy"
 import { newRule, seedConfig } from "./workflow-nodes"
 import { WorkflowHttpConfig } from "./workflow-http-config"
+import { WorkflowCodeEditor } from "./workflow-code-editor"
 import { useProviders } from "@/hooks/use-providers"
 import { useServerSDK } from "@/context/server-sdk"
 import { runtimeModelTask } from "@/utils/model-task"
 import { WorkflowSourceSelect } from "./workflow-source-select"
+import { WorkflowMiniMaxConfig } from "./workflow-minimax-config"
+import { MediaGeneration } from "@stodex-ai/schema/media-generation"
 
 const modelNodes = ["agent", "llm", "classifier", "extract", "knowledge", "document", "tool"]
 const inputNodes = ["classifier", "extract", "iteration", "loop", "knowledge", "document", "assign", "list"]
@@ -31,6 +35,7 @@ export function WorkflowNodeConfig(props: {
   iterationOutputs: string[]
   onChange: (change: Partial<Workbench.Node>) => void
   onSubflow: () => void
+  onEditCode?: (instructions: string) => void
 }) {
   const t = useWorkbenchText()
   const w = useWorkflowText()
@@ -40,7 +45,11 @@ export function WorkflowNodeConfig(props: {
   const retry = () => config().retry ?? { enabled: false, maxRetries: 1, intervalMs: 1000 }
   const kind = () => props.node.kind
   const config = (): Workbench.NodeConfig => props.node.config ?? {}
-  const patch = (change: Partial<Workbench.NodeConfig>) => props.onChange({ config: { ...config(), ...change } })
+  const patch = (change: Partial<Workbench.NodeConfig>) => {
+    const next = { ...config(), ...change }
+    if (generation()) delete next.effort
+    props.onChange({ config: next })
+  }
   const branches = () => config().branches ?? []
   const field = () => config().fields ?? []
   const groups = () => config().groups ?? []
@@ -59,10 +68,12 @@ export function WorkflowNodeConfig(props: {
       )).data.data,
     }
   })
-  const generationModels = createMemo(() => (catalog.data ?? [])
+  const generationModels = createMemo(() => (catalog.isSuccess ? catalog.data : [])
     .filter(model => model.enabled && runtimeModelTask(model) === (kind() === "image-generation" ? "image" : "video"))
     .map(model => ({ id: model.providerID + "/" + model.id, label: model.name, provider: model.providerID,
-      vision: model.capabilities.input.includes("image") })))
+      vision: model.capabilities.input.includes("image"), inputs: model.capabilities.input, modelID: model.requestModelId ?? model.api.id,
+      native: MediaGeneration.nativeMiniMax(model.requestModelId ?? model.api.id, model.compat?.stodexMediaProtocol, model.api.url) })))
+  const selectedGeneration = () => generationModels().find(item => item.id === config().model)
   const mediaSources = createMemo(() => [...props.variables]
     .filter(([, type]) => type === "image" || type === undefined || type === "object")
     .map(([name]) => name))
@@ -75,6 +86,29 @@ export function WorkflowNodeConfig(props: {
     const model = generationModels().find(item => item.id === id)
     return model ? model.label + " · " + model.provider : id + " · " + w("mediaModelUnavailable")
   }
+  const defaultEffortOptions = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const
+  const selectedModelInfo = createMemo(() => {
+    const raw = config().model?.trim()
+    if (!raw) return undefined
+    const slash = raw.indexOf("/")
+    if (slash > 0) {
+      const providerID = raw.slice(0, slash)
+      const modelID = raw.slice(slash + 1)
+      return providers.all().get(providerID)?.models[modelID]
+    }
+    for (const provider of providers.connected()) {
+      const found = provider.models[raw]
+      if (found) return found
+    }
+    return undefined
+  })
+  const effortOptions = createMemo(() => {
+    const info = selectedModelInfo()
+    const levels = info ? ModelEffort.modelEffortLevels(info) : [...defaultEffortOptions]
+    const list = levels.length ? levels : [...defaultEffortOptions]
+    const current = config().effort
+    return current && !list.includes(current) ? [current, ...list] : list
+  })
   const httpURL = () => props.node.prompt || (!config().http ? `{{${config().input ?? "task"}}}` : "")
   const updateBranch = (index: number, change: Partial<Workbench.Branch>) =>
     patch({ branches: branches().map((branch, i) => i === index ? { ...branch, ...change } : branch) })
@@ -167,7 +201,7 @@ export function WorkflowNodeConfig(props: {
           {t("role")}
           <select value={props.node.agent} onChange={(event) => props.onChange({ agent: event.currentTarget.value })}>
             <Show when={!props.agents.some((agent) => agent.name === props.node.agent)}>
-              <option value={props.node.agent}>{props.node.agent}</option>
+              <option value={props.node.agent}>{props.node.agent || w("defaultAgent")}</option>
             </Show>
             <For each={props.agents}>{(agent) => <option value={agent.name}>{agent.name}</option>}</For>
           </select>
@@ -178,20 +212,12 @@ export function WorkflowNodeConfig(props: {
           <datalist id={dataID + "-models"}><For each={providers.connected()}>{(provider) =>
             <For each={Object.keys(provider.models)}>{(id) => <option value={provider.id + "/" + id} />}</For>}</For></datalist>
         </label>
-        <label>{w("maxTokens")}
-          <input type="number" min={1} value={config().maxTokens ?? ""}
-            onChange={(event) => patch({ maxTokens: event.currentTarget.valueAsNumber || undefined })} />
-        </label>
-        <details>
-          <summary>{w("sampling")}</summary>
-          <For each={["temperature", "topP", "frequencyPenalty", "presencePenalty"] as const}>{(key) =>
-            <label>{w(key)}<input type="number" min={key.endsWith("Penalty") ? -2 : 0} max={key === "topP" ? 1 : 2} step="any"
-              value={config().sampling?.[key] ?? ""} onChange={(event) => {
-                const input = event.currentTarget
-                if (input.reportValidity()) patch({ sampling: { ...config().sampling, [key]: input.value ? input.valueAsNumber : undefined } })
-              }} /></label>}
-          </For>
-        </details>
+        <div class="wb-choice-field"><span>{w("effort")}</span>
+          <SelectV2 class="wb-node-select" aria-label={w("effort")} disabled={props.disabled} allowDuplicateSelectionEvents={false}
+            options={["", ...effortOptions()]} current={config().effort ?? ""}
+            label={value => value ? value : w("effortDefault")}
+            onSelect={value => patch({ effort: value || undefined, sampling: undefined })} />
+        </div>
         <label>{w("systemPrompt")}
           <textarea rows={2} maxLength={20_000} value={config().systemPrompt ?? ""}
             onInput={(event) => patch({ systemPrompt: event.currentTarget.value || undefined })} />
@@ -211,21 +237,23 @@ export function WorkflowNodeConfig(props: {
       </Show>
       <Show when={generation()}>
         <div class="wb-choice-field"><span>{w("modelID")}</span>
-          <SelectV2 class="wb-node-select" aria-label={w("modelID")} required disabled={props.disabled}
+          <SelectV2 class="wb-node-select" aria-label={w("modelID")} required disabled={props.disabled} allowDuplicateSelectionEvents={false}
             placeholder={w("mediaModelPlaceholder")} options={generationModels().map(model => model.id)}
-            current={config().model} label={modelLabel} onSelect={id => id && patch({ model: id })} />
+            current={config().model} label={modelLabel} onSelect={id => {
+              if (!id || id === config().model) return
+              const next = generationModels().find(item => item.id === id)
+              patch({ model: id, ...(next?.native || selectedGeneration()?.native ? { size: undefined, seconds: undefined, media: undefined,
+                mediaInputs: next?.native ? config().mediaInputs?.filter(ref => MediaGeneration.availableRoles(next.modelID, kind() === "image-generation" ? "image" : "video").includes(ref.role)) : undefined } : {}) })
+            }} />
           <Show when={!catalog.isPending && !generationModels().length}><small>{w("mediaModelMissing")}</small></Show>
         </div>
       </Show>
       <Show when={kind() === "code"}>{bindings()}
-        <section class="wb-code-block">
-          <SelectV2 class="wb-code-language" aria-label={w("language")} current={config().language ?? "javascript"}
-            options={["javascript", "javascript-main", "python3"] as const} label={key => w(key)}
-            disabled={props.disabled} onSelect={language => language && patch({ language })} />
-          <textarea rows={7} class="wb-code-input" aria-label={w("code")} maxLength={20_000} spellcheck={false}
-            value={props.node.prompt} placeholder={config().language === "python3" ? 'def main(arg1):\n    return {"result": arg1}' : "return inputs.input"}
-            onInput={event => props.onChange({ prompt: event.currentTarget.value })} />
-        </section>
+        <Show when={props.node.id} keyed>{id => <WorkflowCodeEditor value={props.node.prompt} disabled={props.disabled}
+          language={config().language === "python3" ? "python3" : config().language === "javascript-main" ? "javascript-main" : "javascript"}
+          onLanguage={language => patch({ language })} onChange={prompt => props.onChange({ prompt })}
+          onAssist={props.onEditCode && (instruction => props.onEditCode?.(`${w("codeScope")} ${JSON.stringify({ id, title: props.node.title })}\n${instruction}`))}/>
+        }</Show>
       </Show>
       <Show when={promptKind() && kind() !== "code"}>
         <Show when={kind() === "template"}>
@@ -246,6 +274,7 @@ export function WorkflowNodeConfig(props: {
         </Show>
       </Show>
       <Show when={generation()}>
+        <Show when={selectedGeneration()?.native} fallback={<>
         <div class="wb-choice-field"><span>{w("referenceMedia")}</span>
           <WorkflowSourceSelect node={props.node.id} startID={props.startID} label={w("referenceMedia")} optional value={config().input}
             sources={mediaSources()} sourceLabel={sourceLabel}
@@ -261,6 +290,9 @@ export function WorkflowNodeConfig(props: {
               onChange={event => patch({ seconds: event.currentTarget.valueAsNumber || undefined })} />
           </label></Show>
         </div>
+        </>}>
+          <WorkflowMiniMaxConfig id={selectedGeneration()!.modelID} inputs={selectedGeneration()!.inputs} node={props.node} startID={props.startID} disabled={props.disabled} variables={props.variables} sourceLabel={sourceLabel} patch={patch}/>
+        </Show>
       </Show>
       <Show when={inputNodes.includes(kind()) && (kind() !== "assign" || assignmentInput() && config().constant === undefined)}>
         <label>
@@ -313,7 +345,7 @@ export function WorkflowNodeConfig(props: {
             }] })}>{w(kind() === "classifier" ? "addCategory" : "addBranch")}</button>
         </section>
       </Show>
-      <Show when={["start", "extract", "code", "llm", "output"].includes(kind())}>
+      <Show when={["start", "extract", "code", "llm", "agent", "output"].includes(kind())}>
         <section class="wb-config-group">
           <div class="wb-config-heading"><h3>{w(kind() === "start" ? "inputFields" : "outputFields")}</h3>
             <button type="button" disabled={field().length >= 24} aria-label={w("addField")} title={w("addField")} onClick={() => {
@@ -339,7 +371,7 @@ export function WorkflowNodeConfig(props: {
                     <i class="wb-field-mark" aria-hidden="true">{"{x}"}</i>
                     <span>{item().label || item().name}<Show when={item().label && item().name !== item().label}><small> · {item().name}</small></Show></span>
                     <Show when={item().required}><small>{w("required")}</small></Show>
-                    <small>{item().type === "image" ? w("imageField") : item().type === "video" ? w("videoField") : item().type}</small>
+                    <small>{item().type === "image" ? w("imageField") : item().type === "video" ? w("videoField") : item().type === "audio" ? w("audioField") : item().type}</small>
                     <InterfaceIcon name="chevron-down" size={12} />
                   </summary>
                   <div class="wb-field-edit">
@@ -347,8 +379,8 @@ export function WorkflowNodeConfig(props: {
                     <input aria-label={w("name")} value={item().name} onInput={(event) => update({ name: event.currentTarget.value })} />
                     <select aria-label={w("fields")} value={item().type}
                       onChange={(event) => update({ type: event.currentTarget.value as Workbench.Field["type"], widget: undefined, options: undefined, maxLength: undefined, default: undefined })}>
-                      <For each={["string", "number", "boolean", "object", "array", ...(kind() === "start" || kind() === "output" ? ["image", "video"] : [])]}>{(type) =>
-                        <option value={type}>{type === "image" ? w("imageField") : type === "video" ? w("videoField") : type}</option>}</For>
+                      <For each={["string", "number", "boolean", "object", "array", ...(["start", "agent", "output"].includes(kind()) ? ["image", "video", "audio"] : [])]}>{(type) =>
+                        <option value={type}>{type === "image" ? w("imageField") : type === "video" ? w("videoField") : type === "audio" ? w("audioField") : type}</option>}</For>
                     </select>
                     <button type="button" aria-label={t("removeConnection")}
                       onClick={() => patch({ fields: field().filter((_, i) => i !== index), ...updatedReferences() })}><InterfaceIcon name="x" size={14} /></button>
@@ -363,7 +395,7 @@ export function WorkflowNodeConfig(props: {
                   </Show>
                   <Show when={kind() === "start"}>
                     <label>{w("displayLabel")}<input value={item().label ?? ""} onInput={(event) => update({ label: event.currentTarget.value })} /></label>
-                    <Show when={item().type !== "image" && item().type !== "video"}><label>{w("inputDefault")}
+                    <Show when={item().type !== "image" && item().type !== "video" && item().type !== "audio"}><label>{w("inputDefault")}
                       <Show when={item().type === "string"} fallback={
                         <input value={JSON.stringify(item().default) ?? ""} onChange={(event) =>
                           jsonInput(event.currentTarget, (value) => update({ default: value }))} />
@@ -558,15 +590,17 @@ export function WorkflowNodeConfig(props: {
       </Show>
       <Show when={!["start", "output", "assign"].includes(kind())}>
         <div class="wb-choice-field wb-error-choice"><span>{w("failure")}</span>
-          <SelectV2 class="wb-node-select" aria-label={w("failure")} current={config().error ?? "stop"}
+          <SelectV2 class="wb-node-select" aria-label={w("failure")} current={config().error ?? "stop"} allowDuplicateSelectionEvents={false}
             options={kind() === "condition" ? ["stop", "branch"] as const : ["stop", "default", "branch"] as const}
             label={key => w(key === "branch" ? "handleBranch" : key)} disabled={props.disabled}
             onSelect={error => error && patch({ error })} />
         </div>
         <Show when={config().error === "default"}>
-          <input aria-label={w("default")} placeholder="JSON" value={JSON.stringify(config().fallback) ?? ""}
-            onInput={(event) => event.currentTarget.setCustomValidity("")}
-            onChange={(event) => jsonInput(event.currentTarget, (fallback) => patch({ fallback }))} />
+          <label>{w("default")}
+            <input aria-label={w("default")} placeholder="JSON" value={JSON.stringify(config().fallback) ?? ""}
+              onInput={(event) => event.currentTarget.setCustomValidity("")}
+              onChange={(event) => jsonInput(event.currentTarget, (fallback) => patch({ fallback }))} />
+          </label>
         </Show>
       </Show>
     </>

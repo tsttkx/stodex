@@ -9,6 +9,7 @@ import X from "lucide-solid/icons/x"
 import { useLanguage } from "@/context/language"
 import { formatServerError } from "@/utils/server-errors"
 import { modelTask } from "@/utils/model-task"
+import { MediaGeneration } from "@stodex-ai/schema/media-generation"
 
 type Definition = NonNullable<ProviderConfig["models"]>[string]
 const modalities = ["text", "image", "audio", "video"] as const
@@ -79,14 +80,17 @@ export function ModelEditor(props: {
     const catalog = automatic && id ? props.lookup(id) : undefined
     const limits = stored?.limit ?? catalog?.limit
     const thinking = stored?.thinking ?? catalog?.thinking
+    const nativeTask = automatic ? MediaGeneration.miniMaxTask(id.trim()) : undefined
+    const nativeInputs = nativeTask ? MediaGeneration.availableRoles(id.trim(), nativeTask).map(MediaGeneration.roleKind) : []
     return {
       id,
       automatic,
-      task: modelTask(stored, catalog),
+      task: !stored?.compat?.stodexTask && nativeTask ? nativeTask : modelTask(stored, catalog),
+      protocol: stored?.compat?.stodexMediaProtocol === "minimax" ? "minimax" : stored?.compat?.stodexMediaProtocol === "openai" ? "openai" : "auto",
       context: limits?.context ? String(limits.context) : "",
       output: limits?.output ? String(limits.output) : "",
       inputs: modalities.filter(
-        (x) => x === "text" || (stored?.modalities?.input?.includes(x) ?? catalog?.capabilities.input[x]),
+        (x) => x === "text" || (stored?.modalities?.input?.includes(x) ?? (nativeTask ? nativeInputs.includes(x) : catalog?.capabilities.input[x])),
       ),
       features: Object.fromEntries(features.map(([key]) => [key, stored?.compat?.[key] === true])),
       efforts: [...(thinking?.efforts ?? [])] as Level[],
@@ -95,6 +99,7 @@ export function ModelEditor(props: {
   }
   const original = () => defaults(props.id ?? "", props.stored?.compat?.smartConfiguration !== false)
   const [draft, set] = createStore(original())
+  const generation = () => draft.task === "image" || draft.task === "video"
   const [advanced, expand] = createSignal(true)
   const [pick, setPick] = createSignal(false)
   const [pending, setPending] = createSignal(false)
@@ -137,7 +142,7 @@ export function ModelEditor(props: {
       )
     setPending(true)
     try {
-      const mapped: unknown = draft.mapping.trim() ? JSON.parse(draft.mapping) : {}
+      const mapped: unknown = !generation() && draft.mapping.trim() ? JSON.parse(draft.mapping) : {}
       if (
         !mapped ||
         Array.isArray(mapped) ||
@@ -157,6 +162,8 @@ export function ModelEditor(props: {
       const old = original()
       const values: Record<string, unknown> = { ...previous?.compat, smartConfiguration: draft.automatic }
       values.stodexTask = draft.task
+      if ((draft.task === "image" || draft.task === "video") && draft.protocol !== "auto") values.stodexMediaProtocol = draft.protocol
+      else delete values.stodexMediaProtocol
       for (const [key] of features)
         if (draft.features[key] !== old.features[key] || previous?.compat?.[key] !== undefined)
           values[key] = draft.features[key]
@@ -180,9 +187,11 @@ export function ModelEditor(props: {
         modalities: {
           ...previous?.modalities,
           input: [...draft.inputs, ...(previous?.modalities?.input?.includes("pdf") ? ["pdf" as const] : [])],
+          ...(draft.task === "image" || draft.task === "video" ? { output: [draft.task] } :
+            draft.task === "chat" && (old.task === "image" || old.task === "video") ? { output: ["text" as const] } : {}),
         },
-        ...(thinking && { thinking }),
-        ...(changedThinking && (draft.efforts.length || configured) ? { reasoning: draft.efforts.length > 0 } : {}),
+        ...(generation() ? { thinking: undefined, reasoning: false } : thinking ? { thinking } : {}),
+        ...(!generation() && changedThinking && (draft.efforts.length || configured) ? { reasoning: draft.efforts.length > 0 } : {}),
         ...(previous?.tool_call === undefined && !inherited && { tool_call: true }),
         compat: values,
       })
@@ -289,10 +298,18 @@ export function ModelEditor(props: {
                     <option value="transcription">{l("语音转文字", "Speech to text")}</option>
                     <option value="speech">{l("文字转语音", "Text to speech")}</option>
                   </select>
-                  <Show when={draft.task !== "chat"}>
+                  <Show when={draft.task === "speech" || draft.task === "transcription"}>
                     <small>{l("提供商需支持对应的媒体接口", "Required provider endpoint")} · {({ image: "/images/generations", video: "/videos", speech: "/audio/speech", transcription: "/audio/transcriptions" } as Record<string, string>)[draft.task]}</small>
                   </Show>
                 </label>
+                <Show when={draft.task === "image" || draft.task === "video"}><label class="model-field">
+                  {l("媒体接口", "Media API")}
+                  <select value={draft.protocol} onChange={e => { setTouched(true); set("protocol", e.currentTarget.value) }}>
+                    <option value="auto">{l("自动识别", "Automatic")}</option>
+                    <option value="minimax">{l("MiniMax 原生", "MiniMax native")}</option>
+                    <option value="openai">{l("OpenAI 兼容", "OpenAI compatible")}</option>
+                  </select>
+                </label></Show>
                 <fieldset>
                   <legend>{l("输入类型", "Input types")}</legend>
                   <div class="model-choices">
@@ -342,6 +359,7 @@ export function ModelEditor(props: {
                     </For>
                   </div>
                 </fieldset>
+                <Show when={!generation()}>
                 <fieldset>
                   <legend>{l("推理等级（从低到高）", "Reasoning levels (lowest first)")}</legend>
                   <div class="model-choices">
@@ -418,6 +436,7 @@ export function ModelEditor(props: {
                     }}
                   />
                 </label>
+                </Show>
               </div>
             </div>
           </div>

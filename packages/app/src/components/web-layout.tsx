@@ -10,7 +10,6 @@ import { IconButtonV2 } from "@stodex-ai/ui/v2/icon-button-v2"
 import { Mark } from "@stodex-ai/ui/logo"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { useCommand } from "@/context/command"
-import { useNotification } from "@/context/notification"
 import { useLanguage } from "@/context/language"
 import { useTabs } from "@/context/tabs"
 import { useLayout } from "@/context/layout"
@@ -61,7 +60,6 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
   const platform = usePlatform()
   const nativeToolbar = () =>
     platform.platform === "desktop" && (platform.os === "windows" || platform.os === "macos")
-  const notification = useNotification()
   const command = useCommand()
   const pickDirectory = useDirectoryPicker()
   const dialog = useDialog()
@@ -342,7 +340,7 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
   createEffect(on([agentServer, activityDirectory], ([server, directory]) => {
     if (!server || !directory) return setCanvasState(undefined)
     const sdk = global.ensureServerCtx(server).sdk
-    setCanvasState(createCanvasActivity(sdk.ensureDirSdkContext(directory), sdk))
+    setCanvasState(createCanvasActivity(sdk.ensureDirSdkContext(directory), sdk, currentSessionID))
   }))
   const canvasActivity = () => {
     const state = canvasState()
@@ -617,7 +615,7 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
           </div>
           {/* Keep history mounted when a session changes execution ports. */}
           <WebSessionHistory
-            projectsHeader={
+            projectsHeader={(hasUnread) => (
               <div class="web-projects-heading">
                 <button
                   class="web-nav-action web-projects-toggle"
@@ -630,11 +628,7 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
                   <span style={{ transform: state.grouped ? undefined : "rotate(-90deg)" }}>
                     <Icon name="chevron-down" />
                   </span>
-                  <Show
-                    when={
-                      agentServer() && notification.ensureServerState(ServerConnection.key(agentServer()!)).hasUnseen()
-                    }
-                  >
+                  <Show when={hasUnread()}>
                     <span class="web-unread-dot" role="status" aria-label={language.t("web.session.unread")} />
                   </Show>
                   <Show
@@ -664,7 +658,7 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
                   onClick={() => void createProject()}
                 />
               </div>
-            }
+            )}
             connection={historyServer()}
             grouped={state.grouped}
             currentSessionID={currentSessionID()}

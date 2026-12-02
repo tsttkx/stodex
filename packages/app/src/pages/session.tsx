@@ -75,6 +75,7 @@ import { PromptProvider, usePrompt } from "@/context/prompt"
 import { isWebInterface, usePlatform } from "@/context/platform"
 import { SDKProvider, useSDK } from "@/context/sdk"
 import { useServerSDK } from "@/context/server-sdk"
+import { useGlobal } from "@/context/global"
 import { ServerConnection, serverName, useServer } from "@/context/server"
 import { useSettings } from "@/context/settings"
 import { useSync } from "@/context/sync"
@@ -353,7 +354,7 @@ function ResolvedTargetSessionRoute() {
   })
 
   return (
-    <TargetServerScopedProviders directory={directory} sessionID={() => params.id}>
+    <TargetServerScopedProviders directory={directory} sessionID={() => params.id} serverKey={serverKey()}>
       {/* Non-keyed: closes only while the target's directory is unknown (uncached
           lineage mid-resolution), which tears down the workspace subtree including
           the terminal. Same-workspace tab switches keep it open because warm
@@ -377,23 +378,41 @@ function ResolvedTargetSessionRoute() {
 }
 
 function TargetServerScopedProviders(
-  props: ParentProps<{ directory?: () => string | undefined; sessionID?: () => string | undefined }>,
+  props: ParentProps<{ directory: () => string | undefined; sessionID: () => string | undefined; serverKey: ServerConnection.Key }>,
 ) {
   return (
     <PermissionProvider directory={props.directory}>
-      <MarkSessionNotificationsViewed sessionID={props.sessionID} />
+      <MarkSessionNotificationsViewed sessionID={props.sessionID} directory={props.directory} serverKey={props.serverKey} />
       <ModelsProvider directory={props.directory}>{props.children}</ModelsProvider>
     </PermissionProvider>
   )
 }
 
-function MarkSessionNotificationsViewed(props: { sessionID?: () => string | undefined }) {
+function MarkSessionNotificationsViewed(props: {
+  sessionID: () => string | undefined
+  directory: () => string | undefined
+  serverKey: ServerConnection.Key
+}) {
   const notification = useNotification()
+  const sdk = useServerSDK()
+  const global = useGlobal()
   createEffect(() => {
-    const sessionID = props.sessionID?.()
-    if (!notification.ready() || !sessionID) return
-    if (notification.session.unseenCount(sessionID) === 0) return
-    notification.session.markViewed(sessionID)
+    const sessionID = props.sessionID()
+    if (!sessionID) return
+    const current = sdk()
+    const directory = props.directory()
+    const owner = global.webSessions.owner(current, sessionID)
+    // The URL stays on the history server when the transcript moves to its worker.
+    const sessionServers = new Set([props.serverKey, ServerConnection.key(current.server)])
+    if (owner) sessionServers.add(ServerConnection.key(owner))
+    const projectServers = new Set([...sessionServers, ...global.webSessions.related(current).map(ServerConnection.key)])
+    for (const key of projectServers) {
+      const state = notification.ensureServerState(key)
+      if (!state.ready()) continue
+      if (directory) state.project.markNoticesViewed(directory)
+      if (sessionServers.has(key) && state.session.unseenCount(sessionID) > 0)
+        state.session.markViewed(sessionID)
+    }
   })
   return null
 }
@@ -1248,7 +1267,7 @@ export default function Page() {
   let promptDock: HTMLDivElement | undefined
   let dockHeight = 0
   let scroller: HTMLDivElement | undefined
-  let content: HTMLDivElement | undefined
+  const [timelineContent, setTimelineContent] = createSignal<HTMLDivElement>()
   let timelineControls: TimelineControls | undefined
   const scrollToEnd = () => timelineControls?.end()
   let scrollMark = 0
@@ -2039,10 +2058,9 @@ export default function Page() {
     if (controls && (!el.isConnected || (panelRow && !panelRow.contains(el)) || el === scroller)) return
     timelineControls = controls
     scroller = controls ? el : undefined
-    content = controls?.content
+    setTimelineContent(controls?.content)
     if (controls) lastScrollGesture = 0
     autoScroll.scrollRef(scroller, controls?.initiallyPaused)
-    autoScroll.contentRef(content)
     if (!controls) return
     scheduleScrollState(el)
     fill()
@@ -2052,8 +2070,11 @@ export default function Page() {
     scrollMark += 1
   }
 
+  // The virtual timeline commits its extent and follow position together.
+  // The native layout still follows content through the generic observer.
+  createEffect(() => autoScroll.contentRef(isWebInterface(platform) && settings.general.newLayoutDesigns() ? undefined : timelineContent()))
   createResizeObserver(
-    () => content,
+    timelineContent,
     () => {
       const el = scroller
       if (el) scheduleScrollState(el)
@@ -2604,7 +2625,9 @@ export default function Page() {
               onRestore: restore,
             }
           : undefined,
-      onResponseSubmit: resumeScroll,
+      onResponseSubmit: () => {
+        if (!isWebInterface(platform) || !autoScroll.userScrolled()) resumeScroll()
+      },
       openParent: () => {
         const id = info()?.parentID
         if (!id) return
@@ -2675,7 +2698,7 @@ export default function Page() {
                 onNewSessionWorktreeReset={() => setStore("newSessionWorktree", "main")}
                 onSubmit={() => {
                   comments.clear()
-                  resumeScroll()
+                  if (!isWebInterface(platform) || !params.id || !busy(params.id)) resumeScroll()
                 }}
                 edit={editingFollowup()}
                 onEditLoaded={clearFollowupEdit}

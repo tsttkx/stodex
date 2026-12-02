@@ -73,8 +73,17 @@ const layer = Layer.effect(
 
     const available = (provider: ProviderV2.Info, integration: Integration.Info | undefined) => {
       if (provider.disabled) return false
-      if (typeof provider.request.body.apiKey === "string") return true
-      if (provider.api.type === "aisdk" && typeof provider.api.settings?.apiKey === "string") return true
+      if (typeof provider.request.body.apiKey === "string" && provider.request.body.apiKey.trim()) return true
+      const key = provider.api.type === "aisdk" ? provider.api.settings?.apiKey : undefined
+      if (typeof key === "string" && key.trim()) return true
+      // Configured SDK credentials may already have been lowered into wire headers.
+      if (
+        Object.entries(provider.request.headers).some(([name, value]) => {
+          const header = name.toLowerCase()
+          if (header === "authorization") return /^\S+\s+\S/.test(value.trim())
+          return ["x-api-key", "api-key", "x-goog-api-key"].includes(header) && value.trim().length > 0
+        })
+      ) return true
       if (integration?.connections.length) return true
       return provider.integrationID === undefined && !integration
     }

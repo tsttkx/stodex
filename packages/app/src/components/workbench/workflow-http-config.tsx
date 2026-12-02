@@ -126,8 +126,8 @@ export function WorkflowHttpConfig(props: {
           <p class="wb-help">{w(body().type === "binary" ? "httpBinary" : "httpVariables")}</p>
         </Show>
       </section>
-      <details><summary>{w("httpTimeout")}</summary>
-        <div class="wb-http-timeouts">
+      <details class="wb-inspector-section"><summary>{w("httpTimeout")}</summary>
+        <div class="wb-inspector-section-body wb-http-timeouts">
           <For each={["connect", "read", "write"] as const}>{(key) => (
             <label>{w(key === "connect" ? "httpConnect" : key === "read" ? "httpRead" : "httpWrite")}
               <input type="number" min="1" max="600" value={timeout()[key]} onChange={(event) => {
@@ -138,21 +138,23 @@ export function WorkflowHttpConfig(props: {
           )}</For>
         </div>
       </details>
-      <details><summary>{w("httpOutput")}</summary>
-        <div class="wb-http-outputs"><code>status_code</code><code>headers</code><code>body</code><code>files</code></div>
+      <details class="wb-inspector-section"><summary>{w("httpOutput")}</summary>
+        <div class="wb-inspector-section-body wb-http-outputs"><code>status_code</code><code>headers</code><code>body</code><code>files</code></div>
       </details>
-      <label class="wb-flow-checkbox">
-        <input type="checkbox" checked={retry().enabled} onChange={(event) => change({ retry: { ...retry(), enabled: event.currentTarget.checked } })} />
-        {w("httpRetry")}
-      </label>
-      <Show when={retry().enabled}>
-        <div class="wb-http-timeouts">
-          <label>{w("httpAttempts")}<input type="number" min="0" max="10" value={retry().maxRetries}
-            onChange={(event) => change({ retry: { ...retry(), maxRetries: Math.round(Math.min(10, Math.max(0, event.currentTarget.valueAsNumber || 0))) } })} /></label>
-          <label>{w("httpDelay")}<input type="number" min="0" max="5000" value={retry().intervalMs}
-            onChange={(event) => change({ retry: { ...retry(), intervalMs: Math.round(Math.min(5000, Math.max(0, event.currentTarget.valueAsNumber || 0))) } })} /></label>
-        </div>
-      </Show>
+      <section class="wb-retry-settings">
+        <button class="wb-retry-toggle" type="button" role="switch" aria-checked={retry().enabled}
+          onClick={() => change({ retry: { ...retry(), enabled: !retry().enabled } })}>
+          {w("httpRetry")}<span aria-hidden="true" />
+        </button>
+        <Show when={retry().enabled}>
+          <div class="wb-http-timeouts">
+            <label>{w("httpAttempts")}<input type="number" min="0" max="10" value={retry().maxRetries}
+              onChange={(event) => change({ retry: { ...retry(), maxRetries: Math.round(Math.min(10, Math.max(0, event.currentTarget.valueAsNumber || 0))) } })} /></label>
+            <label>{w("httpDelay")}<input type="number" min="0" max="5000" value={retry().intervalMs}
+              onChange={(event) => change({ retry: { ...retry(), intervalMs: Math.round(Math.min(5000, Math.max(0, event.currentTarget.valueAsNumber || 0))) } })} /></label>
+          </div>
+        </Show>
+      </section>
     </div>
   )
 }

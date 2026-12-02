@@ -3429,6 +3429,21 @@ export type PermissionNotFoundError = {
   message: string
 }
 
+export type ProviderAuthError1 = {
+  name:
+    | "BadRequest"
+    | "ProviderAuthOauthMissing"
+    | "ProviderAuthOauthCodeMissing"
+    | "ProviderAuthOauthCallbackFailed"
+    | "ProviderAuthValidationFailed"
+  data: {
+    providerID?: string
+    field?: string
+    message?: string
+    kind?: string
+  }
+}
+
 export type ProviderAuthMethod = {
   type: "oauth" | "api"
   label: string
@@ -3466,21 +3481,6 @@ export type ProviderAuthAuthorization = {
   url: string
   method: "auto" | "code"
   instructions: string
-}
-
-export type ProviderAuthError1 = {
-  name:
-    | "BadRequest"
-    | "ProviderAuthOauthMissing"
-    | "ProviderAuthOauthCodeMissing"
-    | "ProviderAuthOauthCallbackFailed"
-    | "ProviderAuthValidationFailed"
-  data: {
-    providerID?: string
-    field?: string
-    message?: string
-    kind?: string
-  }
 }
 
 export type NotFoundError = {
@@ -5996,7 +5996,7 @@ export type WorkbenchNodeConfig = {
   }
   fields?: Array<{
     name: string
-    type: "string" | "number" | "boolean" | "object" | "array" | "image" | "video"
+    type: "string" | "number" | "boolean" | "object" | "array" | "image" | "video" | "audio"
     required: boolean
     description?: string
     label?: string
@@ -6040,8 +6040,29 @@ export type WorkbenchNodeConfig = {
   flatten?: boolean
   outputSelector?: string
   model?: string
+  effort?: string
   size?: string
   seconds?: number
+  media?: {
+    count?: number
+    ratio?: string
+    area?: "1K" | "2K" | "4K"
+    format?: "jpeg" | "png" | "webp"
+    response?: "url" | "base64"
+    resolution?: "480P" | "512P" | "768P" | "1080P" | "2K"
+    stream?: boolean
+    audio?: boolean
+    watermark?: boolean
+    enhance?: boolean
+    expansion?: "disabled" | "balanced" | "quality"
+    seed?: number
+    style?: string
+    styleWeight?: number
+  }
+  mediaInputs?: Array<{
+    role: "reference_image" | "first_frame" | "last_frame" | "reference_video" | "reference_audio"
+    source: string
+  }>
   systemPrompt?: string
   contextSelector?: string
   imageSelector?: string
@@ -14889,6 +14910,57 @@ export type ProviderListResponses = {
 
 export type ProviderListResponse = ProviderListResponses[keyof ProviderListResponses]
 
+export type ProviderDiscoverData = {
+  body?: {
+    providerID?: string
+    baseURL?: string
+    apiFormat?: "openai_chat" | "openai_responses" | "anthropic_messages"
+    apiKey?: string
+    headers?: {
+      [key: string]: string
+    }
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/provider/discover"
+}
+
+export type ProviderDiscoverErrors = {
+  /**
+   * ProviderAuthError | InvalidRequestError
+   */
+  400: ProviderAuthError1 | InvalidRequestError
+}
+
+export type ProviderDiscoverError = ProviderDiscoverErrors[keyof ProviderDiscoverErrors]
+
+export type ProviderDiscoverResponses = {
+  /**
+   * Success
+   */
+  200: Array<{
+    id: string
+    name?: string
+    canonicalID?: string
+    context?: number
+    output?: number
+    inputModalities?: Array<string>
+    outputModalities?: Array<string>
+    tools?: boolean
+    reasoning?: boolean
+    effort?: {
+      levels: Array<string>
+      default?: string
+      toggle?: boolean
+    }
+  }>
+}
+
+export type ProviderDiscoverResponse = ProviderDiscoverResponses[keyof ProviderDiscoverResponses]
+
 export type ProviderAuthData = {
   body?: never
   path?: never
@@ -17411,7 +17483,7 @@ export type WorkbenchImportMediaResponses = {
    * Success
    */
   200: {
-    kind: "image" | "video"
+    kind: "image" | "video" | "audio"
     path: string
     name: string
     mime: string

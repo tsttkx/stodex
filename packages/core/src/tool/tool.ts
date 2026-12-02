@@ -11,6 +11,7 @@ import { PermissionV2 } from "../permission"
 import type { BackgroundJob } from "../background-job"
 import type { ModelV2 } from "../model"
 import type { Permission } from "@stodex-ai/schema/permission"
+import type { OutputFormat } from "@stodex-ai/schema/prompt"
 
 export interface Context {
   readonly sessionID: SessionSchema.ID
@@ -87,6 +88,7 @@ export type SpawnInput = {
   readonly prompt: string
   readonly description: string
   readonly system?: string
+  readonly format?: OutputFormat
   readonly files?: ReadonlyArray<{ uri: string; mime: string; name?: string }>
   readonly toolCallID?: string
   /** Optional Claude-style teammate name used to form a deterministic team agent ID. */

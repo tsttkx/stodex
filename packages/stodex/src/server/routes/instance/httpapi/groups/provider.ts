@@ -8,6 +8,15 @@ import { InstanceContextMiddleware } from "../middleware/instance-context"
 import { WorkspaceRoutingMiddleware, WorkspaceRoutingQuery } from "../middleware/workspace-routing"
 import { described } from "./metadata"
 import { ProviderV2 } from "@stodex-ai/core/provider"
+import { ModelDiscovery } from "@stodex-ai/core/model-discovery"
+
+export const DiscoverProvider = Schema.Struct({
+  providerID: Schema.optionalKey(ProviderV2.ID),
+  baseURL: Schema.optionalKey(Schema.String),
+  apiFormat: Schema.optionalKey(Schema.Literals(["openai_chat", "openai_responses", "anthropic_messages"])),
+  apiKey: Schema.optionalKey(Schema.String),
+  headers: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+})
 
 const root = "/provider"
 
@@ -45,6 +54,15 @@ export const ProviderApi = HttpApi.make("provider")
             description: "Get a list of all available AI providers, including both available and connected ones.",
           }),
         ),
+        HttpApiEndpoint.post("discover", `${root}/discover`, {
+          query: WorkspaceRoutingQuery,
+          payload: DiscoverProvider,
+          success: Schema.Array(ModelDiscovery.ModelInfo),
+          error: ProviderAuthApiError,
+        }).annotateMerge(OpenApi.annotations({
+          identifier: "provider.discover", summary: "Fetch the model list from one provider",
+          description: "Fetch current model IDs and metadata without modifying configured models.",
+        })),
         HttpApiEndpoint.get("auth", `${root}/auth`, {
           query: WorkspaceRoutingQuery,
           success: described(ProviderAuth.Methods, "Provider auth methods"),

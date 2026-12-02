@@ -2,11 +2,12 @@ import { createEffect, createMemo, createSignal, For, lazy, on, Show, Suspense }
 import { createStore } from "solid-js/store"
 import { getFilename } from "@stodex-ai/core/util/path"
 import { Icon } from "@stodex-ai/ui/icon"
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { Tooltip } from "@stodex-ai/ui/tooltip"
 import { MenuV2 } from "@stodex-ai/ui/v2/menu-v2"
 import { useFile } from "@/context/file"
 import { useLanguage } from "@/context/language"
-import { fileExtension } from "@/utils/web-file-link"
+import { fileExtension, previewMediaMime } from "@/utils/web-file-link"
 import { WebReviewToolbarButton } from "../web-review-toolbar-icon"
 import { WebLoading } from "../web-loading"
 import { downloadWebFile, useWebFileActions } from "../web-file-actions"
@@ -52,7 +53,7 @@ export default function LibraryFile(props: {
   const t = useWorkbenchText()
   const actions = useWebFileActions(() => props.path)
   const [state, set] = createStore({
-    zoom: 0, editing: false, info: false,
+    zoom: 0, rename: undefined as string | undefined, info: false,
     toolbar: undefined as HTMLElement | undefined, saveToolbar: undefined as HTMLElement | undefined,
   })
   const path = createMemo(() => props.path)
@@ -66,6 +67,11 @@ export default function LibraryFile(props: {
   }))
   const writeContents = (blob: Blob) => props.onSaveContents!(blob, path(), (next) => { acknowledged = next })
   let titleButton: HTMLButtonElement | undefined
+  let renameInput: HTMLInputElement | undefined
+  const closeRename = () => {
+    set("rename", undefined)
+    titleButton?.focus({ preventScroll: true })
+  }
   const filename = () => getFilename(props.path)
   const extension = () => (filename().lastIndexOf(".") > 0 ? fileExtension(filename()) : "")
   const markdown = () => ["md", "markdown"].includes(extension())
@@ -83,7 +89,12 @@ export default function LibraryFile(props: {
     </For>
   </>
   const icon = () => libraryFileIcon(props.path) === "site" ? "code" : libraryFileIcon(props.path)
-  const supportedZoom = () => !["pdf", "html", "htm"].includes(fileExtension(props.path))
+  const supportedZoom = () => {
+    const content = file.get(path())?.content
+    if (["pdf", "html", "htm"].includes(extension()) || content?.mimeType === "application/pdf" || previewMediaMime(path())) return false
+    return ["docx", "pptx", "xlsx"].includes(extension()) || content?.type === "text" ||
+      content?.mimeType?.startsWith("text/") || content?.mimeType?.startsWith("image/")
+  }
   const title = () => {
     const suffix = extension()
     if (!suffix || !props.title.toLowerCase().endsWith(`.${suffix}`)) return props.title
@@ -105,7 +116,7 @@ export default function LibraryFile(props: {
       onOpen={actions.local() ? () => void actions.open("open") : undefined} onDownload={() => void actions.download()} />
   )
   createEffect(on(editorPath, () => {
-    set({ zoom: 0, editing: false, info: false })
+    set({ zoom: 0, rename: undefined, info: false })
   }))
   createEffect(() => void file.preview(path()))
   return (
@@ -124,7 +135,12 @@ export default function LibraryFile(props: {
             <Icon name="chevron-down" size="small" />
           </MenuV2.Trigger>
           <MenuV2.Portal>
-            <MenuV2.Content class="web-file-actions-menu wb-library-menu wb-library-title-menu">
+            <MenuV2.Content class="web-file-actions-menu wb-library-menu wb-library-title-menu" onCloseAutoFocus={(event) => {
+              if (state.rename === undefined) return
+              event.preventDefault()
+              renameInput?.focus({ preventScroll: true })
+              renameInput?.select()
+            }}>
               <MenuV2.Group>
                 <MenuV2.GroupLabel class="wb-library-menu-filename" title={filename()}>
                   <WorkbenchIcon name={icon()} size={16} />
@@ -164,7 +180,7 @@ export default function LibraryFile(props: {
                   void file.load(props.path, { force: true })
                 }}>{t("reloadFile")}</MenuV2.Item>
                 <Show when={props.onRename}>
-                  <MenuV2.Item onSelect={() => set("editing", true)}>{t("renameItem")}</MenuV2.Item>
+                  <MenuV2.Item onSelect={() => set("rename", props.title)}>{t("renameItem")}</MenuV2.Item>
                 </Show>
                 <Show when={props.onSource}>
                   <MenuV2.Item onSelect={() => props.onSource?.()}>{t("openSource")}</MenuV2.Item>
@@ -216,8 +232,8 @@ export default function LibraryFile(props: {
             onClick={() => void actions.download()}
           ><Icon name="download" size="small" /></WebReviewToolbarButton>
           <MenuV2 placement="bottom-end" gutter={6}>
-            <MenuV2.Trigger class="wb-secondary" aria-label={t("fileActions")}>
-              <Icon name="link" size="small" />
+            <MenuV2.Trigger class="wb-secondary wb-library-file-actions" aria-label={t("fileActions")} title={t("fileActions")}>
+              <InterfaceIcon name="ellipsis" size={16} />
               <span>{t("fileActions")}</span>
             </MenuV2.Trigger>
             <MenuV2.Portal>
@@ -289,14 +305,23 @@ export default function LibraryFile(props: {
           </dl>
         </WorkbenchSheet>
       </Show>
-      <Show when={state.editing}>
-        <form class="wb-library-rename" onSubmit={(event) => {
+      <Show when={state.rename !== undefined}>
+        <form class="wb-library-rename" onKeyDown={(event) => {
+          if (event.key !== "Escape" || event.isComposing) return
           event.preventDefault()
-          if (props.title.trim()) set("editing", false)
+          event.stopPropagation()
+          closeRename()
+        }} onSubmit={(event) => {
+          event.preventDefault()
+          const title = state.rename?.trim()
+          if (!title || props.busy || props.saving) return
+          if (title !== props.title) props.onRename?.(title)
+          closeRename()
         }}>
-          <input aria-label={t("title")} value={props.title} disabled={props.saving || props.busy}
-            onInput={(event) => props.onRename?.(event.currentTarget.value)} />
-          <button class="wb-secondary" type="submit">{t("done")}</button>
+          <input ref={renameInput} aria-label={t("title")} value={state.rename ?? ""}
+            onInput={(event) => set("rename", event.currentTarget.value)} />
+          <button class="wb-secondary" type="button" onClick={closeRename}>{t("cancel")}</button>
+          <button class="wb-primary" type="submit" disabled={!state.rename?.trim() || props.saving || props.busy}>{t("done")}</button>
         </form>
       </Show>
       <Show when={extension() === "pptx" && props.onSaveContents && (props.itemID || path())} keyed fallback={

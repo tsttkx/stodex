@@ -1,5 +1,7 @@
 import { Effect, Schema } from "effect"
 import { ToolCall } from "@stodex-ai/llm"
+import { Catalog } from "@stodex-ai/core/catalog"
+import { MediaGeneration } from "@stodex-ai/schema/media-generation"
 import { PermissionV2 } from "@stodex-ai/core/permission"
 import { SessionV2 } from "@stodex-ai/core/session"
 import { SessionMessage } from "@stodex-ai/core/session/message"
@@ -14,6 +16,7 @@ export const makeWorkflowMediaTool = (context: Tool.Context) =>
     const sessions = yield* SessionV2.Service
     const store = yield* SessionStore.Service
     const registry = yield* ToolRegistry.Service
+    const catalog = yield* Catalog.Service
     const permission = yield* PermissionV2.Service
     const runtime = yield* Effect.context<never>()
     const children = new Map<string, SessionSchema.ID>()
@@ -26,7 +29,7 @@ export const makeWorkflowMediaTool = (context: Tool.Context) =>
             assert: (input: PermissionV2.AssertInput) =>
               permission.assert(input).pipe(Effect.andThen(override.assert(input))),
           }
-    return (request: { runId: string; address: string; input: Record<string, unknown> }, signal: AbortSignal) =>
+    const call = (request: { runId: string; address: string; input: Record<string, unknown> }, signal: AbortSignal) =>
       Effect.runPromise(
         Effect.gen(function* () {
           const action = request.input.action
@@ -85,4 +88,13 @@ export const makeWorkflowMediaTool = (context: Tool.Context) =>
         }).pipe(Effect.provide(runtime)),
         { signal },
       )
+    return Object.assign(call, {
+      model: async (reference: string, signal: AbortSignal) => {
+        const all = await Effect.runPromise(catalog.model.available().pipe(Effect.provide(runtime)), { signal })
+        const selected = all.find(model => model.providerID + "/" + model.id === reference)
+        if (!selected) throw new Error("请选择已启用的媒体模型：" + reference)
+        const id = selected.requestModelId ?? selected.api.id
+        return { id, native: MediaGeneration.nativeMiniMax(id, selected.compat?.stodexMediaProtocol, selected.api.url) }
+      },
+    })
   })

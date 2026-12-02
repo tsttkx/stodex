@@ -7,7 +7,7 @@ import { requireWorkflowRunId } from "@stodex-ai/workflow-engine/paths"
 import { dynamicWorkflowRunsDirectory } from "@/dynamic-workflow/persistence"
 import type { DynamicWorkflowRunProgress } from "@/dynamic-workflow/progress"
 import { readPublication, readWorkbench, WorkbenchConflict } from "./store"
-import { canvasRunGraph, canvasRunOrigin, compileWorkflow, setCanvasRunMode } from "./workflow"
+import { canvasRunGraph, canvasRunOrigin, checkCanvasWorkflow, setCanvasRunMode } from "./workflow"
 
 export async function prepareCanvasRun(directory: string, input: {
   id: string
@@ -29,7 +29,7 @@ export async function prepareCanvasRun(directory: string, input: {
   }
   if (item.revision !== input.expectedRevision) throw new WorkbenchConflict("The draft changed. Save it and retry.")
   return {
-    script: setCanvasRunMode(compileWorkflow(item, input.nodeID).source, input.mode),
+    script: setCanvasRunMode((await checkCanvasWorkflow(item, input.nodeID)).source, input.mode),
     args: input.args,
     maxConcurrency: item.data.settings?.maxConcurrency,
   }

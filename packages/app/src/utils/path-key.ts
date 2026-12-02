@@ -22,3 +22,8 @@ export const pathKey = (path: string) => {
   if (isDrive(trimmed)) return `${trimmed}/` as PathKey
   return trimmed as PathKey
 }
+
+export function historyDirectoryKey(directory: string) {
+  const key = pathKey(directory)
+  return /^[a-z]:/i.test(key) || key.startsWith("//") ? key.toLowerCase() : key
+}

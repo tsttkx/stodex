@@ -11,6 +11,7 @@ import { base64Encode } from "@stodex-ai/core/util/encode"
 import { decode64 } from "@/utils/base64"
 import { EventSessionError } from "@stodex-ai/sdk/v2"
 import { Persist, persisted } from "@/utils/persist"
+import { historyDirectoryKey } from "@/utils/path-key"
 import { playSoundById } from "@/utils/sound"
 import { useGlobal } from "./global"
 import { ServerConnection, useServer } from "./server"
@@ -57,6 +58,11 @@ type NotificationIndex = {
 const MAX_NOTIFICATIONS = 500
 const NOTIFICATION_TTL_MS = 1000 * 60 * 60 * 24 * 30
 
+// Earlier desktop versions stored directory-only errors under a synthetic session ID.
+function hasSession(notification: Notification): notification is Notification & { session: string } {
+  return !!notification.session && notification.session !== "global"
+}
+
 function pruneNotifications(list: Notification[]) {
   const cutoff = Date.now() - NOTIFICATION_TTL_MS
   const pruned = list.filter((n) => n.time >= cutoff)
@@ -85,7 +91,7 @@ function buildNotificationIndex(list: Notification[]) {
   const index = createNotificationIndex()
 
   list.forEach((notification) => {
-    if (notification.session) {
+    if (hasSession(notification)) {
       const all = index.session.all[notification.session] ?? []
       index.session.all[notification.session] = [...all, notification]
       if (!notification.viewed) {
@@ -97,13 +103,14 @@ function buildNotificationIndex(list: Notification[]) {
     }
 
     if (notification.directory) {
-      const all = index.project.all[notification.directory] ?? []
-      index.project.all[notification.directory] = [...all, notification]
+      const directory = historyDirectoryKey(notification.directory)
+      const all = index.project.all[directory] ?? []
+      index.project.all[directory] = [...all, notification]
       if (!notification.viewed) {
-        const unseen = index.project.unseen[notification.directory] ?? []
-        index.project.unseen[notification.directory] = [...unseen, notification]
-        index.project.unseenCount[notification.directory] = unseen.length + 1
-        if (notification.type === "error") index.project.unseenHasError[notification.directory] = true
+        const unseen = index.project.unseen[directory] ?? []
+        index.project.unseen[directory] = [...unseen, notification]
+        index.project.unseenCount[directory] = unseen.length + 1
+        if (notification.type === "error") index.project.unseenHasError[directory] = true
       }
     }
   })
@@ -147,9 +154,8 @@ export const { use: useNotification, provider: NotificationProvider } = createSi
     }
     const unavailable = {
       ready: () => false,
-      hasUnseen: () => false,
       session: unavailableIndex,
-      project: unavailableIndex,
+      project: { ...unavailableIndex, markNoticesViewed: (_directory: string) => {} },
     }
 
     const ensure = (key: ServerConnection.Key | undefined) => {
@@ -249,6 +255,9 @@ function createServerNotificationState(input: {
   const [index, setIndex] = createStore<NotificationIndex>(buildNotificationIndex(store.list))
 
   const meta = { pruned: false, disposed: false }
+  const pendingVisits = new Set<string>()
+  const pendingSessionReads = new Set<string>()
+  const lifecycles = new Map<string, { status: "archived" | "deleted" | "active" }>()
 
   const updateUnseen = (scope: "session" | "project", key: string, unseen: Notification[]) => {
     setIndex(scope, "unseen", key, unseen)
@@ -262,7 +271,7 @@ function createServerNotificationState(input: {
   }
 
   const appendToIndex = (notification: Notification) => {
-    if (notification.session) {
+    if (hasSession(notification)) {
       setIndex("session", "all", notification.session, (all = []) => [...all, notification])
       if (!notification.viewed) {
         setIndex("session", "unseen", notification.session, (unseen = []) => [...unseen, notification])
@@ -272,17 +281,18 @@ function createServerNotificationState(input: {
     }
 
     if (notification.directory) {
-      setIndex("project", "all", notification.directory, (all = []) => [...all, notification])
+      const directory = historyDirectoryKey(notification.directory)
+      setIndex("project", "all", directory, (all = []) => [...all, notification])
       if (!notification.viewed) {
-        setIndex("project", "unseen", notification.directory, (unseen = []) => [...unseen, notification])
-        setIndex("project", "unseenCount", notification.directory, (count = 0) => count + 1)
-        if (notification.type === "error") setIndex("project", "unseenHasError", notification.directory, true)
+        setIndex("project", "unseen", directory, (unseen = []) => [...unseen, notification])
+        setIndex("project", "unseenCount", directory, (count = 0) => count + 1)
+        if (notification.type === "error") setIndex("project", "unseenHasError", directory, true)
       }
     }
   }
 
   const removeFromIndex = (notification: Notification) => {
-    if (notification.session) {
+    if (hasSession(notification)) {
       setIndex("session", "all", notification.session, (all = []) => all.filter((n) => n !== notification))
       if (!notification.viewed) {
         const unseen = (index.session.unseen[notification.session] ?? empty).filter((n) => n !== notification)
@@ -291,12 +301,44 @@ function createServerNotificationState(input: {
     }
 
     if (notification.directory) {
-      setIndex("project", "all", notification.directory, (all = []) => all.filter((n) => n !== notification))
+      const directory = historyDirectoryKey(notification.directory)
+      setIndex("project", "all", directory, (all = []) => all.filter((n) => n !== notification))
       if (!notification.viewed) {
-        const unseen = (index.project.unseen[notification.directory] ?? empty).filter((n) => n !== notification)
-        updateUnseen("project", notification.directory, unseen)
+        const unseen = (index.project.unseen[directory] ?? empty).filter((n) => n !== notification)
+        updateUnseen("project", directory, unseen)
       }
     }
+  }
+
+  const markNoticesViewed = (path: string) => {
+    const directory = historyDirectoryKey(path)
+    if (!meta.pruned) {
+      pendingVisits.add(directory)
+      return
+    }
+    const unseen = index.project.unseen[directory] ?? empty
+    if (!unseen.some(n => !hasSession(n))) return
+    batch(() => {
+      setStore("list", n => !n.viewed && !hasSession(n) && !!n.directory && historyDirectoryKey(n.directory) === directory, "viewed", true)
+      updateUnseen("project", directory, unseen.filter(hasSession))
+    })
+  }
+
+  const markSessionViewed = (session: string) => {
+    if (!meta.pruned) {
+      pendingSessionReads.add(session)
+      return
+    }
+    const unseen = index.session.unseen[session] ?? empty
+    if (!unseen.length) return
+    const projects = new Set(unseen.flatMap(n => n.directory ? [historyDirectoryKey(n.directory)] : []))
+    batch(() => {
+      setStore("list", n => n.session === session && !n.viewed, "viewed", true)
+      updateUnseen("session", session, [])
+      projects.forEach(directory => {
+        updateUnseen("project", directory, (index.project.unseen[directory] ?? empty).filter(n => n.session !== session))
+      })
+    })
   }
 
   createEffect(() => {
@@ -307,6 +349,10 @@ function createServerNotificationState(input: {
     batch(() => {
       setStore("list", list)
       setIndex(reconcile(buildNotificationIndex(list), { merge: false }))
+      pendingVisits.forEach(markNoticesViewed)
+      pendingVisits.clear()
+      pendingSessionReads.forEach(markSessionViewed)
+      pendingSessionReads.clear()
     })
   })
 
@@ -333,20 +379,30 @@ function createServerNotificationState(input: {
       .catch(() => undefined)
   }
 
+  const inspectSession = (directory: string, sessionID: string | undefined, visit: (session: Awaited<ReturnType<typeof lookup>>) => void) => {
+    const before = sessionID ? lifecycles.get(sessionID) : undefined
+    if (before && before.status !== "active") return
+    void lookup(directory, sessionID).then(session => {
+      // An old lookup cannot reintroduce unread activity after an archive/delete, even if the session was since restored.
+      if (meta.disposed || (sessionID && before !== lifecycles.get(sessionID))) return
+      if (session?.time.archived != null) return markSessionViewed(session.id)
+      visit(session)
+    })
+  }
+
   const viewedInCurrentSession = (directory: string, sessionID?: string) => {
     if (!input.active()) return false
     const activeDirectory = currentDirectory()
     const activeSession = currentSession()
     if (!activeSession) return false
     if (!sessionID) return false
-    if (activeDirectory && directory !== activeDirectory) return false
+    if (activeDirectory && historyDirectoryKey(directory) !== historyDirectoryKey(activeDirectory)) return false
     return sessionID === activeSession
   }
 
   const handleSessionIdle = (directory: string, event: { properties: { sessionID?: string } }, time: number) => {
     const sessionID = event.properties.sessionID
-    void lookup(directory, sessionID).then((session) => {
-      if (meta.disposed) return
+    inspectSession(directory, sessionID, (session) => {
       if (!session) return
       if (session.parentID) return
 
@@ -375,8 +431,7 @@ function createServerNotificationState(input: {
     time: number,
   ) => {
     const sessionID = event.properties.sessionID
-    void lookup(directory, sessionID).then((session) => {
-      if (meta.disposed) return
+    inspectSession(directory, sessionID, (session) => {
       if (session?.parentID) return
 
       if (settings.sounds.errorsEnabled()) {
@@ -389,7 +444,7 @@ function createServerNotificationState(input: {
         time,
         viewed: viewedInCurrentSession(directory, sessionID),
         type: "error",
-        session: sessionID ?? "global",
+        session: sessionID,
         error,
       })
       const description =
@@ -412,8 +467,8 @@ function createServerNotificationState(input: {
       store.list.some((item) => item.type === "message" && item.session === sessionID && item.messageID === messageID)
     )
       return
-    void lookup(directory, sessionID).then((session) => {
-      if (meta.disposed || !session || session.parentID) return
+    inspectSession(directory, sessionID, (session) => {
+      if (!session || session.parentID) return
       append({
         type: "message",
         messageID,
@@ -427,6 +482,17 @@ function createServerNotificationState(input: {
 
   const unsub = serverSDK().event.listen((e) => {
     const event = e.details
+    if (event.type === "session.deleted" || event.type === "session.updated" || event.type === "session.created") {
+      const session = event.properties.info
+      const previous = lifecycles.get(session.id)
+      if (event.type === "session.deleted" || session.time.archived != null) {
+        lifecycles.set(session.id, { status: event.type === "session.deleted" || previous?.status === "deleted" ? "deleted" : "archived" })
+        markSessionViewed(session.id)
+      } else if (previous?.status === "archived" || (previous?.status === "deleted" && event.type === "session.created")) {
+        lifecycles.set(session.id, { status: "active" })
+      }
+      return
+    }
     if (event.type === "session.next.text.delta" && event.properties.delta.trim()) {
       handleMessage(e.name, event.properties.sessionID, event.properties.assistantMessageID)
       return
@@ -460,7 +526,6 @@ function createServerNotificationState(input: {
 
   return {
     ready,
-    hasUnseen: () => Object.values(index.session.unseenCount).some((count) => count > 0),
     session: {
       all(session: string) {
         return index.session.all[session] ?? empty
@@ -474,51 +539,36 @@ function createServerNotificationState(input: {
       unseenHasError(session: string) {
         return index.session.unseenHasError[session] ?? false
       },
-      markViewed(session: string) {
-        const unseen = index.session.unseen[session] ?? empty
-        if (!unseen.length) return
-
-        const projects = [
-          ...new Set(unseen.flatMap((notification) => (notification.directory ? [notification.directory] : []))),
-        ]
-        batch(() => {
-          setStore("list", (n) => n.session === session && !n.viewed, "viewed", true)
-          updateUnseen("session", session, [])
-          projects.forEach((directory) => {
-            const next = (index.project.unseen[directory] ?? empty).filter(
-              (notification) => notification.session !== session,
-            )
-            updateUnseen("project", directory, next)
-          })
-        })
-      },
+      markViewed: markSessionViewed,
     },
     project: {
+      markNoticesViewed,
       all(directory: string) {
-        return index.project.all[directory] ?? empty
+        return index.project.all[historyDirectoryKey(directory)] ?? empty
       },
       unseen(directory: string) {
-        return index.project.unseen[directory] ?? empty
+        return index.project.unseen[historyDirectoryKey(directory)] ?? empty
       },
       unseenCount(directory: string) {
-        return index.project.unseenCount[directory] ?? 0
+        return index.project.unseenCount[historyDirectoryKey(directory)] ?? 0
       },
       unseenHasError(directory: string) {
-        return index.project.unseenHasError[directory] ?? false
+        return index.project.unseenHasError[historyDirectoryKey(directory)] ?? false
       },
-      markViewed(directory: string) {
+      markViewed(path: string) {
+        const directory = historyDirectoryKey(path)
         const unseen = index.project.unseen[directory] ?? empty
         if (!unseen.length) return
 
         const sessions = [
-          ...new Set(unseen.flatMap((notification) => (notification.session ? [notification.session] : []))),
+          ...new Set(unseen.filter(hasSession).map(n => n.session)),
         ]
         batch(() => {
-          setStore("list", (n) => n.directory === directory && !n.viewed, "viewed", true)
+          setStore("list", n => !!n.directory && historyDirectoryKey(n.directory) === directory && !n.viewed, "viewed", true)
           updateUnseen("project", directory, [])
           sessions.forEach((session) => {
             const next = (index.session.unseen[session] ?? empty).filter(
-              (notification) => notification.directory !== directory,
+              (n) => !n.directory || historyDirectoryKey(n.directory) !== directory,
             )
             updateUnseen("session", session, next)
           })

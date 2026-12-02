@@ -1,6 +1,8 @@
 export * as CallModelTool from "./call-model"
 
 import { LLM, LLMClient, LLMEvent, type ContentPart } from "@stodex-ai/llm"
+import { MediaGeneration } from "@stodex-ai/schema/media-generation"
+import { generateMiniMax, type Reference } from "./minimax-media"
 import { Effect, Layer, Schema } from "effect"
 import { Headers } from "effect/unstable/http"
 import { open, link, unlink } from "node:fs/promises"
@@ -23,15 +25,21 @@ const Input = Schema.Struct({
   model: Schema.optional(Schema.String.annotate({ description: "Exact provider/model reference returned by list." })),
   query: Schema.optional(Schema.String.annotate({ description: "Filter list by ID, name or task." })),
   prompt: Schema.optional(Schema.String),
+  references: Schema.optional(Schema.Array(MediaGeneration.Input).check(Schema.isMaxLength(16)).annotate({
+    description: "MiniMax: ordered references. source is a local path, public HTTPS URL, or H3 mm_file:// ID. Roles are reference_image, first_frame, last_frame, reference_video or reference_audio.",
+  })),
+  media: Schema.optional(MediaGeneration.Options.annotate({
+    description: "MiniMax generation controls; read media_controls from list first. Image: use size OR media.ratio/media.area, never both. H3 video: use media.resolution (not size); first/last-frame mode inherits the reference aspect ratio. Use seconds for duration. Do not mix first/last frames with reference_image/video/audio.",
+  })),
   input_file: Schema.optional(
     Schema.String.annotate({
       description:
-        "Local chat attachment, audio to transcribe, or a PNG/JPEG/WebP reference for image or video generation.",
+        "Local chat attachment, audio to transcribe, or a PNG/JPEG/WebP reference for generation. MiniMax video treats this as first_frame (S2V-01: reference_image); use references to choose other roles.",
     }),
   ),
   output_file: Schema.optional(
     Schema.String.annotate({
-      description: "New .png for image generation, .mp3 for speech, or .mp4 for a completed video.",
+      description: "New output path. Use .png, .jpg or .webp to match the image format, .mp3 for speech or .mp4 for video_status.",
     }),
   ),
   voice: Schema.optional(Schema.String),
@@ -45,7 +53,7 @@ const Input = Schema.Struct({
   size: Schema.optional(
     Schema.String.check(Schema.isPattern(/^[1-9]\d*x[1-9]\d*$/)).annotate({
       description:
-        "Requested image or video dimensions as WIDTHxHEIGHT, for example 720x1280. Use a size supported by the selected model.",
+        "Pixel dimensions as WIDTHxHEIGHT when supported. MiniMax images: mutually exclusive with media.ratio/media.area. MiniMax videos: omit size and use media.resolution; consult list for supported values.",
     }),
   ),
 })
@@ -55,6 +63,8 @@ const mime: Record<string, string> = {
   ".jpeg": "image/jpeg",
   ".webp": "image/webp",
   ".gif": "image/gif",
+  ".heic": "image/heic",
+  ".heif": "image/heif",
   ".mp3": "audio/mpeg",
   ".wav": "audio/wav",
   ".m4a": "audio/mp4",
@@ -78,7 +88,7 @@ export const make = Effect.gen(function* () {
   const paths = yield* LocationMutation.Service
   return Tool.make({
     description:
-      "Delegate a task to another configured model while keeping the conversation model. List available models and their tasks first. Use chat for analysis, image to generate a PNG, speech for MP3, transcription for audio to text, and video then video_status for MP4. Image and video generation accept an optional reference image for models with image input. Pass only the information needed for the task.",
+      "Delegate a task to another configured model while keeping the conversation model. List available models and their tasks first; follow each model's media_controls for valid dimensions, duration and reference modes. Use chat for analysis, image to generate a PNG, speech for MP3, transcription for audio to text, and video then video_status for MP4. Image and video generation accept references for models with the corresponding input capabilities. Pass only the information needed for the task.",
     searchHint:
       "call configured model delegate consult generate image video audio speech transcribe 调用其他模型 图片生成 视频生成 语音转写 配音",
     input: Input,
@@ -101,6 +111,9 @@ export const make = Effect.gen(function* () {
               name: m.name,
               task: task(m),
               input: m.capabilities.input,
+              ...(["image", "video"].includes(task(m)) && MediaGeneration.nativeMiniMax(m.requestModelId ?? m.api.id, m.compat?.stodexMediaProtocol, m.api.url)
+                ? { media_protocol: "minimax", reference_roles: MediaGeneration.availableRoles(m.requestModelId ?? m.api.id, task(m)),
+                  media_controls: miniMaxControls(m.requestModelId ?? m.api.id) } : {}),
             }))
             .filter((m) => !query || [m.model, m.name, m.task].some((v) => v.toLowerCase().includes(query)))
             .sort((a, b) => Number(b.task !== "chat") - Number(a.task !== "chat"))
@@ -115,7 +128,7 @@ export const make = Effect.gen(function* () {
           return yield* failure("A prompt is required.")
         if (input.action === "transcription" && !input.input_file) return yield* failure("An audio file is required.")
         if (input.action === "speech" && !input.output_file) return yield* failure("Choose a new .mp3 output path.")
-        if (input.action === "image" && !input.output_file) return yield* failure("Choose a new .png output path.")
+        if (input.action === "image" && !input.output_file) return yield* failure("Choose a new image output path.")
         if (input.action === "video_status" && !/^[a-zA-Z0-9_-]{1,180}$/.test(input.job ?? ""))
           return yield* failure("A valid video job ID is required.")
         const session = yield* sessions.get(context.sessionID)
@@ -128,8 +141,59 @@ export const make = Effect.gen(function* () {
           ...session,
           model: { providerID: selected.providerID, id: selected.id },
         })
+        const id = selected.requestModelId ?? selected.api.id
+        const native = (kind === "image" || kind === "video") && MediaGeneration.nativeMiniMax(id, selected.compat?.stodexMediaProtocol, target.route.endpoint.baseURL)
+        if (!native && (input.references?.length || Object.values(input.media ?? {}).some(v => v !== undefined)))
+          return yield* failure("所选模型使用通用媒体接口，无法发送 MiniMax 专属参数。")
+        if (input.references?.length && input.input_file) return yield* failure("请使用 references 或 input_file 传入素材。")
+        const inputs = native && input.action !== "video_status" ? input.references ?? (input.input_file
+          ? [{ role: kind === "image" || id === "S2V-01" ? "reference_image" as const : "first_frame" as const, source: input.input_file }] : []) : []
+        const inferredFormat = input.action === "image" && input.output_file ? mime[path.extname(input.output_file).toLowerCase()] : undefined
+        const options = { ...(native && inferredFormat === "image/jpeg" ? { format: "jpeg" as const } :
+          native && inferredFormat === "image/webp" ? { format: "webp" as const } : {}), ...input.media }
+        const refs: Reference[] = []
+        if (native && (kind === "image" || kind === "video") && input.action !== "video_status") {
+          const error = MediaGeneration.checkMiniMax(id, kind, options, inputs.map(ref => ref.role), input.size, input.seconds)
+          if (error) return yield* failure(error)
+          const limit = kind === "image" ? MediaGeneration.legacyImage(id) ? 1500 : 32000 : MediaGeneration.legacyVideo(id) ? 2000 : 7000
+          if (Array.from(input.prompt ?? "").length > limit) return yield* failure("MiniMax 提示词最多支持 " + limit + " 个字符。")
+          let referenceBytes = 0
+          const binaryImageEdit = kind === "image" && !MediaGeneration.legacyImage(id) &&
+            inputs.every(ref => !MediaGeneration.referenceURL(ref.source, true))
+          for (const ref of inputs) {
+            const mediaKind = MediaGeneration.roleKind(ref.role)
+            if (!selected.capabilities.input.includes(mediaKind)) return yield* failure("请在模型设置中启用对应的素材输入类型：" + mediaKind)
+            if (MediaGeneration.referenceURL(ref.source, !MediaGeneration.legacyImage(id) && !MediaGeneration.legacyVideo(id))) {
+              refs.push({ role: ref.role, url: ref.source })
+              continue
+            }
+            const file = yield* paths.resolve({ path: ref.source, kind: "file" })
+            if (file.externalDirectory) yield* policy.assert({ ...grant, ...LocationMutation.externalDirectoryPermission(file.externalDirectory) })
+            yield* policy.assert({ ...grant, action: "read", resources: [file.resource], save: [file.resource] })
+            const type = mime[path.extname(file.canonical).toLowerCase()]
+            const allowed = mediaKind === "audio" ? ["audio/wav", "audio/mpeg"] : mediaKind === "video" ? ["video/mp4", "video/quicktime"] :
+              ["image/jpeg", "image/png", "image/webp", ...(MediaGeneration.legacyImage(id) || MediaGeneration.legacyVideo(id) ? [] : ["image/heic", "image/heif"])]
+            if (!allowed.includes(type)) return yield* failure("MiniMax 不支持此参考素材格式。")
+            const max = mediaKind === "audio" ? 15_000_000 : mediaKind === "video" ? 50_000_000 : kind === "image" && !MediaGeneration.legacyImage(id) ? 64 * 1024 * 1024 : MediaGeneration.legacyVideo(id) ? 19_999_999 : 30_000_000
+            const bytes = yield* Effect.tryPromise({ try: async () => {
+              const handle = await open(file.canonical, "r")
+              try {
+                const info = await handle.stat()
+                const size = referenceBytes + info.size
+                if (!info.isFile() || info.size > max || (binaryImageEdit ? size : Math.ceil(size / 3) * 4) > 64 * 1024 * 1024)
+                  throw new Error("参考文件过大，请使用公网素材 URL。")
+                const buffer = await handle.readFile()
+                if (buffer.length !== info.size || !buffer.length || !matchesReference(type, buffer)) throw new Error("参考素材与声明的文件格式不符。")
+                return buffer
+              } finally { await handle.close() }
+            }, catch: e => Tool.executionFailure(e, "读取参考素材失败") })
+            const data = bytes.toString("base64")
+            referenceBytes += bytes.length
+            refs.push({ role: ref.role, url: "data:" + type + ";base64," + data })
+          }
+        }
         const attachment =
-          input.input_file && ["chat", "transcription", "image", "video"].includes(input.action)
+          !native && input.input_file && ["chat", "transcription", "image", "video"].includes(input.action)
             ? yield* Effect.gen(function* () {
                 const file = yield* paths.resolve({ path: input.input_file!, kind: "file" })
                 const type = mime[path.extname(file.canonical).toLowerCase()]
@@ -184,13 +248,14 @@ export const make = Effect.gen(function* () {
             return yield* failure("The target model did not return a text answer.")
           return response.text
         }
-        const output =
+        const outputs =
           input.output_file &&
           (input.action === "speech" || input.action === "image" || input.action === "video_status")
-            ? yield* Effect.gen(function* () {
-                const file = yield* paths.resolve({ path: input.output_file!, kind: "file" })
-                const extension = kind === "speech" ? ".mp3" : kind === "image" ? ".png" : ".mp4"
-                if (path.extname(file.canonical).toLowerCase() !== extension)
+            ? yield* Effect.forEach(Array.from({ length: native && kind === "image" ? options.count ?? 1 : 1 }, (_, i) => MediaGeneration.imageFilename(input.output_file!, i)), name => Effect.gen(function* () {
+                const file = yield* paths.resolve({ path: name, kind: "file" })
+                const extension = kind === "speech" ? ".mp3" : kind === "image" ? (native ? MediaGeneration.imageExtension(id, options.format) : ".png") : ".mp4"
+                const actual = path.extname(file.canonical).toLowerCase()
+                if (actual !== extension && !(actual === ".jpeg" && extension === ".jpg"))
                   return yield* failure("Choose a new output filename with the correct extension.")
                 if (file.externalDirectory)
                   yield* policy.assert({
@@ -201,8 +266,9 @@ export const make = Effect.gen(function* () {
                 if (yield* Effect.promise(() => Bun.file(file.canonical).exists()))
                   return yield* failure("Choose a new output filename.")
                 return file.canonical
-              })
-            : undefined
+              }))
+            : []
+        const output = outputs[0]
         const base = target.route.endpoint.baseURL
         const endpoint = base && URL.parse(base)
         if (
@@ -235,12 +301,14 @@ export const make = Effect.gen(function* () {
         })
         return yield* Effect.tryPromise({
           try: async (cancel) => {
-            const signal = AbortSignal.any([cancel, AbortSignal.timeout(180_000)])
+            const signal = AbortSignal.any([cancel, AbortSignal.timeout(native && kind === "image" ? 600_000 : 180_000)])
+            const mediaHeaders = native && headers["x-api-key"] && !headers.authorization
+              ? Headers.set(Headers.remove(headers, "x-api-key"), "authorization", "Bearer " + headers["x-api-key"]) : headers
             const send = async (address: string, body?: string | FormData, json = false) => {
               // fetch supplies the boundary for this particular FormData instance.
               const requestHeaders = json
-                ? Headers.set(headers, "content-type", "application/json")
-                : Headers.remove(headers, "content-type")
+                ? Headers.set(mediaHeaders, "content-type", "application/json")
+                : Headers.remove(mediaHeaders, "content-type")
               const res = await fetch(address, {
                 method: body === undefined ? "GET" : "POST",
                 headers: requestHeaders,
@@ -249,12 +317,21 @@ export const make = Effect.gen(function* () {
                 redirect: "error",
               })
               if (!res.ok) {
+                if (native) {
+                  const data = await readBounded(res, 64_000).then(b => JSON.parse(b.toString("utf8"))).catch(() => undefined)
+                  const reason = data?.error?.message ?? data?.base_resp?.status_msg
+                  throw new Error("MiniMax HTTP " + res.status + (typeof reason === "string" ? " · " + reason.slice(0, 500) : ""))
+                }
                 await res.body?.cancel()
                 throw new Error("Media provider returned HTTP " + res.status)
               }
               return res
             }
-            const id = selected.requestModelId ?? selected.api.id
+            if (native && (kind === "image" || kind === "video")) return generateMiniMax({ id, model: input.model!, kind,
+              prompt: input.prompt ?? "", base: endpoint, options, refs, size: input.size, seconds: input.seconds,
+              job: input.action === "video_status" ? input.job : undefined, outputs, signal, send, read: readBounded,
+              download: address => fetchMediaContent(address, endpoint, mediaHeaders, signal),
+              save: (response, file, type, signal) => saveMedia(response, file, type, signal, type === "video") })
             if (kind === "image") {
               const params = { model: id, prompt: input.prompt!, ...(input.size ? { size: input.size } : {}) }
               const response = attachment
@@ -336,6 +413,60 @@ export const make = Effect.gen(function* () {
       ),
   })
 })
+
+function miniMaxControls(id: string) {
+  if (MediaGeneration.imageModels.includes(id) && !MediaGeneration.legacyImage(id))
+    return {
+      modes: ["text_to_image", "image_edit"],
+      dimensions: {
+        choose_one: ["size", "media.ratio + media.area"],
+        size: { format: "WIDTHxHEIGHT", min_pixels: 655360, max_pixels: 20000000, aspect_ratio_range: "1:3 to 3:1" },
+        ratio: { format: "auto or X:Y", min_component: 1, max_component: 300, aspect_ratio_range: "1:3 to 3:1", default: "auto" },
+        area: { values: ["1K", "2K", "4K"], default: "4K" },
+      },
+      count: { min: 1, max: 10, default: 1 },
+      format: ["jpeg", "png", "webp"],
+      response: ["url", "base64"],
+      reference_image_limit: 16,
+      constraints: [
+        "Omit media.ratio and media.area when setting size.",
+        "stream requires response=url; image_edit always enhances the prompt.",
+      ],
+      example: { media: { ratio: "9:16", area: "2K", format: "png" } },
+    }
+  if (MediaGeneration.videoModels.includes(id) && !MediaGeneration.legacyVideo(id))
+    return {
+      seconds: { min: id === "MiniMax-H3-Max" ? 5 : 4, max: 15, default: 6 },
+      resolution: { values: MediaGeneration.resolutions(id), default: "768P" },
+      modes: {
+        text_to_video: { references: [], ratio: MediaGeneration.videoRatios, default_ratio: "16:9" },
+        image_to_video: {
+          reference_roles: ["first_frame", "last_frame"],
+          limit_per_role: 1,
+          ratio: "adaptive",
+          note: "The reference image determines the aspect ratio; valid fixed ratios are ignored.",
+        },
+        reference_to_video: {
+          reference_limits: { reference_image: 9, reference_video: 3, reference_audio: 3 },
+          ratio: id === "MiniMax-H3-Lite" ? MediaGeneration.videoRatios : ["adaptive", ...MediaGeneration.videoRatios],
+          default_ratio: id === "MiniMax-H3-Lite" ? "16:9" : "adaptive",
+        },
+      },
+      constraints: [
+        "Omit size; use media.resolution and media.ratio.",
+        "Do not mix first_frame/last_frame with reference_image/reference_video/reference_audio.",
+      ],
+      example: { seconds: 6, media: { resolution: "768P", ratio: "9:16" } },
+    }
+}
+
+function matchesReference(type: string, bytes: Buffer) {
+  const head = bytes.toString("latin1", 0, 12)
+  if (type === "audio/wav") return head.startsWith("RIFF") && head.slice(8) === "WAVE"
+  if (type === "audio/mpeg") return head.startsWith("ID3") || (bytes[0] === 255 && (bytes[1] & 224) === 224)
+  if (type.startsWith("video/") || type === "image/heic" || type === "image/heif") return head.slice(4, 8) === "ftyp"
+  return ReadToolFileSystem.imageMime(bytes) === type
+}
 
 function imageForm(
   params: Record<string, string>,
@@ -437,14 +568,14 @@ async function fetchMediaContent(start: URL, provider: URL, headers: Headers.Hea
   }
 }
 
-async function saveMedia(response: Response, destination: string, kind: string, signal: AbortSignal) {
+async function saveMedia(response: Response, destination: string, kind: string, signal: AbortSignal, verifyMP4 = false) {
   const type = response.headers.get("content-type")?.split(";")[0].toLowerCase()
   if (!response.body || !(type?.startsWith(kind + "/") || type === "application/octet-stream")) {
     await response.body?.cancel()
     throw new Error("The provider returned no " + kind + " file.")
   }
   const temp = path.join(path.dirname(destination), ".stodex-media-" + randomUUID())
-  const file = await open(temp, "wx", 0o600)
+  const file = await open(temp, "wx+", 0o600)
   try {
     let total = 0
     try {
@@ -459,6 +590,12 @@ async function saveMedia(response: Response, destination: string, kind: string, 
           total += chunk.value.byteLength
           if (total > 512 * 1024 * 1024) throw new Error("Media output exceeds 512 MB.")
           await file.writeFile(chunk.value)
+        }
+        if (verifyMP4) {
+          const header = Buffer.alloc(12)
+          const prefix = await file.read(header, 0, header.length, 0)
+          if (prefix.bytesRead !== header.length || !matchesReference("video/mp4", header))
+            throw new Error("MiniMax 下载内容不是有效的 MP4 文件。")
         }
       } catch (error) {
         await Promise.resolve()

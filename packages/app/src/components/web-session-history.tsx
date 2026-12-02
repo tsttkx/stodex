@@ -17,7 +17,8 @@ import { sessionTitle } from "@/utils/session-title"
 import { isDefaultSessionTitle, taskTitle } from "@/utils/web-session-title"
 import { formatServerError } from "@/utils/server-errors"
 import { getRelativeTime } from "@/utils/time"
-import { pathKey } from "@/utils/path-key"
+import { historyDirectoryKey } from "@/utils/path-key"
+export { historyDirectoryKey } from "@/utils/path-key"
 import { Persist, persisted } from "@/utils/persist"
 import { WebSessionActions } from "./web-session-actions"
 import { Portal } from "solid-js/web"
@@ -37,7 +38,7 @@ export function WebSessionHistory(props: {
   directory?: string | null
   visible: boolean
   grouped?: boolean
-  projectsHeader?: JSX.Element
+  projectsHeader?: (hasUnread: () => boolean) => JSX.Element
   onNavigate: () => void
 }) {
   return (
@@ -53,7 +54,7 @@ function SessionHistory(props: {
   directory?: string | null
   visible: boolean
   grouped?: boolean
-  projectsHeader?: JSX.Element
+  projectsHeader?: (hasUnread: () => boolean) => JSX.Element
   onNavigate: () => void
 }) {
   const language = useLanguage()
@@ -74,6 +75,10 @@ function SessionHistory(props: {
       .map((connection) => global.ensureServerCtx(connection)),
   )
   const queryKey = ["web-session-history", key, context.sdk.scope, { hasConversation: true }] as const
+  const notices = createMemo(() => [...new Set([context, ...related()].map(source =>
+    notification.ensureServerState(ServerConnection.key(source.sdk.server)),
+  ))])
+  const projectUnread = (directory: string) => notices().some(source => source.project.unseenCount(directory) > 0)
   const [state, setState] = createStore({
     recentOpen: true,
     pendingSession: undefined as string | undefined,
@@ -310,7 +315,7 @@ function SessionHistory(props: {
           setState("motion", true)
       }}
     >
-      {props.projectsHeader}
+      {props.projectsHeader?.(() => directoryOrder().some(projectUnread))}
       <div class="web-history-projects" inert={!props.grouped} aria-hidden={!props.grouped}>
         <div>
           <Show when={projectsOpened()}>
@@ -335,10 +340,15 @@ function SessionHistory(props: {
                     pinned={preferences.pinned}
                     onPin={(id) => setPreferences("pinned", id, (value) => !value)}
                     expanded={preferences.expandedByUser[directory] ?? false}
+                    unread={projectUnread(directory)}
                     visible={props.visible && !!props.grouped}
                     currentSessionID={props.currentSessionID}
                     current={historyDirectoryKey(currentDirectory() ?? "") === directory}
-                    onToggle={() => setPreferences("expandedByUser", directory, (value) => !value)}
+                    onToggle={() => {
+                      const open = !preferences.expandedByUser[directory]
+                      setPreferences("expandedByUser", directory, open)
+                      if (open) notices().forEach(source => source.project.markNoticesViewed(directory))
+                    }}
                     projectPinned={!!preferences.pinnedProjects[directory]}
                     onPinProject={() => setPreferences("pinnedProjects", directory, (value) => !value)}
                     section={preferences.projectSections[directory]}
@@ -610,6 +620,7 @@ function DirectoryHistory(props: {
   pinned: Record<string, boolean | undefined>
   onPin: (id: string) => void
   expanded: boolean
+  unread: boolean
   current: boolean
   visible: boolean
   currentSessionID?: string
@@ -627,7 +638,6 @@ function DirectoryHistory(props: {
 }) {
   const language = useLanguage()
   const tabs = useTabs()
-  const notification = useNotification()
   const id = createUniqueId()
   const location = useLocation()
   const picker = useDirectoryPicker()
@@ -782,11 +792,7 @@ function DirectoryHistory(props: {
                 <path class="web-project-folder-open" d="M2 11.4V5A1.4 1.4 0 0 1 3.4 3.6H6l1.6 1.6h4.2a1.4 1.4 0 0 1 1.4 1.4v.7 M2 11.4l1.4-3.3a1.4 1.4 0 0 1 1.3-.8h8.7a1 1 0 0 1 .9 1.4l-1.2 3a1.5 1.5 0 0 1-1.4 1.1H3.4A1.4 1.4 0 0 1 2 11.4Z" />
               </svg>
               <span>{title()}</span>
-              <Show
-                when={props.paths.some(
-                  (path) => notification.ensureServerState(props.server).project.unseenCount(path) > 0,
-                )}
-              >
+              <Show when={props.unread}>
                 <span class="web-unread-dot" role="status" aria-label={language.t("web.session.unread")} />
               </Show>
             </button>
@@ -946,11 +952,6 @@ function DirectoryHistorySource(props: {
   )
   onCleanup(() => props.onChange(undefined))
   return null
-}
-
-export function historyDirectoryKey(directory: string) {
-  const key = pathKey(directory)
-  return /^[a-z]:/i.test(key) || key.startsWith("//") ? key.toLowerCase() : key
 }
 
 export async function loadHistoryPage(
