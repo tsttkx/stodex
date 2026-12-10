@@ -1,7 +1,9 @@
 import { WebLoading } from "@/components/web-loading"
-import { createEffect, createMemo, For, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
-import { Dialog } from "@stodex-ai/ui/dialog"
+import { WebCommandDialog } from "./web-command-dialog"
+import { DialogSelectionList } from "./dialog-selection-list"
+import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
 import { useDialogContext } from "@kobalte/core/dialog"
 import type { DirectorySDK } from "@/context/sdk"
 import { useLanguage } from "@/context/language"
@@ -52,7 +54,7 @@ export function DialogWebHooks(props: { sdk: DirectorySDK; current?: () => boole
     queueMicrotask(() => {
       if (current())
         (
-          content?.querySelector<HTMLElement>("[data-hook-choice]") ??
+          content?.querySelector<HTMLElement>('[role="option"]') ??
           content?.querySelector<HTMLElement>("button") ??
           content
         )?.focus()
@@ -82,16 +84,14 @@ export function DialogWebHooks(props: { sdk: DirectorySDK; current?: () => boole
   )
   const listing = () => state.event && (!webHookEvents[state.event] || state.matcher !== undefined)
   const source = (hook: WebHook) => hook.path ?? language.t("web.hooks.inline")
-  const row =
-    "w-full rounded-md px-3 py-2 text-left hover:bg-surface-base-hover focus-visible:outline-2 focus-visible:outline-text-interactive-base break-all"
   return (
-    <Dialog title={language.t("web.hooks.title")}>
+    <WebCommandDialog title={language.t("web.hooks.title")}>
       <div
         ref={content}
         tabindex={-1}
         data-component="web-hooks"
         data-kb-top-layer
-        class="p-4 space-y-3 max-h-[70vh] overflow-y-auto text-14-regular"
+        class="space-y-3"
         onKeyDown={(event) => {
           if (event.isComposing) return
           if (event.key === "Escape" || event.key === "ArrowLeft") {
@@ -100,19 +100,18 @@ export function DialogWebHooks(props: { sdk: DirectorySDK; current?: () => boole
             back()
             return
           }
-          if ((event.key === "ArrowDown" || event.key === "ArrowUp") && event.target instanceof HTMLButtonElement) {
-            const buttons = Array.from(content?.querySelectorAll<HTMLButtonElement>("[data-hook-choice]") ?? [])
-            const index = buttons.indexOf(event.target)
-            if (index < 0 || !buttons.length) return
+          if (event.key === " " && event.target instanceof HTMLElement) {
+            const option = event.target.closest<HTMLElement>('[role="option"]')
+            if (!option) return
             event.preventDefault()
-            buttons[(index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length]?.focus()
+            option.click()
           }
         }}
       >
         <Show when={state.event}>
-          <button type="button" onClick={back} data-action="hooks-back">
+          <ButtonV2 variant="ghost" onClick={back} data-action="hooks-back">
             {language.t("common.goBack")}
-          </button>
+          </ButtonV2>
         </Show>
         <Show when={state.loading}>
           <p>
@@ -121,9 +120,9 @@ export function DialogWebHooks(props: { sdk: DirectorySDK; current?: () => boole
         </Show>
         <Show when={state.error}>
           <p role="alert">{state.error}</p>
-          <button type="button" onClick={() => void read()}>
+          <ButtonV2 variant="outline" onClick={() => void read()}>
             {language.t("web.settings.retry")}
-          </button>
+          </ButtonV2>
         </Show>
         <Show when={!state.loading && !state.error}>
           <p class="text-text-weak">{language.t("web.hooks.readonly")}</p>
@@ -135,13 +134,17 @@ export function DialogWebHooks(props: { sdk: DirectorySDK; current?: () => boole
               <Show when={!state.hooks.length}>
                 <p>{language.t("web.hooks.empty")}</p>
               </Show>
-              <For each={Object.keys(webHookEvents) as WebHook["event"][]}>
+              <DialogSelectionList
+                items={Object.keys(webHookEvents) as WebHook["event"][]}
+                key={(event) => event}
+                onSelect={(event) => setState("event", event)}
+              >
                 {(event) => (
-                  <button type="button" class={row} data-hook-choice onClick={() => setState("event", event)}>
+                  <span data-hook-choice>
                     {event} ({state.hooks.filter((hook) => hook.event === event).length})
-                  </button>
+                  </span>
                 )}
-              </For>
+              </DialogSelectionList>
             </Show>
             <Show when={state.event && !state.selected}>
               <h3 class="font-medium">{state.event}</h3>
@@ -149,23 +152,31 @@ export function DialogWebHooks(props: { sdk: DirectorySDK; current?: () => boole
                 <p>{language.t("web.hooks.empty")}</p>
               </Show>
               <Show when={!listing()}>
-                <For each={matchers()}>
+                <DialogSelectionList
+                  items={matchers}
+                  key={(matcher) => matcher}
+                  onSelect={(matcher) => setState("matcher", matcher)}
+                >
                   {(matcher) => (
-                    <button type="button" class={row} data-hook-choice onClick={() => setState("matcher", matcher)}>
+                    <span data-hook-choice>
                       {matcher || language.t("web.hooks.all")}
-                    </button>
+                    </span>
                   )}
-                </For>
+                </DialogSelectionList>
               </Show>
               <Show when={listing()}>
-                <For each={hooks()}>
+                <DialogSelectionList
+                  items={hooks}
+                  key={(hook) => `${hook.path ?? hook.source}:${hook.matcher}:${JSON.stringify(hook.config)}`}
+                  onSelect={(hook) => setState("selected", hook)}
+                >
                   {(hook) => (
-                    <button type="button" class={row} data-hook-choice onClick={() => setState("selected", hook)}>
+                    <span data-hook-choice class="min-w-0 truncate" title={`${webHookContent(hook)} (${source(hook)})`}>
                       <span class="font-medium">{hook.config.type}</span>: {webHookContent(hook)}{" "}
                       <span class="text-text-weak">({source(hook)})</span>
-                    </button>
+                    </span>
                   )}
-                </For>
+                </DialogSelectionList>
               </Show>
             </Show>
             <Show when={state.selected}>
@@ -194,6 +205,6 @@ export function DialogWebHooks(props: { sdk: DirectorySDK; current?: () => boole
           </Show>
         </Show>
       </div>
-    </Dialog>
+    </WebCommandDialog>
   )
 }

@@ -99,8 +99,8 @@ export function checkMiniMax(
     if (!old && (options.seed !== undefined || options.watermark !== undefined))
       return "该图片模型不支持设置种子或水印。"
     if (refs.length > (old ? 1 : 16)) return old ? "此模型只接受一张人物参考图。" : "最多可使用 16 张参考图。"
-    if ((options.count ?? 1) > (old ? 9 : 10)) return "此模型每次最多生成 9 张图片。"
-    if (size && (options.ratio || options.area)) return "指定像素尺寸后，请清除宽高比和面积。"
+    if ((options.count ?? 1) > (old ? 9 : 10)) return `此模型每次最多生成 ${old ? 9 : 10} 张图片。`
+    if (size && (options.ratio || options.area)) return "指定像素尺寸后，请清除宽高比和面积。保留 size 时请省略 media.ratio 和 media.area，或省略 size。"
     if (size) {
       const [w, h] = size.split("x").map(Number)
       if (
@@ -147,7 +147,7 @@ export function checkMiniMax(
   )
     return "视频模型不支持图片批量、编码或画风参数。"
   if (!legacyVideo(id) && options.enhance !== undefined) return "此视频模型不支持该提示词优化参数。"
-  if (size) return "MiniMax 视频请使用分辨率和宽高比设置画面尺寸。"
+  if (size) return "MiniMax 视频请使用分辨率和宽高比设置画面尺寸。请省略 size，使用 media.resolution；仅在所选模式支持时指定 media.ratio。"
   if (options.expansion && id !== "MiniMax-H3-Max") return "只有 MiniMax-H3-Max 支持选择提示词扩写模式。"
   const last = refs.includes("last_frame")
   const frames = last || refs.includes("first_frame")

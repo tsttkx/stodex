@@ -21,10 +21,10 @@
 .wb-log-table tr:is(:hover, :focus-within, [data-active="true"]) td { background: color-mix(in srgb, var(--studio-bg) 65%, transparent); }
 .wb-log-table td button { color: var(--text-strong); display: inline-flex; align-items: center; gap: 9px; }
 .wb-log-table td button::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--studio-accent); }
-:is(.wb-log-layout, .wb-studio-run-panel) [data-state] { --log-color: var(--studio-label); }
-:is(.wb-log-layout, .wb-studio-run-panel) [data-state="completed"] { --log-color: light-dark(#008759, #66dca9); }
-:is(.wb-log-layout, .wb-studio-run-panel) [data-state="running"] { --log-color: var(--studio-accent); }
-:is(.wb-log-layout, .wb-studio-run-panel) [data-state="failed"] { --log-color: light-dark(#c33345, #ff99a6); }
+:is(.wb-log-layout, .wb-log-drawer) [data-state] { --log-color: var(--studio-label); }
+:is(.wb-log-layout, .wb-log-drawer) [data-state="completed"] { --log-color: light-dark(#008759, #66dca9); }
+:is(.wb-log-layout, .wb-log-drawer) [data-state="running"] { --log-color: var(--studio-accent); }
+:is(.wb-log-layout, .wb-log-drawer) [data-state="failed"] { --log-color: light-dark(#c33345, #ff99a6); }
 .wb-log-table [data-state] { color: var(--log-color); }
 .wb-log-table [data-state]::before, .wb-log-summary i { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 3px; background: var(--log-color); margin-inline-end: 5px; }
 .wb-log-drawer.wb-run-detail {
@@ -34,9 +34,16 @@
   box-shadow: var(--studio-shadow);
   animation: wb-log-enter 160ms ease-out;
 }
-.wb-log-drawer .wb-log-heading { padding: 12px 14px 8px 18px; display: flex; justify-content: space-between; align-items: center; }
+.wb-log-drawer .wb-log-heading { padding: 14px 16px 10px; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; flex: none; }
 .wb-log-heading h2 { font-size: 16px; font-weight: 600; margin: 0; color: var(--studio-ink); }
-.wb-log-heading button, .wb-log-json header button { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; color: var(--studio-label); }
+.wb-run-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.wb-run-controls button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; flex: none; width: auto; height: 30px; padding: 4px 8px; font-size: 12px; line-height: 20px; white-space: nowrap; border: 1px solid var(--studio-line); border-radius: 7px; color: var(--text-strong); }
+.wb-run-controls button svg { width: 15px; height: 15px; flex: none; }
+.wb-run-controls button:disabled { opacity: .5; cursor: default; }
+.wb-log-heading { gap: 8px; flex-wrap: wrap; }
+.wb-log-heading > .wb-run-controls { grid-column: 1 / -1; grid-row: 2; }
+.wb-log-heading > button, .wb-log-json header button { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; color: var(--studio-label); }
+.wb-log-drawer .wb-log-heading > button { grid-column: 2; grid-row: 1; }
 .wb-log-heading button:hover, .wb-log-json header button:hover { background: var(--studio-tint); color: var(--studio-ink); }
 .wb-log-tabs { display: flex; gap: 4px; flex: none; padding: 6px 12px; border-bottom: 1px solid var(--studio-line); overflow-x: auto; }
 .wb-log-tabs button { padding: 5px 11px; font-size: 12px; font-weight: 500; border-radius: 999px; white-space: nowrap; color: var(--studio-label); }
@@ -64,18 +71,6 @@
 .wb-log-kind[data-kind="start"] { --symbol: #316aff; }
 .wb-log-kind[data-kind="image-generation"] { --symbol: #3d8666; }
 .wb-log-kind[data-kind="video-generation"] { --symbol: #8465aa; }
-.wb-media-results { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 12px; }
-.wb-media-preview { display: grid; min-width: 0; margin: 0; overflow: hidden; border: 1px solid var(--studio-line); border-radius: 10px; background: var(--studio-raised); }
-.wb-media-stage { display: grid; place-items: center; min-height: 80px; overflow: hidden; background: color-mix(in srgb, var(--studio-bg) 65%, var(--studio-raised)); }
-.wb-media-stage :is(img,video) { display: block; width: 100%; max-height: 320px; object-fit: contain; }
-.wb-media-stage video { background: #17191b; }
-.wb-media-preview-status { padding: 12px; text-align: center; color: var(--studio-label); font-size: 12px; }
-.wb-media-preview-status button { margin: 6px auto 0; text-decoration: underline; }
-.wb-media-preview figcaption { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 10px; min-height: 36px; font-size: 12px; }
-.wb-media-preview figcaption > svg { color: var(--studio-label); flex: none; width: 15px; }
-.wb-media-preview figcaption > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.wb-media-preview figcaption button { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 5px; color: var(--studio-ink); }
-.wb-media-preview figcaption button:hover { background: var(--studio-bg); }
 .wb-media-data > summary { padding-block: 7px; font-size: 12px; cursor: pointer; color: var(--studio-label); }
 .wb-log-kind:is([data-kind="http"],[data-kind="llm"],[data-kind="agent"]) { --symbol: #8059f2; }
 .wb-log-kind[data-kind="output"] { --symbol: #f18b0c; }
@@ -106,7 +101,18 @@
 .wb-log-enlarged { width: min(960px, 92vw); max-height: 86vh; margin: auto; border: 1px solid var(--studio-line); border-radius: 12px; padding: 0; background: var(--studio-bg); color: var(--text-strong); box-shadow: var(--studio-shadow); }
 .wb-log-enlarged::backdrop { background: #131a294d; }
 .wb-log-json .wb-log-enlarged .wb-log-source { max-height: 72vh; }
-.wb-log-drawer > footer { padding: 8px 12px; border-top: 1px solid var(--studio-line); text-align: end; }
+.wb-log-heading h2 { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.wb-log-budget-error { display: grid; gap: 8px; }
+.wb-log-budget-error p { margin: 0; }
+.wb-log-budget-error summary { cursor: pointer; }
+.wb-log-budget-error details p { margin-top: 8px; }
+.wb-log-body .wb-studio-notice {
+  margin: 0; padding: 9px 12px; border-radius: 10px;
+  border: 1px solid light-dark(#f0d2cd, #5a3430);
+  background: light-dark(#fdf4f2, #382220); color: light-dark(#9a3328, #f7b8b0);
+  overflow-wrap: anywhere; font-size: 12px;
+}
+.wb-log-heading .wb-run-stop { display: inline-flex; gap: 4px; width: auto; padding-inline: 8px; white-space: nowrap; }
 @container (max-width: 800px) {
   .wb-log-drawer.wb-run-detail { position: absolute; inset: 0 0 0 auto; width: min(100% - 12px, 650px); margin: 5px; }
 }

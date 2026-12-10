@@ -2,6 +2,7 @@ export * as CallModelTool from "./call-model"
 
 import { LLM, LLMClient, LLMEvent, type ContentPart } from "@stodex-ai/llm"
 import { MediaGeneration } from "@stodex-ai/schema/media-generation"
+import { taskFor } from "@stodex-ai/schema/model"
 import { generateMiniMax, type Reference } from "./minimax-media"
 import { Effect, Layer, Schema } from "effect"
 import { Headers } from "effect/unstable/http"
@@ -75,7 +76,6 @@ const mime: Record<string, string> = {
   ".mov": "video/quicktime",
 }
 const failure = (message: string) => new Tool.Failure({ message })
-const tasks = new Set(["chat", "image", "video", "speech", "transcription"])
 const referenceTypes = new Set(["image/png", "image/jpeg", "image/webp"])
 const maxImageBytes = 25_000_000
 
@@ -97,12 +97,8 @@ export const make = Effect.gen(function* () {
     execute: (input, context) =>
       Effect.gen(function* () {
         const all = yield* catalog.model.available()
-        const task = (model: (typeof all)[number]) => {
-          const value = model.compat?.stodexTask
-          if (typeof value === "string" && tasks.has(value)) return value
-          if (model.capabilities.output.includes("video")) return "video"
-          return model.capabilities.output.includes("image") ? "image" : "chat"
-        }
+        const task = (model: (typeof all)[number]) =>
+          taskFor(model.compat?.stodexTask, model.capabilities.output.includes("video"), model.capabilities.output.includes("image"))
         if (input.action === "list") {
           const query = input.query?.trim().toLowerCase() ?? ""
           const entries = all

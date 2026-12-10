@@ -1,9 +1,21 @@
+[data-component="dialog-v2"] [data-slot="dialog-container"]:has(.web-permissions-dialog) {
+  width: min(calc(100vw - 16px), 640px);
+  height: min(calc(100dvh - 16px), 512px);
+}
+[data-component="dialog-v2"] [data-slot="dialog-container"] [data-slot="dialog-content"].web-permissions-dialog {
+  min-height: 0;
+  overflow: hidden;
+  [data-slot="dialog-body"] {
+    min-height: 0;
+  }
+}
 .web-permissions {
   padding: 0 20px 20px;
   display: flex;
   flex-direction: column;
   gap: 12px;
   min-width: 0;
+  min-height: 0;
   max-height: 75vh;
   overflow-y: auto;
   font-size: 14px;
@@ -19,32 +31,34 @@
   gap: 4px;
   border-bottom: 1px solid var(--border-base);
 }
-.web-permissions button {
+.web-permissions [data-component="button-v2"][data-size] {
+  height: auto;
+  min-height: 36px;
   padding: 10px 12px;
   border-radius: 6px;
   display: flex;
   justify-content: space-between;
   gap: 12px;
   text-align: left;
+  line-height: 20px;
+  white-space: normal;
+  flex-shrink: 0;
   cursor: pointer;
 }
 .web-permissions button:hover,
 .web-permissions button[aria-selected="true"] {
   background: var(--surface-raised-base);
 }
-.web-permissions button:focus-visible,
-.web-permissions input:focus-visible {
+.web-permissions button:focus-visible {
   outline: 1px solid var(--border-active);
 }
 .web-permissions button:disabled {
   opacity: 0.5;
   cursor: default;
 }
-.web-permissions input {
-  padding: 10px;
-  border: 1px solid var(--border-base);
-  border-radius: 6px;
+.web-permissions [data-component="text-input-v2"] {
   width: 100%;
+  flex-shrink: 0;
 }
 .web-permissions form,
 .web-permissions-list {

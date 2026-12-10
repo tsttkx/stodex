@@ -4,10 +4,20 @@ import { Wildcard } from "../util/wildcard"
 export const DYNAMIC_WORKFLOW_APPROVAL_SCOPE = "dynamic-workflow-session"
 export const DYNAMIC_WORKFLOW_METADATA_KEY = "dynamicWorkflow"
 
+export const jianyingExportTools = [
+  "actions", "launch_app", "list_windows", "inspect_window", "capture_window", "hover_point", "click_point",
+  "drag_pointer", "scroll_window", "set_text", "click_control",
+].map(operation => "computer-control_" + operation)
+
+export function jianyingNodeTools(configured?: readonly string[]) {
+  return jianyingExportTools.filter(name => configured === undefined || configured.includes(name))
+}
+
 export type DynamicWorkflowSessionPermission = {
   workflowID: string
   hostSessionID: string
   interactive: boolean
+  filmDelivery?: true
   allowedTools?: string[]
 }
 
@@ -43,11 +53,14 @@ export function readDynamicWorkflowSessionPermission(
     workflowID: value.workflowID,
     hostSessionID: value.hostSessionID,
     interactive: value.interactive,
-    ...(allowedTools ? { allowedTools } : {}),
+    ...("filmDelivery" in value && value.filmDelivery === true
+      ? { filmDelivery: true as const, allowedTools: jianyingNodeTools(allowedTools) }
+      : allowedTools ? { allowedTools } : {}),
   }
 }
 
 export function dynamicWorkflowToolAllowed(permission: DynamicWorkflowSessionPermission | undefined, toolID: string) {
+  if (permission?.filmDelivery && !jianyingExportTools.includes(toolID)) return false
   if (!permission?.allowedTools) return true
   const normalized = toolID.toLowerCase()
   if (permission.allowedTools.some((tool) => tool.toLowerCase() === normalized)) return true

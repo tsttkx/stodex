@@ -312,6 +312,8 @@ import type {
   SessionPromptAsyncErrors,
   SessionPromptAsyncResponses,
   SessionPromptErrors,
+  SessionPromptIndexErrors,
+  SessionPromptIndexResponses,
   SessionPromptResponses,
   SessionRecentActivityErrors,
   SessionRecentActivityResponses,
@@ -618,11 +620,15 @@ import type {
   WorkbenchLibraryMutation,
   WorkbenchLibraryMutationErrors,
   WorkbenchLibraryMutationResponses,
+  WorkbenchLibraryPreviewErrors,
+  WorkbenchLibraryPreviewResponses,
   WorkbenchLibraryProposalErrors,
   WorkbenchLibraryProposalResponses,
   WorkbenchLibraryUpload,
   WorkbenchLibraryUploadErrors,
   WorkbenchLibraryUploadResponses,
+  WorkbenchLibraryUploadStreamErrors,
+  WorkbenchLibraryUploadStreamResponses,
   WorkbenchListErrors,
   WorkbenchListResponses,
   WorkbenchMediaPlayErrors,
@@ -5960,6 +5966,38 @@ export class Session3 extends HeyApiClient {
   }
 
   /**
+   * List conversation prompt markers, or preview the reply to one prompt
+   */
+  public promptIndex<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      messageID?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "messageID" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<SessionPromptIndexResponses, SessionPromptIndexErrors, ThrowOnError>({
+      url: "/session/{sessionID}/prompt-index",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
    * Get session messages
    *
    * Retrieve all messages in a session, including user prompts and AI responses.
@@ -7763,6 +7801,7 @@ export class Workbench extends HeyApiClient {
       cursor?: WorkbenchId
       kind?: WorkbenchKind
       trash?: "true"
+      query?: string
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -7776,6 +7815,7 @@ export class Workbench extends HeyApiClient {
             { in: "query", key: "cursor" },
             { in: "query", key: "kind" },
             { in: "query", key: "trash" },
+            { in: "query", key: "query" },
           ],
         },
       ],
@@ -8004,6 +8044,92 @@ export class Workbench extends HeyApiClient {
   }
 
   /**
+   * Stream a library file without Base64 encoding
+   */
+  public libraryUploadStream<ThrowOnError extends boolean = false>(
+    parameters: {
+      directory?: string
+      workspace?: string
+      filename: string
+      parentID?: WorkbenchId
+      id?: WorkbenchId
+      expectedRevision?: string
+      referencePhoto?: "true"
+      body?: Blob | File
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "filename" },
+            { in: "query", key: "parentID" },
+            { in: "query", key: "id" },
+            { in: "query", key: "expectedRevision" },
+            { in: "query", key: "referencePhoto" },
+            { key: "body", map: "body" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      WorkbenchLibraryUploadStreamResponses,
+      WorkbenchLibraryUploadStreamErrors,
+      ThrowOnError
+    >({
+      bodySerializer: null,
+      url: "/web/workbench/library/stream",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/octet-stream",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Preview a library video or audio file using byte ranges
+   */
+  public libraryPreview<ThrowOnError extends boolean = false>(
+    parameters: {
+      directory?: string
+      workspace?: string
+      path: string
+      name?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "path" },
+            { in: "query", key: "name" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      WorkbenchLibraryPreviewResponses,
+      WorkbenchLibraryPreviewErrors,
+      ThrowOnError
+    >({
+      url: "/web/workbench/library/preview",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
    * Generate a draft or suggest replacement text without changing the saved page
    */
   public libraryProposal<ThrowOnError extends boolean = false>(
@@ -8174,6 +8300,7 @@ export class Workbench extends HeyApiClient {
       sessionID?: string
       args?: unknown
       mode?: "draft" | "published"
+      requestID?: string
       nodeID?: WorkbenchNodeId
       expectedRevision?: string
     },
@@ -8190,6 +8317,7 @@ export class Workbench extends HeyApiClient {
             { in: "body", key: "sessionID" },
             { in: "body", key: "args" },
             { in: "body", key: "mode" },
+            { in: "body", key: "requestID" },
             { in: "body", key: "nodeID" },
             { in: "body", key: "expectedRevision" },
           ],
@@ -9912,7 +10040,7 @@ export class Session4 extends HeyApiClient {
       sessionID: string
       limit?: number
       order?: "asc" | "desc"
-      assistantContent?: "text"
+      assistantContent?: "text" | "display" | "tail"
       promptLimit?: number
       cursor?: string
     },

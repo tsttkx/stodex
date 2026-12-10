@@ -1,3 +1,4 @@
+import { jianyingNodeTools } from "@stodex-ai/core/dynamic-workflow/permission"
 import type {
   AgentAdapter,
   AgentRunParams,
@@ -23,12 +24,14 @@ import type { TaskTool } from "@/tool/task"
 import type { Tool } from "@/tool/tool"
 import type { Workbench } from "@stodex-ai/schema/workbench"
 import type { WorkflowMediaTool } from "@/workbench/workflow-generation"
+import type { CanvasAdmission } from "@/workbench/launch"
 import type { DynamicWorkflowProgressBus, DynamicWorkflowRunProgress } from "./progress"
 import { getDynamicWorkflowState, listDynamicWorkflowNames } from "./state"
 import {
   dynamicWorkflowRunsDirectory,
   persistDynamicWorkflowRuns,
   readDynamicWorkflowRun,
+  writeDynamicWorkflowRun,
 } from "./persistence"
 import { resolveDynamicWorkflowAgent } from "./agent"
 import { installDynamicWorkflowNotifications } from "./notifications"
@@ -59,10 +62,13 @@ export type DynamicWorkflowHost = {
   sessions: Session.Interface
   interactive: boolean
   canvasConversationID?: string
+  canvasAdmission?: CanvasAdmission
   authorizeHttp?: (request: { runId: string; method: string; url: string }, signal: AbortSignal) => Promise<void>
   callMedia?: WorkflowMediaTool
   readMedia?: (file: Workbench.MediaReference, remaining: number, signal: AbortSignal) => Promise<string>
   verifyMedia?: (file: Workbench.MediaReference) => Promise<Workbench.MediaReference>
+  filmDelivery?: (run: string, spec: Workbench.FilmDelivery, signal: AbortSignal, sources: unknown) =>
+    Promise<{ prompt: string; verify: (output: unknown) => Promise<object | void> }>
   publishUpdated: (runId: string) => void
   notifyFinished: (run: DynamicWorkflowRunProgress, message: string) => void
 }
@@ -108,7 +114,6 @@ export type PreparedDynamicWorkflow = {
   grantKey: string
 }
 
-const DYNAMIC_WORKFLOW_TOKEN_BUDGET = 1_000_000
 
 const runtimes = new Map<string, DynamicWorkflowRuntime>()
 
@@ -253,7 +258,7 @@ function makeDynamicWorkflowRuntime(directory: string): DynamicWorkflowRuntime {
         workflowFile: prepared.workflowFile,
         summary: prepared.description,
         toolUseId: host.context.callID,
-        runId: input.resumeFromRunId,
+        runId: input.resumeFromRunId ?? host.canvasAdmission?.runId,
       },
       handle,
     )
@@ -289,6 +294,23 @@ function makeDynamicWorkflowRuntime(directory: string): DynamicWorkflowRuntime {
             authorize: (method, url, signal) => authorizeHttp({ runId: registered.runId, method, url }, signal),
           })
         : undefined
+      const media = host.callMedia && authorizeHttp
+        ? (await import("@/workbench/workflow-generation")).makeWorkflowGeneration({
+            project: directory, directory: path.join(dynamicWorkflowRunsDirectory(directory), registered.runId),
+            runId: registered.runId, call: host.callMedia,
+          }) : undefined
+      if (host.canvasAdmission) {
+        await loaded
+        const binding = bindings.get(registered.runId)
+        if (!binding?.canvas) throw new Error("Canvas launch admission requires a compiled canvas")
+        const now = Date.now()
+        await writeDynamicWorkflowRun(directory, {
+          runId: registered.runId, hostSessionID: host.context.sessionID, canvas: binding.canvas,
+          workflowName: prepared.workflowName, description: prepared.description, status: "running",
+          phases: [], declaredPhases: [], currentPhase: null, agents: [], agentCount: 0, startedAt: now, updatedAt: now,
+        })
+        await host.canvasAdmission.accept()
+      }
       void runWorkflow({
         script: prepared.script,
         args: normalizeArgs(input.args),
@@ -299,17 +321,14 @@ function makeDynamicWorkflowRuntime(directory: string): DynamicWorkflowRuntime {
         host: handle,
         signal: registered.signal,
         cwd: directory,
-        budgetTotal: DYNAMIC_WORKFLOW_TOKEN_BUDGET,
+        // Workflow tasks have no automatic cumulative token cap. Explicit node
+        // budgets remain opt-in; cancellation and provider limits are unchanged.
+        budgetTotal: null,
         maxConcurrency: input.maxConcurrency,
         resume: input.resumeFromRunId !== undefined,
         scriptChanged: input.resumeFromRunId !== undefined && previousSourceHash !== prepared.sourceHash,
         http,
-        media: host.callMedia && authorizeHttp
-          ? (await import("@/workbench/workflow-generation")).makeWorkflowGeneration({
-              project: directory, directory: path.join(dynamicWorkflowRunsDirectory(directory), registered.runId),
-              runId: registered.runId, call: host.callMedia,
-            })
-          : undefined,
+        media,
       })
         .then((result) => completeRun(ports, registered.runId, result))
         .catch((error) => {
@@ -556,6 +575,23 @@ function makeStodexAdapter(): AgentAdapter {
       const { SessionID } = await import("@/session/schema")
       const host = readHost(context.host)
       const controller = new AbortController()
+      // Keep the private contract in the journal key, and out of provider JSON Schema.
+      const film = params.schema && "x-stodex-film-delivery" in params.schema
+        ? params.schema["x-stodex-film-delivery"] : undefined
+      const prepareFilm = async () => {
+        if (film === undefined) return
+        if (!host.filmDelivery) throw new Error("Film delivery requires a canvas workflow launch")
+        const { Workbench } = await import("@stodex-ai/schema/workbench")
+        return host.filmDelivery(context.runId, Schema.decodeUnknownSync(Workbench.FilmDelivery)(film), AbortSignal.any([controller.signal, context.signal]),
+          params.schema && "x-stodex-film-sources" in params.schema ? params.schema["x-stodex-film-sources"] : undefined)
+      }
+      context.signal.throwIfAborted()
+      const delivery = await prepareFilm()
+      context.signal.throwIfAborted()
+      if (delivery && params.schema) params = { ...params,
+        prompt: params.prompt + "\n\n" + delivery.prompt,
+        schema: Object.fromEntries(Object.entries(params.schema).filter(([key]) => key !== "x-stodex-film-delivery" && key !== "x-stodex-film-sources")),
+      }
       const abort = () => controller.abort()
       if (context.signal.aborted) controller.abort()
       context.signal.addEventListener("abort", abort, { once: true })
@@ -596,9 +632,10 @@ function makeStodexAdapter(): AgentAdapter {
                 dynamicWorkflowImages: params.images ? await workflowImages(params.images, host.readMedia, controller.signal) : undefined,
                 dynamicWorkflowSampling: params.sampling,
                 dynamicWorkflowSchema: params.schema,
+                dynamicWorkflowFilmDelivery: !!delivery,
                 dynamicWorkflowIsolation: params.isolation,
                 dynamicWorkflowMaxTokens: params.maxTokens,
-                dynamicWorkflowAllowedTools: normalizeAllowedTools(params.allowedTools),
+                dynamicWorkflowAllowedTools: delivery ? jianyingNodeTools(normalizeAllowedTools(params.allowedTools)) : normalizeAllowedTools(params.allowedTools),
               },
             },
           ),
@@ -617,7 +654,7 @@ function makeStodexAdapter(): AgentAdapter {
                   ...agentMetadata(taskResult.usage),
                 }
               return agentResult(params, taskText(taskResult.output), taskResult.usage, {
-                value: taskResult.structured, required: taskResult.structuredExpected, verifyMedia: host.verifyMedia,
+                value: taskResult.structured, required: taskResult.structuredExpected, verifyMedia: host.verifyMedia, verifyFilm: delivery?.verify,
               })
             }
             const sessionId =
@@ -634,6 +671,13 @@ function makeStodexAdapter(): AgentAdapter {
                 message.info.tokens.cache.read + message.info.tokens.cache.write > 0
             })
             const tools = messages.flatMap((message) => message.parts).filter((part) => part.type === "tool")
+            if (delivery) {
+              const { usedJianyingEditor } = await import("@/workbench/film-delivery")
+              const verified = usedJianyingEditor(tools.flatMap(part => part.state.status === "completed" ? [{
+                name: part.tool, state: { status: part.state.status, input: part.state.input, content: [{ type: "text", text: part.state.output }] },
+              }] : []))
+              if (!verified) return { kind: "dead" as const, reason: "runagent-threw" as const, detail: "No confirmed Jianying-only editor interaction was recorded." }
+            }
             const session = sessionId
               ? await host.bridge.promise(host.sessions.get(SessionID.make(sessionId)))
               : undefined
@@ -652,7 +696,7 @@ function makeStodexAdapter(): AgentAdapter {
               toolCount: tools.length,
               model,
               sessionId,
-            }, { value: taskResult.structured, required: taskResult.structuredExpected, verifyMedia: host.verifyMedia })
+            }, { value: taskResult.structured, required: taskResult.structuredExpected, verifyMedia: host.verifyMedia, verifyFilm: delivery?.verify })
           },
           (error): AgentRunResult => {
             if (context.signal.aborted) throw new WorkflowAbortedError()
@@ -678,7 +722,7 @@ async function agentResult(
   params: AgentRunParams,
   text: string,
   usage: { outputTokens: number; tokenCount?: number; toolCount: number; model?: string; sessionId?: string },
-  structured?: { value?: unknown; required?: boolean; verifyMedia?: DynamicWorkflowHost["verifyMedia"] },
+  structured?: { value?: unknown; required?: boolean; verifyMedia?: DynamicWorkflowHost["verifyMedia"]; verifyFilm?: (output: unknown) => Promise<object | void> },
 ): Promise<AgentRunResult> {
   const metadata = { usage: { outputTokens: usage.outputTokens }, ...agentMetadata(usage) }
   if (text.trim().length === 0 && structured?.value === undefined) {
@@ -717,7 +761,12 @@ async function agentResult(
         ...metadata,
       }
     }
-    if (!structured?.verifyMedia) return { kind: "ok", output, ...metadata }
+  } catch (error) {
+    return { kind: "dead", reason: "runagent-threw", detail: error instanceof Error ? error.message : String(error), ...metadata }
+  }
+  try {
+    const confirmed = structured?.verifyFilm ? await structured.verifyFilm(output) ?? output : output
+    if (!structured?.verifyMedia) return { kind: "ok", output: confirmed, ...metadata }
     const verifyMedia = structured.verifyMedia
     const { Workbench } = await import("@stodex-ai/schema/workbench")
     const verify = async (value: unknown): Promise<unknown> => {
@@ -730,13 +779,14 @@ async function agentResult(
       return value
     }
     return { kind: "ok", output: Object.fromEntries(await Promise.all(
-      Object.entries(output).map(async ([key, value]) => [key, await verify(value)]),
+      Object.entries(confirmed).map(async ([key, value]) => [key, await verify(value)]),
     )), ...metadata }
   } catch (error) {
-    // Schema compilation happens after provider work; its failure must retain known spend and child identity.
+    // File and contract checks run after the model has finished. Report that
+    // failure and its usage instead of paying for the same work a second time.
     return {
       kind: "dead",
-      reason: "runagent-threw",
+      reason: "output-verification",
       detail: error instanceof Error ? error.message : String(error),
       ...metadata,
     }

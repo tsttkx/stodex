@@ -9,6 +9,7 @@
     "name": "Stodex"
   },
   "scripts": {
+    "delivery:verify": "bun scripts/local-delivery.ts verify dist/film-release/win-unpacked",
     "typecheck": "tsgo -b && tsgo -p e2e/tsconfig.json",
     "predev": "bun ./scripts/predev.ts",
     "dev": "electron-vite dev",

@@ -78,6 +78,9 @@ const layer = Layer.effect(
     const operationWakeups = new Set<SessionSchema.ID>()
     const advisoryWakeups = new Set<SessionSchema.ID>()
     const userWakeups = new Set<SessionSchema.ID>()
+    // A stopped conversation must not restart when a child finishes later.
+    // Keep its durable notification; explicit user input/resume releases the hold.
+    const stopped = new Set<SessionSchema.ID>()
     type Adoption = {
       sessionID: SessionSchema.ID
       active: boolean
@@ -118,6 +121,7 @@ const layer = Layer.effect(
             const operationWakeup = operationWakeups.delete(sessionID)
             const advisoryWakeup = advisoryWakeups.delete(sessionID)
             const userWakeup = userWakeups.delete(sessionID)
+            if (!force && !userWakeup && !operationWakeup && stopped.has(sessionID)) return
             if (!force && operationWakeup && !advisoryWakeup && !operations.has(sessionID)) return
             const session = yield* store.get(sessionID)
             if (!session) return yield* Effect.die(`Session not found: ${sessionID}`)
@@ -354,7 +358,9 @@ const layer = Layer.effect(
         ),
       })
     const wake = (sessionID: SessionSchema.ID) =>
-      Effect.sync(() => advisoryWakeups.add(sessionID)).pipe(Effect.andThen(coordinator.wake(sessionID)))
+      Effect.suspend(() => stopped.has(sessionID)
+        ? Effect.void
+        : Effect.sync(() => advisoryWakeups.add(sessionID)).pipe(Effect.andThen(coordinator.wake(sessionID))))
     const unsubscribe = yield* events.listen((event) =>
       isTaskSettled(event) && event.data.notification
         ? wake(event.data.notification.parentSessionID)
@@ -399,6 +405,7 @@ const layer = Layer.effect(
                 new SessionRunner.TaskExecutionError({ message: "The child Session already has an execution owner" }),
               )
             }
+            if (!previous) stopped.delete(input.sessionID)
             return Effect.succeed({
               activate: Effect.sync(() => {
                 if (tasks.get(input.sessionID) === task && !task.finished) {
@@ -445,7 +452,10 @@ const layer = Layer.effect(
       })
 
     const execution: SessionExecution.Interface = SessionExecution.Service.of({
-      wakeUser: (sessionID) => Effect.sync(() => userWakeups.add(sessionID)).pipe(Effect.andThen(wake(sessionID))),
+      wakeUser: (sessionID) => Effect.sync(() => {
+        stopped.delete(sessionID)
+        userWakeups.add(sessionID)
+      }).pipe(Effect.andThen(wake(sessionID))),
       messageTask: (input) =>
         Effect.gen(function* () {
           yield* AgentMessage.validateSender(database.db, input.sender)
@@ -479,7 +489,9 @@ const layer = Layer.effect(
         }),
       active: coordinator.active,
       interrupt: (sessionID) =>
-        Effect.suspend(() => {
+        coordinator.active.pipe(Effect.flatMap((active) => {
+          if (active.has(sessionID)) stopped.add(sessionID)
+          advisoryWakeups.delete(sessionID)
           const task = tasks.get(sessionID)
           // Team tasks expose a lifecycle cancellation callback. Inputs submitted
           // before cancelling that owner must not revive it when its lease is released.
@@ -494,7 +506,7 @@ const layer = Layer.effect(
                 Effect.suspend(() => (operations.has(sessionID) ? coordinator.wake(sessionID) : Effect.void)),
               ),
             )
-        }),
+        })),
       compact: (input) =>
         Effect.uninterruptibleMask((restore) => {
           const done = Deferred.makeUnsafe<void, SessionRunner.RunError>()
@@ -547,7 +559,7 @@ const layer = Layer.effect(
           operationWakeups.add(input.sessionID)
           return coordinator.wake(input.sessionID).pipe(Effect.andThen(restore(Deferred.await(done))))
         }),
-      resume: coordinator.run,
+      resume: (sessionID) => Effect.sync(() => stopped.delete(sessionID)).pipe(Effect.andThen(coordinator.run(sessionID))),
       wait: (sessionID) => coordinator.wait(sessionID).pipe(Effect.andThen(maintenance(sessionID))),
       wake,
     })

@@ -1,6 +1,8 @@
 import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { TextShimmer } from "@stodex-ai/ui/text-shimmer"
 import { useLanguage } from "@/context/language"
+import { Show } from "solid-js"
+import { invalidToolInputName, webToolOperation } from "@/utils/web-activity"
 
 export function WebTurnThinking(props: { text?: string }) {
   const language = useLanguage()
@@ -12,10 +14,28 @@ export function WebTurnThinking(props: { text?: string }) {
 }
 
 export function WebTurnError(props: { text: string }) {
+  const language = useLanguage()
+  const tool = () => invalidToolInputName(props.text)
   return (
     <div class="web-turn-error error-card" role="alert">
       <InterfaceIcon name="circle-alert" />
-      <span>{props.text}</span>
+      <Show when={tool()} fallback={<span>{props.text}</span>}>
+        {(name) => {
+          const label = () => {
+            const operation = webToolOperation(name())
+            return operation ? language.t(operation) : name()
+          }
+          return (
+            <div>
+              <span>{language.t("web.activity.invalidToolInput", { tool: label() })}</span>
+              <details>
+                <summary>{language.t("web.activity.errorDetails")}</summary>
+                <code>{props.text}</code>
+              </details>
+            </div>
+          )
+        }}
+      </Show>
     </div>
   )
 }

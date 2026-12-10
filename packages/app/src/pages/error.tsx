@@ -1,13 +1,14 @@
-import { TextField } from "@stodex-ai/ui/text-field"
+import { TextareaV2 } from "@stodex-ai/ui/v2/textarea-v2"
 import * as Sentry from "@sentry/solid"
-import { Logo } from "@stodex-ai/ui/logo"
-import { Button } from "@stodex-ai/ui/button"
+import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
 import { Component, createSignal, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { usePlatform } from "@/context/platform"
 import { useLanguage } from "@/context/language"
 import { Icon } from "@stodex-ai/ui/icon"
 import { errorDescriptionKey } from "./error-description"
+import { writeWebClipboard } from "@/utils/web-copy"
+import "./error.css"
 
 export type InitError = {
   name: string
@@ -289,40 +290,41 @@ export const ErrorPage: Component<ErrorPageProps> = (props) => {
   }
 
   return (
-    <div
-      class="relative flex-1 h-screen w-screen min-h-0 flex flex-col items-center justify-center font-sans"
-      data-tauri-drag-region
-    >
-      <div class="w-2/3 max-w-3xl flex flex-col items-center justify-center gap-8">
-        <Logo class="w-58.5 opacity-12 shrink-0" />
-        <div class="flex flex-col items-center gap-2 text-center">
+    <div class="web-error-page">
+      <div class="web-error-content">
+        <div class="web-error-heading">
           <h1 class="text-lg font-medium text-text-strong">{language.t("error.page.title")}</h1>
           <p class="text-sm text-text-weak">{language.t(errorDescriptionKey(props.error))}</p>
         </div>
-        <TextField
-          value={formattedError()}
-          readOnly
-          copyable
-          multiline
-          class="max-h-96 w-full font-mono text-xs no-scrollbar"
-          label={language.t("error.page.details.label")}
-          hideLabel
-        />
-        <div class="flex flex-row items-center justify-center gap-3 flex-wrap max-w-64">
-          <Button size="large" onClick={platform.restart}>
-            {language.t("error.page.action.restart")}
-          </Button>
+        <div class="web-error-details">
+          <div class="web-error-details-heading">
+            <span>{language.t("error.page.details.label")}</span>
+            <ButtonV2
+              variant="ghost"
+              size="small"
+              onClick={() => {
+                void writeWebClipboard(formattedError()).catch((error) =>
+                  setStore("actionError", formatError(error, language.t)),
+                )
+              }}
+            >
+              {language.t("web.header.copy")}
+            </ButtonV2>
+          </div>
+          <TextareaV2 value={formattedError()} readOnly aria-label={language.t("error.page.details.label")} />
+        </div>
+        <div class="web-error-actions">
+          <ButtonV2 onClick={platform.restart}>{language.t("error.page.action.restart")}</ButtonV2>
           <Show when={platform.platform === "desktop" && platform.exportDebugLogs}>
-            <Button size="large" variant="ghost" onClick={exportDebugLogs}>
+            <ButtonV2 variant="ghost" onClick={exportDebugLogs}>
               {language.t("error.page.action.exportLogs")}
-            </Button>
+            </ButtonV2>
           </Show>
           <Show when={Sentry.isEnabled}>
             {(_) => {
               const [reported, setReported] = createSignal(false)
               return (
-                <Button
-                  size="large"
+                <ButtonV2
                   disabled={reported()}
                   onClick={() => {
                     Sentry.captureException(props.error)
@@ -330,7 +332,7 @@ export const ErrorPage: Component<ErrorPageProps> = (props) => {
                   }}
                 >
                   {language.t(reported() ? "error.page.action.reported" : "error.page.action.report")}
-                </Button>
+                </ButtonV2>
               )
             }}
           </Show>
@@ -338,8 +340,7 @@ export const ErrorPage: Component<ErrorPageProps> = (props) => {
             <Show
               when={updateVersion()}
               fallback={
-                <Button
-                  size="large"
+                <ButtonV2
                   variant="ghost"
                   onClick={checkForUpdates}
                   disabled={["checking", "downloading", "installing"].includes(platform.updater?.state().status ?? "")}
@@ -347,13 +348,13 @@ export const ErrorPage: Component<ErrorPageProps> = (props) => {
                   {platform.updater?.state().status === "checking"
                     ? language.t("error.page.action.checking")
                     : language.t("error.page.action.checkUpdates")}
-                </Button>
+                </ButtonV2>
               }
             >
               {(version) => (
-                <Button size="large" onClick={installUpdate}>
+                <ButtonV2 onClick={installUpdate}>
                   {language.t("error.page.action.updateTo", { version: version() })}
-                </Button>
+                </ButtonV2>
               )}
             </Show>
           </Show>
@@ -361,16 +362,16 @@ export const ErrorPage: Component<ErrorPageProps> = (props) => {
         <Show when={store.actionError}>
           {(message) => <p class="text-xs text-text-danger-base text-center max-w-2xl">{message()}</p>}
         </Show>
-        <div class="flex flex-col items-center gap-2">
-          <div class="flex items-center justify-center gap-1">
+        <div class="web-error-footer">
+          <div class="web-error-report">
             {language.t("error.page.report.prefix")}
             <button
               type="button"
               class="flex items-center text-text-interactive-base gap-1"
               onClick={() => platform.openLink("https://github.com/tsttkx/tech/issues")}
             >
-              <div>{language.t("error.page.report.discord")}</div>
-              <Icon name="discord" class="text-text-interactive-base" />
+              <span>GitHub</span>
+              <Icon name="github" />
             </button>
           </div>
           <Show when={platform.version}>

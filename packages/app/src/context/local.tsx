@@ -11,6 +11,7 @@ import { useSDK } from "./sdk"
 import { useSync } from "./sync"
 import { useServerSDK } from "./server-sdk"
 import { ScopedKey, type ServerScope } from "@/utils/server-scope"
+import { observeWebSessionModel } from "@/utils/web-session-runtime"
 
 export type ModelKey = { providerID: string; modelID: string; variant?: string }
 
@@ -387,10 +388,13 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         reconcile(remote: { sessionID: string; agent?: string; model?: ModelKey }) {
           const session = id()
           if (!session || remote.sessionID !== session) return
+          const model = remote.model && observeWebSessionModel(sdk().scope, session, {
+            providerID: remote.model.providerID, id: remote.model.modelID, variant: remote.model.variant,
+          }) ? remote.model : undefined
           setSaved("session", session, (current) => ({
             ...current,
             ...(remote.agent ? { agent: remote.agent } : {}),
-            ...(remote.model ? { model: remote.model, variant: remote.model.variant ?? null } : {}),
+            ...(model ? { model, variant: model.variant ?? null } : {}),
           }))
         },
         reset() {

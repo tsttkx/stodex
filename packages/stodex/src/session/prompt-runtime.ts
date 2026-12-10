@@ -61,6 +61,7 @@ import { eq } from "drizzle-orm"
 import { SessionTable } from "@stodex-ai/core/session/sql"
 import { SessionReminders } from "./reminders"
 import { SessionTools } from "./tools"
+import { MCPTools } from "@stodex-ai/core/mcp-tools"
 import { LLMEvent } from "@stodex-ai/llm"
 import { Token } from "@/util/token"
 import { ContextProfile } from "./context-profile"
@@ -2269,6 +2270,7 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
       yield* compaction.prune({ sessionID }).pipe(Effect.ignore, Effect.forkIn(scope))
       return yield* lastAssistant(sessionID)
     },
+    MCPTools.withQuerySignal,
   )
 
   const loop: (input: LoopInput) => Effect.Effect<SessionV1.WithParts> = Effect.fn("SessionPrompt.loop")(function* (

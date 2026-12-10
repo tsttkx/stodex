@@ -10,12 +10,13 @@ import HtmlWorker from "monaco-editor/esm/vs/language/html/html.worker?worker"
 import TypeScriptWorker from "monaco-editor/esm/vs/language/typescript/ts.worker?worker"
 import { useTheme } from "@stodex-ai/ui/theme/context"
 import { Button } from "@stodex-ai/ui/button"
-import { Dialog } from "@stodex-ai/ui/dialog"
+import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { Icon } from "@stodex-ai/ui/icon"
 import { useFile, type FileState, type SelectedLineRange } from "@/context/file"
 import { useLanguage } from "@/context/language"
 import { WebFileEditorToolbar } from "./web-file-editor-toolbar"
+import { WebCommandDialog } from "./web-command-dialog"
 import "./web-file-editor.css"
 
 // CodeBuddy EditorView 2.155: Monaco options, Ctrl+S and persistent per-file drafts.
@@ -185,12 +186,13 @@ export default function WebFileEditor(props: {
               return
             }
             void dialog.push(() => (
-              <Dialog title={language.t("web.editor.discard")} description={language.t("web.editor.discardConfirm")}>
-                <div class="flex justify-end gap-2 px-5 pb-5">
-                  <Button variant="secondary" autofocus onClick={() => dialog.close()}>{language.t("common.cancel")}</Button>
-                  <Button onClick={() => { dialog.close(); discard() }}>{language.t("web.editor.discard")}</Button>
+              <WebCommandDialog title={language.t("web.editor.discard")}>
+                <p class="text-text-weak mb-4">{language.t("web.editor.discardConfirm")}</p>
+                <div class="flex justify-end gap-2">
+                  <ButtonV2 variant="neutral" autofocus onClick={() => dialog.close()}>{language.t("common.cancel")}</ButtonV2>
+                  <ButtonV2 variant="contrast" onClick={() => { dialog.close(); discard() }}>{language.t("web.editor.discard")}</ButtonV2>
                 </div>
-              </Dialog>
+              </WebCommandDialog>
             ))
           }}
         >

@@ -2,12 +2,22 @@ import { For, createMemo } from "solid-js"
 import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
 import { MenuV2 } from "@stodex-ai/ui/v2/menu-v2"
 import { Icon } from "@stodex-ai/ui/icon"
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { usePermission } from "@/context/permission"
 import { permissionModes } from "@/context/permission-mode"
 import { useLanguage } from "@/context/language"
 import { useSDK } from "@/context/sdk"
 import { useSync } from "@/context/sync"
 import { showToast } from "@/utils/toast"
+
+const modeIcons = {
+  default: "shield",
+  acceptEdits: "pencil-line",
+  plan: "list-todo",
+  auto: "bot",
+  bypassPermissions: "shield",
+  dontAsk: "shield",
+} as const
 
 export function ComposerPermissionControl(props: { sessionID?: string }) {
   const permission = usePermission()
@@ -29,12 +39,12 @@ export function ComposerPermissionControl(props: { sessionID?: string }) {
         size="normal"
         data-action="prompt-permission"
         data-mode={mode()}
-        aria-label={language.t("settings.permissions.title")}
+        aria-label={`${language.t("settings.permissions.title")}: ${language.t(`permission.mode.${mode()}`)}`}
         aria-busy={permission.saving(props.sessionID, sdk().directory)}
         disabled={managed() || permission.saving(props.sessionID, sdk().directory)}
-        title={managed() ? language.t("permission.mode.managed") : undefined}
+        title={managed() ? language.t("permission.mode.managed") : language.t(`permission.mode.${mode()}`)}
       >
-        <Icon name="shield" size="small" />
+        <InterfaceIcon name={modeIcons[mode()]} size={16} data-slot="icon-svg" />
         <span>{language.t(`permission.mode.${mode()}`)}</span>
         <Icon name="chevron-down" size="small" />
       </MenuV2.Trigger>
@@ -56,7 +66,10 @@ export function ComposerPermissionControl(props: { sessionID?: string }) {
             <For each={permissionModes}>
               {(value) => (
                 <MenuV2.RadioItem value={value} aria-label={language.t(`permission.mode.${value}`)} closeOnSelect>
-                  <span class="web-permission-label">{language.t(`permission.mode.${value}`)}</span>
+                  <span class="web-permission-label">
+                    <InterfaceIcon name={modeIcons[value]} size={16} />
+                    {language.t(`permission.mode.${value}`)}
+                  </span>
                   <span class="web-permission-description">{language.t(`permission.mode.${value}.description`)}</span>
                 </MenuV2.RadioItem>
               )}

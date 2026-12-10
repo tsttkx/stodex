@@ -2,7 +2,7 @@ import { WebLoading } from "@/components/web-loading"
 import { createEffect, For, Show, onCleanup, onMount } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useDialogContext } from "@kobalte/core/dialog"
-import { Dialog } from "@stodex-ai/ui/dialog"
+import { WebCommandDialog } from "./web-command-dialog"
 import type { DirectorySDK } from "@/context/sdk"
 import { useLanguage } from "@/context/language"
 
@@ -114,8 +114,8 @@ export function DialogWebStatus(props: {
     ])
   })
   return (
-    <Dialog title={t("web.status.title")}>
-      <div class="max-h-[70vh] overflow-y-auto p-5 space-y-5 text-14-regular" data-component="web-status">
+    <WebCommandDialog title={t("web.status.title")}>
+      <div class="space-y-5" data-component="web-status">
         <Show when={props.selectedModel}>
           <p>
             {t("web.status.selectedModel")}: {props.selectedModel}
@@ -150,6 +150,6 @@ export function DialogWebStatus(props: {
         </For>
         <p class="text-text-weak">{t("web.status.accountUnavailable")}</p>
       </div>
-    </Dialog>
+    </WebCommandDialog>
   )
 }

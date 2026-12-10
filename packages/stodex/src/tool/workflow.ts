@@ -62,7 +62,7 @@ export function workflowDefinition(input: {
           try: () => runtime.prepare(params as WorkflowInput),
           catch: (error) => (error instanceof Error ? error : new Error(String(error))),
         })
-        const adapted = ctx.extra?.workflowHost as Pick<DynamicWorkflowHost, "task" | "notifyFinished" | "authorizeHttp" | "callMedia" | "readMedia" | "verifyMedia" | "canvasConversationID"> | undefined
+        const adapted = ctx.extra?.workflowHost as Pick<DynamicWorkflowHost, "task" | "notifyFinished" | "authorizeHttp" | "callMedia" | "readMedia" | "verifyMedia" | "filmDelivery" | "canvasConversationID" | "canvasAdmission"> | undefined
         if (!adapted?.authorizeHttp && prepared.script.startsWith("// Stodex visual workflow ")) {
           const { canvasRunOrigin } = yield* Effect.promise(() => import("@/workbench/workflow"))
           if (canvasRunOrigin(prepared.script)) return yield* Effect.fail(new Error("Launch this published canvas with canvas_workflow_run"))
@@ -116,7 +116,9 @@ export function workflowDefinition(input: {
           callMedia: adapted?.callMedia,
           readMedia: adapted?.readMedia,
           verifyMedia: adapted?.verifyMedia,
+          filmDelivery: adapted?.filmDelivery,
           canvasConversationID: adapted?.canvasConversationID,
+          canvasAdmission: adapted?.canvasAdmission,
           publishUpdated(runId) {
             bridge.fork(
               events
@@ -151,7 +153,7 @@ export function workflowDefinition(input: {
         const result = yield* Effect.tryPromise({
           try: () => runtime.launch(prepared, host),
           catch: (error) => (error instanceof Error ? error : new Error(String(error))),
-        })
+        }).pipe(Effect.uninterruptible)
         return {
           title: prepared.workflowName,
           metadata: {

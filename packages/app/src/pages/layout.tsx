@@ -633,7 +633,6 @@ export default function LegacyLayout(props: ParentProps) {
     running: number
   }
 
-  const prefetchChunk = 200
   const prefetchConcurrency = 2
   const prefetchPendingLimit = 10
   const span = 4
@@ -703,7 +702,7 @@ export default function LegacyLayout(props: ParentProps) {
 
   async function prefetchMessages(directory: string, sessionID: string, token: number) {
     await serverSync()
-      .session.prefetch(sessionID, prefetchChunk)
+      .session.prefetch(sessionID)
       .catch(() => {})
     if (prefetchToken.value !== token) return
     for (const stale of markPrefetched(directory, sessionID)) serverSync().session.evict(stale)
@@ -733,7 +732,7 @@ export default function LegacyLayout(props: ParentProps) {
     const directory = session.directory
     if (!directory) return
 
-    const cached = untrack(() => !serverSync().session.shouldPrefetch(session.id, prefetchChunk))
+    const cached = untrack(() => !serverSync().session.shouldPrefetch(session.id))
     if (cached) return
 
     const q = queueFor(directory)

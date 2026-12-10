@@ -37,10 +37,12 @@ export async function executeGraph(
       get(context.values, root)
     return path.reduce(get, value)
   }
-  const render = (template: string, context: Context, bindings: Record<string, unknown> = {}) =>
-    template.replace(/\{\{\s*#?([\w.-]+)#?\s*\}\}/g, (_, key: string) =>
-      text(Object.hasOwn(bindings, key) ? bindings[key] : read(context, key)),
-    )
+  const render = (template: string, context: Context, bindings: Record<string, unknown> = {}, check?: (key: string, value: unknown) => void) =>
+    template.replace(/\{\{\s*#?([\w.-]+)#?\s*\}\}/g, (_, key: string) => {
+      const value = Object.hasOwn(bindings, key) ? bindings[key] : read(context, key)
+      check?.(key, value)
+      return text(value)
+    })
   const bindings = (context: Context, references?: Readonly<Record<string, string>>) =>
     Object.fromEntries(Object.entries(references ?? {}).map(([key, path]) => [key, read(context, path)]))
   const optionalText = new Set([graph, ...Object.values(graph.scopes ?? {})].flatMap(canvas =>
@@ -243,11 +245,13 @@ export async function executeGraph(
     const inputs = bindings(context, config.references)
     const input = () => read(context, config.input)
     const prompt = () => render(node.prompt, context, inputs)
-    const withContext = () => config.contextSelector ? prompt() + "\n\nContext:\n" + text(read(context, config.contextSelector)) :
-      config.imageSelector ? prompt() : prompt() + "\n\nTask and preceding results:\n" + JSON.stringify(
-      { task: context.task, previous, ...(config.references ? { inputs } : {}) },
-    )
-    const model = async (prompt: string, tools?: string[], schema?: object) => {
+    const withContext = () => {
+      if (!config.contextSelector && !config.imageSelector) return prompt() + "\n\nTask and preceding results:\n" +
+        JSON.stringify({ task: context.task, previous, ...(config.references ? { inputs } : {}) })
+      return prompt() + (config.contextSelector ? "\n\nContext:\n" + text(read(context, config.contextSelector)) : "") +
+        (Object.keys(inputs).length ? "\n\nInputs:\n" + JSON.stringify(inputs) : "")
+    }
+    const model = async (prompt: string, tools?: readonly string[], schema?: object) => {
       const media = config.imageSelector ? read(context, config.imageSelector) : undefined
       if (config.imageSelector && !media) throw new Error("Image variable has no value: " + config.imageSelector)
       const images = media === undefined ? undefined : Array.isArray(media) ? media : [media]
@@ -278,6 +282,10 @@ export async function executeGraph(
       case "output": {
         const value = config.references ? inputs : previous
         record(value)
+        for (const field of config.fields ?? []) {
+          if (field.required && value[field.name] === undefined)
+            throw new Error(`Required output "${field.name}" has no value from "${config.references?.[field.name] ?? field.name}"`)
+        }
         return { value: config.fields?.length ? fields(value, config.fields, "Output") : value }
       }
       case "image-generation":
@@ -294,8 +302,19 @@ export async function executeGraph(
           if (typeof asset !== "string" && !isMedia(asset, kind)) throw new Error("Missing " + kind + " reference: " + ref.source)
           return { role: ref.role, asset }
         })
+        const instruction = render(node.prompt, context, inputs, (key, value) => {
+          if (value != null && (typeof value !== "string" || value.trim())) return
+          const ref = config.references?.[key] ?? key
+          const [root, field, ...rest] = ref.split(".")
+          const source = root === "task" ? canvas.nodes.find(entry => entry.kind === "start") :
+            [graph, ...Object.values(graph.scopes ?? {})].flatMap(scope => scope.nodes).find(entry => entry.id === root)
+          const declared = source?.config?.fields?.find(entry => entry.name === field)
+          if (declared && !declared.required && (!rest.length || read(context, root + "." + field) == null)) return
+          throw new Error(`Generation prompt has no value for "${ref}"`)
+        })
+        if (!instruction.trim()) throw new Error("Generation prompt is empty after resolving its variables")
         const request = { kind: node.kind === "image-generation" ? "image" : "video", model: config.model, title: node.title,
-          prompt: prompt(), ...(reference ? { reference } : {}), ...(config.size ? { size: config.size } : {}),
+          prompt: instruction, ...(reference ? { reference } : {}), ...(config.size ? { size: config.size } : {}),
           ...(references?.length ? { references } : {}), ...(config.media ? { media: config.media } : {}),
           ...(config.seconds ? { seconds: config.seconds } : {}) }
         record(request)
@@ -315,7 +334,11 @@ export async function executeGraph(
         }])), declared.filter((field) => field.required).map((field) => field.name)) : undefined
         // Agent nodes retain authorized tools, while LLM nodes are text-only. Both
         // use the engine's structured-output contract; prose is never parsed as JSON.
-        const result = await model(withContext(), node.kind === "llm" ? [] : undefined, schema)
+        const result = await model(withContext(), node.kind === "llm" ? [] : config.allowedTools, config.filmDelivery && schema
+          ? { ...schema, "x-stodex-film-delivery": config.filmDelivery, "x-stodex-film-sources": {
+              ...(inputs.project !== undefined && { project: inputs.project }), ...(inputs.subtitles !== undefined && { subtitles: inputs.subtitles }),
+              ...(inputs.exportFile !== undefined && { exportFile: inputs.exportFile }),
+            } } : schema)
         return { value: declared.length ? fields(result, declared, "Output") : result }
       }
       case "condition": {

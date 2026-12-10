@@ -9,7 +9,7 @@ import { Database } from "@stodex-ai/core/database/database"
 import { EventV2 } from "@stodex-ai/core/event"
 import { makeLocationNode } from "@stodex-ai/core/effect/app-node"
 import { Global } from "@stodex-ai/core/global"
-import { sharedPath, sharedWorkbench } from "@/workbench/shared"
+import { sharedWorkbench } from "@/workbench/shared"
 import { Location } from "@stodex-ai/core/location"
 import { ModelV2 } from "@stodex-ai/core/model"
 import { PermissionV2 } from "@stodex-ai/core/permission"
@@ -27,14 +27,18 @@ import { ToolRegistry } from "@stodex-ai/core/tool/registry"
 import { Tools } from "@stodex-ai/core/tool/tools"
 import { Wildcard } from "@stodex-ai/core/util/wildcard"
 import { Workbench } from "@stodex-ai/schema/workbench"
+import { CanvasFields, canvasConfigurationHelp } from "@/workbench/canvas-authoring"
+import { FileSystemWatcher } from "@stodex-ai/schema/filesystem-watcher"
+import { AbsolutePath } from "@stodex-ai/core/schema"
 import { EffectBridge } from "@/effect/bridge"
 import { InstanceRef, WorkspaceRef } from "@/effect/instance-ref"
 import { Project } from "@/project/project"
 import { MessageID, SessionID } from "@/session/schema"
 import type { DynamicWorkflowHost } from "@/dynamic-workflow/runtime"
-import { VisualWorkflowLaunch } from "@/workbench/launch"
+import { CanvasLaunchAdmission, VisualWorkflowLaunch } from "@/workbench/launch"
 import { makeWorkflowMediaTool } from "./workflow-media-v2"
 import { Catalog } from "@stodex-ai/core/catalog"
+import { checkCanvasModels } from "@/workbench/model-selection"
 import { workbenchConversations } from "@/workbench/conversation"
 import { Parameters } from "./workflow-schema"
 import type { WorkflowDefinition } from "./workflow"
@@ -50,6 +54,7 @@ export const make = (input: Input) =>
     const permission = yield* PermissionV2.Service
     const mediaServices = yield* Effect.context<SessionV2.Service | SessionStore.Service | ToolRegistry.Service | PermissionV2.Service | Catalog.Service>()
     const sessions = yield* SessionStore.Service
+    const catalog = yield* Catalog.Service
     const agents = yield* AgentV2.Service
     const database = yield* Database.Service
     const events = yield* EventV2.Service
@@ -82,14 +87,20 @@ export const make = (input: Input) =>
             const bridge = yield* EffectBridge.make()
             const visual = yield* VisualWorkflowLaunch
             const conversationID = visual ? yield* workbenchConversation(context.sessionID, location.directory) : context.sessionID
-            const host: Pick<DynamicWorkflowHost, "task" | "notifyFinished" | "authorizeHttp" | "callMedia" | "readMedia" | "verifyMedia" | "canvasConversationID"> = {
+            const authorizeFile = (file: string, action: "read" | "edit" = "read") => bridge.promise((context.permissionSource ?? permission).assert({
+              sessionID: context.sessionID, agent: context.agent, action, resources: [file], save: [file],
+              source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
+            }).pipe(Effect.provide(mediaServices)))
+            const host: Pick<DynamicWorkflowHost, "task" | "notifyFinished" | "authorizeHttp" | "callMedia" | "readMedia" | "verifyMedia" | "filmDelivery" | "canvasConversationID" | "canvasAdmission"> = {
+              filmDelivery: visual ? async (run, spec, signal, sources) => {
+                const { filmDeliveryAttempt } = await import("@/workbench/film-delivery")
+                return filmDeliveryAttempt(location.directory, run, spec, authorizeFile, signal).prepare(sources, path => authorizeFile(path, "edit"))
+              } : undefined,
+              canvasAdmission: visual ? yield* CanvasLaunchAdmission : undefined,
               callMedia: visual ? yield* makeWorkflowMediaTool(context).pipe(Effect.provide(mediaServices)) : undefined,
               verifyMedia: visual ? async ref => {
                 const { registerWorkflowMedia } = await import("@/workbench/media")
-                return registerWorkflowMedia(location.directory, ref, file => bridge.promise((context.permissionSource ?? permission).assert({
-                  sessionID: context.sessionID, agent: context.agent, action: "read", resources: [file], save: [file],
-                  source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
-                }).pipe(Effect.provide(mediaServices))))
+                return registerWorkflowMedia(location.directory, ref, authorizeFile)
               } : undefined,
               readMedia: visual ? async (ref, remaining, signal) => {
                 const { projectMedia } = await import("@/workbench/media")
@@ -166,6 +177,7 @@ export const make = (input: Input) =>
                         hostSessionID: context.sessionID,
                         interactive: childContext.extra?.dynamicWorkflowInteractive === true,
                         allowedTools: childContext.extra?.dynamicWorkflowAllowedTools,
+                        ...(childContext.extra?.dynamicWorkflowFilmDelivery === true && { filmDelivery: true }),
                         outputTokenBudget: budget,
                         sampling: childContext.extra?.dynamicWorkflowSampling,
                       },
@@ -236,6 +248,12 @@ export const make = (input: Input) =>
                       return yield* Effect.die("Workflow child did not return its result")
                     const transcript = yield* sessions.context(SessionSchema.ID.make(result.taskID)).pipe(Effect.orDie)
                     const last = transcript.findLast((message) => message.type === "assistant")
+                    const missingEditorActions = childContext.extra?.dynamicWorkflowFilmDelivery === true &&
+                      !(yield* Effect.promise(async () => {
+                        const { usedJianyingEditor } = await import("@/workbench/film-delivery")
+                        return usedJianyingEditor(transcript.flatMap(message => message.type === "assistant"
+                          ? message.content.filter(part => part.type === "tool") : []))
+                      }))
                     const child = yield* sessions.get(SessionSchema.ID.make(result.taskID))
                     const tokens = child?.tokens
                     return {
@@ -244,7 +262,8 @@ export const make = (input: Input) =>
                       output: result.output,
                       structured: last?.type === "assistant" ? last.structured : undefined,
                       structuredExpected: !!childContext.extra?.dynamicWorkflowSchema,
-                      error: last?.type === "assistant" ? last.error?.message : undefined,
+                      error: (last?.type === "assistant" ? last.error?.message : undefined) ??
+                        (missingEditorActions ? "Missing Jianying desktop evidence in this node: inspect or capture the editor, edit it, then observe the resulting window." : undefined),
                       usage: {
                         outputTokens: tokens ? tokens.output + tokens.reasoning : result.usage.output_tokens,
                         tokenCount: transcript.some(AgentUsage.isMeasured) ? tokens
@@ -258,18 +277,41 @@ export const make = (input: Input) =>
                   }),
               },
               notifyFinished(run, message) {
+                const metadata = {
+                  taskNotification: true,
+                  workflowNotification: true,
+                  origin: { kind: "task-notification" },
+                  ...(run.canvas ? { canvasDelivery: {
+                    runId: run.runId, title: run.canvas.title || run.workflowName, directory: location.directory,
+                  } } : {}),
+                }
                 bridge.fork(
-                  SessionInput.admit(database.db, events, {
+                  Effect.gen(function* () {
+                    const { archiveWorkflowOutputs } = yield* Effect.promise(() => import("@/workbench/output-archive"))
+                    const archive = yield* Effect.tryPromise(() => archiveWorkflowOutputs(global.data, location.directory, run, authorizeFile))
+                      .pipe(Effect.catch(error => Effect.succeed({ status: "failed" as const, directory: "", count: 0, errors: [String(error)] })))
+                    if (archive) {
+                      run.archive = archive
+                      const { writeDynamicWorkflowRun } = yield* Effect.promise(() => import("@/dynamic-workflow/persistence"))
+                      yield* Effect.tryPromise(() => writeDynamicWorkflowRun(location.directory, run))
+                        .pipe(Effect.catch(error => Effect.logError("Failed to persist output archive status", error)))
+                      yield* events.publish(FileSystemWatcher.Event.Updated, { file: path.join(location.directory, ".stodex", "workflow-runs", run.runId, "state.json"), event: "change" })
+                      if (archive.directory) yield* events.publish(FileSystemWatcher.Event.Updated, { file: path.join(archive.directory, ".stodex", "workspace", "items"), event: "change" }, {
+                        location: { directory: AbsolutePath.make(archive.directory) },
+                      })
+                    }
+                    return yield* SessionInput.admit(database.db, events, {
                     // The progress bridge deduplicates terminal events. A resumed run can finish in the same state again.
                     id: SessionMessage.ID.make(`msg_workflow_notification_${run.runId}_${SessionMessage.ID.create()}`),
                     sessionID: conversationID,
                     prompt: Prompt.make({
-                      text: message,
+                      text: message + (archive ? `\n资料空间归档结果：${JSON.stringify(archive)}` : ""),
                       system: "Write a delivery report for this background Workflow in the conversation's language: completed work, actual deliverables and usage when provided, supplied verification results, and remaining limitations or failures. Do not merely acknowledge the status. Clearly identify missing evidence. Do not poll, restart, or dispatch work. After reporting, return to idle.",
                     }),
                     delivery: "queue",
-                    metadata: { taskNotification: true, workflowNotification: true, origin: { kind: "task-notification" } },
-                    provenance: { taskNotification: true, workflowNotification: true, origin: { kind: "task-notification" } },
+                    metadata,
+                    provenance: metadata,
+                  })
                   }).pipe(Effect.catch((error) => Effect.logError("Failed to admit workflow completion", error))),
                 )
               },
@@ -287,7 +329,7 @@ export const make = (input: Input) =>
                 Effect.gen(function* () {
                   // Pre-mode sessions have no launch rule. The Agent's generic default allow is not a UI launch grant.
                   // This call-local ask still yields to deny rules and an existing session-scoped Workflow grant.
-                  if (
+                  const askOnMissingWorkflowRule =
                     request.permission === "workflow.start" &&
                     context.subagentPolicy?.interactive === true &&
                     parent.metadata?.permissionMode !== "bypassPermissions" &&
@@ -296,12 +338,6 @@ export const make = (input: Input) =>
                         Wildcard.match(request.permission, rule.action) &&
                         request.patterns.some((resource) => Wildcard.match(resource, rule.resource)),
                     )
-                  )
-                    yield* permission.setToolHookDecision?.({
-                      sessionID: context.sessionID,
-                      callID: context.toolCallID,
-                      behavior: "ask",
-                    }) ?? Effect.void
                   yield* permission
                     .assert({
                       sessionID: context.sessionID,
@@ -309,7 +345,7 @@ export const make = (input: Input) =>
                       action: request.permission,
                       resources: request.patterns,
                       save: request.always,
-                      metadata: request.metadata,
+                      metadata: askOnMissingWorkflowRule ? { ...request.metadata, askOnMissingWorkflowRule: true } : request.metadata,
                       source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
                     })
                     .pipe(Effect.orDie)
@@ -329,35 +365,70 @@ export const make = (input: Input) =>
         toModelOutput: ({ output }) => [{ type: "text" as const, text: output.output }],
       }),
       canvas_workflow_run: Tool.withPermission(Tool.make({
-        description: "Run a saved canvas workflow graph in this conversation. Select draft or published, supply its exact revision and JSON args. Launch uses the workflow permission prompt. Then use canvas_workflow_status, canvas_workflow_result or canvas_workflow_stop with the returned runId.",
+        description: "Execute a whole reusable canvas workflow in this conversation. For a request to create AND execute, pass create:{title,description,data}, args and a new requestID in one call. Create the graph with every requested production step connected to an output, bind user-varying input (e.g. story) to start fields, and leave production to its nodes. For an existing graph pass id, expectedRevision, mode, args and requestID. Reuse the same requestID and inputs for retries after an uncertain response. Use a fresh ID for an intentional new run. Creating a draft requires edit permission and execution uses the normal workflow launch approval. The response identifies the saved graph, revision and actual run for canvas_workflow_status and canvas_workflow_result." + " " + canvasConfigurationHelp,
         searchHint: "launch run execute canvas workflow draft published",
         shouldDefer: true,
         input: Schema.Struct({
-          id: Workbench.ID,
-          expectedRevision: Schema.String,
-          mode: Schema.Literals(["draft", "published"]),
+          create: Schema.optional(Schema.Struct(CanvasFields)),
+          id: Schema.optional(Workbench.ID),
+          expectedRevision: Schema.optional(Schema.String),
+          mode: Schema.optional(Schema.Literals(["draft", "published"])),
+          requestID: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))),
           args: Schema.Json,
         }),
-        output: Schema.Struct({ runId: Schema.String, message: Schema.String }),
+        output: Schema.Struct({ id: Workbench.ID, revision: Schema.String, runId: Schema.String, message: Schema.String,
+          metadata: Schema.Struct({ sessionTurnBoundary: Schema.Boolean }) }),
         execute: (params, context) => Effect.gen(function* () {
-          const folder = path.join(sharedPath(global.data), ".stodex", "workspace", "items")
-          yield* permission.assert({
+          if (params.create ? (params.id || params.expectedRevision || params.mode === "published" || !params.requestID) :
+            (!params.id || !params.expectedRevision || !params.mode))
+            return yield* new Tool.Failure({ message: "Supply create, args and requestID for a new draft; for an existing workflow supply id, expectedRevision, mode and args." })
+          const failure = (error: unknown) => error instanceof Tool.Failure ? error : new Tool.Failure({ message: error instanceof Error ? error.message : String(error) })
+          const directory = yield* Effect.tryPromise({ try: () => sharedWorkbench(global.data, location.directory), catch: failure })
+          const folder = path.join(directory, ".stodex", "workspace", "items")
+          const authorize = (action: "edit" | "read", id: string) => permission.assert({
             sessionID: context.sessionID,
             agent: context.agent,
-            action: "read",
-            resources: [path.join(folder, `${params.id}.json`)],
+            action,
+            resources: [path.join(folder, `${id}.json`)],
             save: [path.join(folder, "*")],
             source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
-          }).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.fail(new Tool.Failure({ message: "Conversation was not found" }))))
+          }).pipe(Effect.mapError(failure))
           const { prepareCanvasRun } = yield* Effect.promise(() => import("@/workbench/runs"))
-          const launch = yield* Effect.tryPromise({
-            try: async () => prepareCanvasRun(await sharedWorkbench(global.data, location.directory), params),
-            catch: (error) => new Tool.Failure({ message: error instanceof Error ? error.message : String(error) }),
-          })
-          const result = yield* definition.execute(launch, context).pipe(Effect.provideService(VisualWorkflowLaunch, true))
-          const runId = result.metadata.runId
-          if (typeof runId !== "string") return yield* new Tool.Failure({ message: result.output })
-          return { runId, message: "Canvas workflow started. Completion is reported to this conversation. Use canvas_workflow_status for progress and canvas_workflow_result for recorded output." }
+          const { canvasLaunch, saveLaunchDraft } = yield* Effect.promise(() => import("@/workbench/canvas-launch"))
+          const payload = { create: params.create, id: params.id, expectedRevision: params.expectedRevision, mode: params.mode ?? "draft", args: params.args }
+          const result = yield* canvasLaunch({
+            directory, sessionID: context.sessionID, requestID: params.requestID ?? JSON.stringify([context.assistantMessageID, context.toolCallID]),
+            payload, authorize: (id) => authorize("read", id),
+            start: (intent) => Effect.gen(function* () {
+              const create = params.create
+              if (create) {
+                const { checkCanvasWorkflow } = yield* Effect.promise(() => import("@/workbench/workflow"))
+                yield* checkCanvasModels(create.data, context, catalog, sessions)
+                yield* Effect.tryPromise({ try: () => checkCanvasWorkflow(create), catch: failure })
+                yield* authorize("edit", intent.itemID)
+                const owner = yield* workbenchConversation(context.sessionID, location.directory)
+                yield* Effect.tryPromise({ try: () => saveLaunchDraft(directory, owner, create, intent), catch: failure })
+                yield* events.publish(FileSystemWatcher.Event.Updated, { file: path.join(folder, intent.itemID + ".json"), event: "add" }, {
+                  location: { directory: AbsolutePath.make(directory) },
+                })
+              }
+              const launch = yield* Effect.tryPromise({
+                try: () => prepareCanvasRun(directory, { ...payload, id: intent.itemID, expectedRevision: intent.revision }),
+                catch: failure,
+              })
+              if (!create) {
+                const { canvasRunGraph } = yield* Effect.promise(() => import("@/workbench/workflow"))
+                const graph = canvasRunGraph(launch.script)
+                if (graph) yield* checkCanvasModels(graph, context, catalog, sessions)
+              }
+              const result = yield* definition.execute(launch, context).pipe(
+                Effect.provideService(VisualWorkflowLaunch, true), Effect.provideService(CanvasLaunchAdmission, intent))
+              if (typeof result.metadata.runId !== "string") return yield* new Tool.Failure({ message: result.output })
+              return { runId: result.metadata.runId }
+            }).pipe(Effect.mapError(failure)),
+          }).pipe(Effect.mapError(failure))
+          return { ...result, metadata: { sessionTurnBoundary: true }, message:
+            "Canvas workflow admitted. Its nodes now own execution. The terminal result will be delivered to this conversation. Use status when the user asks for progress." }
         }),
       }), "workflow.start"),
     }

@@ -2,7 +2,7 @@ import { createEffect, createMemo, createUniqueId, For, Match, on, onCleanup, Sh
 import { createStore, unwrap } from "solid-js/store"
 import { useQuery, useQueryClient } from "@tanstack/solid-query"
 import { Popover } from "@kobalte/core/popover"
-import { Schema } from "effect"
+import { Hash, Schema } from "effect"
 import type { Agent, DynamicWorkflowRunProgress, WorkbenchPublication } from "@stodex-ai/sdk/v2"
 import { Workbench } from "@stodex-ai/schema/workbench"
 import { useSDK } from "@/context/sdk"
@@ -11,6 +11,8 @@ import { useServerSync } from "@/context/server-sync"
 import { usePermission } from "@/context/permission"
 import { useLanguage } from "@/context/language"
 import { formatServerError } from "@/utils/server-errors"
+import { historyDirectoryKey } from "@/utils/path-key"
+import { uuid } from "@/utils/uuid"
 import { SessionPermissionDock } from "@/pages/session/composer/session-permission-dock"
 import { Icon } from "@stodex-ai/ui/v2/icon"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
@@ -23,6 +25,7 @@ import { WorkflowPanelResize } from "./workflow-panel-resize"
 import { WorkflowIcon } from "./workflow-nodes"
 import { workflowShortcutAria, workflowShortcutText, type WorkflowShortcut } from "./workflow-shortcuts"
 import { WorkflowLogDetail, runDuration, runTokens } from "./workflow-log-detail"
+import { WorkflowRunControls, type WorkflowRunAction } from "./workflow-run-controls"
 import { acceptsMedia, isWorkflowMedia, requestWorkflowMedia } from "./workflow-media"
 import "./workflow-studio.css"
 
@@ -80,7 +83,7 @@ export default function WorkflowStudio(props: {
     input: "", rawInput: false, fieldValues: {} as Record<string, string | undefined>, step: undefined as Workbench.Node | undefined,
     stepInput: "", useNewHost: false, host: "", runID: "", testRunID: "", reviewing: false, runHistory: false,
     filter: "", search: "", responding: "", inspectingNode: false,
-    environment: "{}", concurrency: 3,
+    environment: "{}", concurrency: 3, archiveOutputs: false,
   })
   const controller = new AbortController()
   createEffect(on(runtime, () => set({ host: "", runID: "", testRunID: "", reviewing: false, runHistory: false, responding: "", action: "", input: "", fieldValues: {} }), { defer: true }))
@@ -96,10 +99,10 @@ export default function WorkflowStudio(props: {
   const activityKey = () => [server().scope, "studio-workflow-history", id()]
   const activity = useQuery<DynamicWorkflowRunProgress[]>(() => ({
     queryKey: activityKey(),
-    enabled: !!id() && (state.view === "logs" || state.view === "monitor" || !!state.host || state.runHistory || !!state.testRunID),
+    enabled: !!id() && (state.view !== "api" || !!state.host || state.runHistory || !!state.testRunID),
     retry: false,
     staleTime: 1000,
-    refetchInterval: (query) => state.action === "run" ||
+    refetchInterval: (query) => ["run", "recover", "rerun"].includes(state.action) ||
       query.state.data?.some((run) => run.status === "running") ||
       (!!state.testRunID && !query.state.error && !query.state.data?.some((run) => run.runId === state.testRunID))
       ? 1200 : false,
@@ -122,13 +125,19 @@ export default function WorkflowStudio(props: {
     const counts = { draft: 0, published: 0 }
     return new Map([...runs()].reverse().map(run => {
       const mode = run.canvas?.mode === "published" ? "published" : "draft"
-      return [run.runId, `${w(mode === "draft" ? "testing" : "publishedRun")} #${++counts[mode]}`] as const
+      const label = mode === "published" ? "publishedRun" : run.canvas?.execution === "node" ? "nodeTestRun" :
+        run.canvas?.execution === "graph" ? "graphTestRun" : "testing"
+      return [run.runId, `${w(label)} #${++counts[mode]}`] as const
     }))
   })
   const runTitle = (runId: string) => runTitles().get(runId) ?? w("testing")
   const directoryOf = (run?: DynamicWorkflowRunProgress) => run?.runDirectory ?? props.runDirectory
   const projectName = (run: DynamicWorkflowRunProgress) => directoryOf(run).split(/[\\/]/).filter(Boolean).at(-1) || directoryOf(run)
   const historical = () => state.view === "editor" && state.reviewing && !!state.testRunID
+  const activeRuns = createMemo(() => runs().filter(run => run.status === "running" && run.hostSessionID &&
+    historyDirectoryKey(directoryOf(run)) === historyDirectoryKey(props.runDirectory)))
+  const toolbarRun = () => selectedTest()?.status === "running" ? selectedTest()
+    : !historical() && !showRunPanel() && activeRuns().length === 1 ? activeRuns()[0] : undefined
   const runPanelLabel = () => state.sheet === "run" ? w("runInputPanel") : state.testRunID ? w("runResultPanel") : undefined
   const showRunPanel = () => !!runPanelLabel() && !state.inspectingNode
   createEffect(on([() => state.testRunID, () => state.sheet === "run"], () => set("inspectingNode", false)))
@@ -147,11 +156,12 @@ export default function WorkflowStudio(props: {
   }))
   const permissionRequest = createMemo(() => {
     const run = state.view === "editor" ? selectedTest() : selected()
-    if (!run && (!state.host || state.action !== "run")) return
+    if (!run && (!state.host || !["run", "recover", "rerun"].includes(state.action))) return
     return Object.values(sync.session.data.permission).flat().find((request) => {
       if (permissions.autoResponds(request, directoryOf(run))) return false
       if (request.metadata.workflowKind === "dynamic") return false
-      if (state.action === "run" && request.sessionID === state.host && request.permission === "workflow.start") {
+      if (["run", "recover", "rerun"].includes(state.action) && request.sessionID === state.host && request.permission === "workflow.start") {
+        if (state.action !== "run") return true
         const name = request.metadata.workflowName ?? request.metadata.name
         return typeof name !== "string" || name === `studio-${graph().name}-${id()?.slice(-8)}`
       }
@@ -208,7 +218,7 @@ export default function WorkflowStudio(props: {
     set({ sheet, step: undefined, error: "", copied: false })
     if (sheet === "run") set({ view: "editor", testRunID: "", reviewing: false, runHistory: false })
     if (sheet === "variables") set("environment", JSON.stringify(graph().environment ?? {}, null, 2))
-    if (sheet === "features") set("concurrency", graph().settings?.maxConcurrency ?? 3)
+    if (sheet === "features") set({ concurrency: graph().settings?.maxConcurrency ?? 3, archiveOutputs: graph().settings?.archiveOutputs ?? false })
   }
   const close = () => {
     if (!state.action) set({ sheet: undefined, error: "" })
@@ -292,32 +302,65 @@ export default function WorkflowStudio(props: {
       if (issues.length) return
       const item = await props.onSave()
       if (!item || project.signal.aborted) return
-      const host = (!state.useNewHost && hostSession) || (await project.target.client.session.create({ title: item.title }, options)).data.id
+      // Keep a lost launch response tied to its original host, including when a new
+      // conversation was requested. Only the input digest is stored in this window.
+      const key = JSON.stringify(["canvas-launch", sdk.scope, props.runDirectory, item.id, state.useNewHost ? "new" : hostSession])
+      const signature = JSON.stringify([item.revision, state.step?.id, args])
+      const fingerprint = globalThis.crypto?.subtle
+        ? Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(signature))), byte => byte.toString(16).padStart(2, "0")).join("")
+        : `${signature.length}-${Hash.string(signature)}`
+      const raw = sessionStorage.getItem(key)
+      const previous = raw ? Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({
+        fingerprint: Schema.String, host: Schema.String, requestID: Schema.String,
+      })))(raw) : undefined
+      const pending = previous?._tag === "Some" && previous.value.fingerprint === fingerprint ? previous.value : undefined
+      const host = pending?.host ?? ((!state.useNewHost && hostSession) || (await project.target.client.session.create({
+        title: item.title, ...permissions.creation(props.runDirectory),
+      }, options)).data.id)
+      await permissions.waitForMode(host, props.runDirectory)
       if (project.signal.aborted) return
+      const requestID = pending?.requestID ?? uuid()
+      sessionStorage.setItem(key, JSON.stringify({ fingerprint, requestID, host }))
       set("host", host)
-      const response = await project.target.client.workbench.run({ id: item.id, sessionID: host, args, mode: "draft", expectedRevision: item.revision, nodeID: state.step?.id }, options)
+      const response = await project.target.client.workbench.run({ id: item.id, sessionID: host, args, mode: "draft", expectedRevision: item.revision, nodeID: state.step?.id, requestID }, options)
+      sessionStorage.removeItem(key)
       if (project.signal.aborted) return
       set({ sheet: undefined, testRunID: response.data.runId, host: "" })
       void activity.refetch()
     })().catch(error => { if (!project.signal.aborted) fail(error) })
     if (!project.signal.aborted) set({ action: "", host: "" })
   }
-  const control = (run: DynamicWorkflowRunProgress) => {
+  const control = (run: DynamicWorkflowRunProgress, action: WorkflowRunAction = "stop") => {
     if (!run.hostSessionID || working()) return
-    set({ action: "stop", error: "" })
+    set({ action, error: "" })
     const project = runtime()
-    void server().ensureDirSdkContext(directoryOf(run)).client.workbench.stop({ runId: run.runId }, { signal: project.signal, throwOnError: true }).then(({ data }) => {
-      if (project.signal.aborted) return
-      if (!data.ok) throw new Error(data.reason ?? w("failed"))
-      void activity.refetch()
-    }).catch(error => { if (!project.signal.aborted) fail(error) }).finally(() => { if (!project.signal.aborted) set("action", "") })
+    const client = server().ensureDirSdkContext(directoryOf(run)).client
+    const request = { signal: project.signal, throwOnError: true as const }
+    void (async () => {
+      if (action === "recover" || action === "rerun") {
+        set("host", run.hostSessionID!)
+        const { data } = await client.experimental.dynamicWorkflow.relaunch({ dynamicWorkflowRelaunchPayload: {
+          runId: run.runId, sessionID: run.hostSessionID!, mode: action === "recover" ? "resume" : "rerun",
+        } }, request)
+        if (project.signal.aborted) return
+        if (!data.ok || !data.runId) throw new Error(data.reason ?? w("failed"))
+        set({ testRunID: data.runId, runID: data.runId, view: "editor", reviewing: true, sheet: undefined })
+      } else {
+        const { data } = await client.experimental.dynamicWorkflow.control({ dynamicWorkflowControlPayload: {
+          runId: run.runId, sessionID: run.hostSessionID!, action: action === "stop" ? "kill" : action,
+        } }, request)
+        if (project.signal.aborted) return
+        if (!data.ok) throw new Error(data.reason ?? w("failed"))
+      }
+      await activity.refetch()
+    })().catch(error => { if (!project.signal.aborted) fail(error) }).finally(() => { if (!project.signal.aborted) set({ action: "", host: "" }) })
   }
   const apiRequest = (version: WorkbenchPublication) => {
     const url = new URL("/web/workbench/workflow/run", sdk.url)
     url.username = ""
     url.password = ""
     url.searchParams.set("directory", props.runDirectory)
-    return `const response = await fetch(${JSON.stringify(url.href)}, {\n  method: "POST",\n  headers: { "Content-Type": "application/json" },\n  body: JSON.stringify({\n    id: ${JSON.stringify(id())},\n    sessionID: ${JSON.stringify(props.sessionID || "<session-id>")},\n    mode: "published",${version.revision ? `\n    expectedRevision: ${JSON.stringify(version.revision)},` : ""}\n    args: ${startFields().length ? "{}" : '"Your task"'},\n  }),\n})\nif (!response.ok) throw new Error(await response.text())\nconst { runId } = await response.json()`
+    return `const requestID = crypto.randomUUID() // Reuse for retries of this launch.\nconst response = await fetch(${JSON.stringify(url.href)}, {\n  method: "POST",\n  headers: { "Content-Type": "application/json" },\n  body: JSON.stringify({\n    id: ${JSON.stringify(id())},\n    sessionID: ${JSON.stringify(props.sessionID || "<session-id>")},\n    requestID,\n    mode: "published",${version.revision ? `\n    expectedRevision: ${JSON.stringify(version.revision)},` : ""}\n    args: ${startFields().length ? "{}" : '"Your task"'},\n  }),\n})\nif (!response.ok) throw new Error(await response.text())\nconst { runId } = await response.json()`
   }
   const issueList = () => (
     <Show when={state.issues?.length}>
@@ -356,7 +399,8 @@ export default function WorkflowStudio(props: {
               nodeTrace: snapshot.nodeTrace?.map(({ input, output, ...metadata }) => metadata) }
           : item)
       })}
-      stamp={stamp} openChat={props.onOpenConversation} stop={() => control(run())}
+      stamp={stamp} openChat={props.onOpenConversation}
+      controls={<WorkflowRunControls run={run()} busy={working()} onAction={action => control(run(), action)} />}
       close={close} busy={working()}>
       <Show when={test && state.error}><p class="wb-studio-notice" role="alert">{state.error}</p></Show>
       {permissionDock()}
@@ -523,6 +567,13 @@ export default function WorkflowStudio(props: {
             <button type="button" title={`${t("save")} (${workflowShortcutText("save")})`} aria-keyshortcuts={workflowShortcutAria("save")} class="wb-studio-action" onClick={() => void props.onSave()} disabled={!props.dirty || working() || props.saving}>{t("save")}</button>
             <button type="button" title={w("variables")} aria-label={w("variables")} disabled={working()} onClick={() => open("variables")}><WorkflowIcon name="code" /></button>
             <button type="button" class="wb-studio-action" title={`${w("run")} (${workflowShortcutText("run")})`} aria-keyshortcuts={workflowShortcutAria("run")} disabled={working()} onClick={() => open("run")}><WorkflowIcon name="play" />{w("run")}</button>
+            </Show>
+            <Show when={toolbarRun()}>{run => (
+              <WorkflowRunControls run={run()} busy={working()} onAction={action => control(run(), action)} />
+            )}</Show>
+            <Show when={!historical() && !showRunPanel() && activeRuns().length > 1 && !toolbarRun()}>
+              <button type="button" class="wb-studio-action" title={w("chooseRunToStop")} disabled={working()}
+                onClick={() => set("runHistory", true)}><WorkflowIcon name="stop" />{w("stopRun")}…</button>
             </Show>
             <Popover open={state.runHistory} onOpenChange={open => set("runHistory", open)} placement="bottom-end" gutter={8}>
               <Popover.Trigger ref={(button) => { testTrigger = button }} title={w("runHistory")} aria-label={w("runHistory")}
@@ -754,7 +805,7 @@ export default function WorkflowStudio(props: {
               <Match when={sheet() === "features"}>
                 <form class="wb-feature-form" onSubmit={(event) => {
                   event.preventDefault()
-                  revise({ data: { ...graph(), settings: { maxConcurrency: state.concurrency } } })
+                  revise({ data: { ...graph(), settings: { ...graph().settings, maxConcurrency: state.concurrency, archiveOutputs: state.archiveOutputs } } })
                   close()
                 }}>
                   <div class="wb-feature-body">
@@ -765,6 +816,7 @@ export default function WorkflowStudio(props: {
                         onInput={(event) => set("concurrency", event.currentTarget.valueAsNumber)} />
                       <p id={runInputID + "-limit-help"}>{w("concurrencyHelp")}</p>
                     </div>
+                    <label class="wb-feature-limit"><span><input type="checkbox" checked={state.archiveOutputs} onChange={event => set("archiveOutputs", event.currentTarget.checked)} /> {w("archiveOutputs")}</span><p>{w("archiveOutputsHelp")}</p></label>
                     <details class="wb-feature-shortcuts">
                       <summary>{w("shortcuts")}<WorkflowIcon name="chevron" /></summary>
                 <dl class="wb-keyboard-list">

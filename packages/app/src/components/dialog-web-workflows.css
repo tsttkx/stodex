@@ -1,3 +1,14 @@
+[data-component="dialog-v2"][data-size="normal"]:has(.web-workflow-dialog) [data-slot="dialog-container"] {
+  width: min(calc(100vw - 16px), 640px);
+  height: min(calc(100dvh - 16px), 512px);
+}
+[data-component="dialog-v2"] [data-slot="dialog-content"].web-workflow-dialog {
+  min-height: 0;
+  overflow: hidden;
+  [data-slot="dialog-body"] {
+    min-height: 0;
+  }
+}
 .web-workflows {
   display: flex;
   flex-direction: column;
@@ -260,7 +271,7 @@
 }
 /* The third page owns one bounded transcript viewport. Its run/Agent context
    and return action must not disappear into a second outer scrollbar. */
-[data-component="dialog"] [data-slot="dialog-container"] [data-slot="dialog-content"].web-workflow-agent-dialog {
+:is([data-component="dialog"], [data-component="dialog-v2"]) [data-slot="dialog-container"] [data-slot="dialog-content"].web-workflow-agent-dialog {
   height: 100%;
   overflow: hidden;
   [data-slot="dialog-body"] {

@@ -45,6 +45,8 @@ const glyphs = {
   chevron: "chevron-right",
   check: "check",
   play: "play",
+  pause: "circle-pause",
+  stop: "circle-stop",
   clock: "clock",
   valid: "clipboard-check",
   monitor: "chart-no-axes-combined",

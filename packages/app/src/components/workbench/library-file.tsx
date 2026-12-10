@@ -20,6 +20,7 @@ import { useWorkbenchText } from "./copy"
 import { libraryFileIcon, WorkbenchIcon } from "./icon"
 import { LibraryMenu, type LibraryAction } from "./library-menu"
 import { WorkbenchSheet } from "./sheet"
+import { createLibraryMediaPreview, LibraryMediaPreview } from "./library-media-preview"
 
 const LibrarySlides = lazy(() => import("./library-slides"))
 const LibraryWorkbookEditor = lazy(() => import("./library-workbook-editor"))
@@ -57,6 +58,7 @@ export default function LibraryFile(props: {
     toolbar: undefined as HTMLElement | undefined, saveToolbar: undefined as HTMLElement | undefined,
   })
   const path = createMemo(() => props.path)
+  const media = createLibraryMediaPreview(path)
   // A save creates a new asset path. Keep the live editor and its selection on
   // its loaded snapshot, but write subsequent versions against the latest path.
   const [editorPath, setEditorPath] = createSignal(props.path)
@@ -101,6 +103,8 @@ export default function LibraryFile(props: {
     return props.title.slice(0, -(suffix.length + 1)) || props.title
   }
   const fileSize = () => {
+    if (previewMediaMime(props.path)) return media.data.error ? language.t("web.fileCard.unavailable")
+      : media.data.state === "ready" ? new Intl.NumberFormat(language.intl(), { style: "unit", unit: "byte" }).format(media.data()!.bytes) : t("loading")
     const current = file.get(props.path)
     if (current?.error) return language.t("web.fileCard.unavailable")
     if (!current?.content || current.loading) return t("loading")
@@ -112,13 +116,18 @@ export default function LibraryFile(props: {
     return new Intl.NumberFormat(language.intl(), { style: "unit", unit: "byte" }).format(bytes)
   }
   const preview = (path: string, markdownEditor?: MarkdownEditorAttributes, markdownText?: string) => (
+    <Show when={previewMediaMime(path)} fallback={
     <WebFilePreview path={path} zoom={state.zoom} markdownEditor={markdownEditor} markdownText={markdownText}
       onOpen={actions.local() ? () => void actions.open("open") : undefined} onDownload={() => void actions.download()} />
+    }>
+      <LibraryMediaPreview preview={media} path={path} title={props.title}
+        onOpen={actions.local() ? () => void actions.open("open") : undefined} onDownload={() => void actions.download()} />
+    </Show>
   )
   createEffect(on(editorPath, () => {
     set({ zoom: 0, rename: undefined, info: false })
   }))
-  createEffect(() => void file.preview(path()))
+  createEffect(() => { if (!previewMediaMime(path())) void file.preview(path()) })
   return (
     <section class="wb-library-file" aria-label={props.title} data-html={icon() === "code" ? "" : undefined}
       data-markdown={markdown() ? "" : undefined}>
@@ -176,6 +185,7 @@ export default function LibraryFile(props: {
                   <MenuV2.Item onSelect={() => void actions.open("reveal")}>{t("openContainingFolder")}</MenuV2.Item>
                 </Show>
                 <MenuV2.Item onSelect={() => {
+                  if (previewMediaMime(path())) return void media.reload()
                   if (props.onReload) return props.onReload()
                   void file.load(props.path, { force: true })
                 }}>{t("reloadFile")}</MenuV2.Item>

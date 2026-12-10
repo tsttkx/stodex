@@ -4,7 +4,7 @@ import { useInfiniteQuery, useQuery } from "@tanstack/solid-query"
 import { useDialogContext } from "@kobalte/core/dialog"
 import { useNavigate, useSearchParams } from "@solidjs/router"
 import { base64Encode } from "@stodex-ai/core/util/encode"
-import { Dialog } from "@stodex-ai/ui/dialog"
+import { DialogV2, DialogBody, DialogHeader, DialogTitle } from "@stodex-ai/ui/v2/dialog-v2"
 import { Icon } from "@stodex-ai/ui/icon"
 import { FileIcon } from "@stodex-ai/ui/file-icon"
 import { useCommand } from "@/context/command"
@@ -359,7 +359,11 @@ export function DialogWebSessionSearch(props: {
     </>
   )
   return (
-    <Dialog title={language.t("home.sessions.search.placeholder")} class="web-chat-search-dialog">
+    <DialogV2 class="web-chat-search-dialog">
+      <DialogHeader hideClose>
+        <DialogTitle>{language.t("home.sessions.search.placeholder")}</DialogTitle>
+      </DialogHeader>
+      <DialogBody>
       <div class="web-chat-search" data-component="web-chat-search">
         <div class="web-chat-search-input">
           <input
@@ -531,6 +535,7 @@ export function DialogWebSessionSearch(props: {
           </For>
         </div>
       </div>
-    </Dialog>
+      </DialogBody>
+    </DialogV2>
   )
 }

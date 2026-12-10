@@ -33,9 +33,10 @@ export const RUN_STATUS_TEXT: Record<RunProgress['status'], string> = {
 }
 
 /** merged phase status in the sidebar (includes pending: declared by meta but not started). */
-export type PhaseStatus = 'running' | 'paused' | 'done' | 'pending'
+export type PhaseStatus = 'running' | 'paused' | 'done' | 'pending' | 'killed'
 
 export const PHASE_MARK: Record<PhaseStatus, string> = {
+  killed: '■',
   running: '●',
   paused: 'Ⅱ',
   done: '✓',
@@ -43,6 +44,7 @@ export const PHASE_MARK: Record<PhaseStatus, string> = {
 }
 
 export const PHASE_COLOR: Record<PhaseStatus, string> = {
+  killed: 'subtle',
   running: 'warning',
   paused: 'warning',
   done: 'success',

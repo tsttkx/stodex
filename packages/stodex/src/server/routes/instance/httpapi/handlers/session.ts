@@ -16,6 +16,7 @@ import { Permission } from "@/permission"
 import { SessionShare } from "@/share/session"
 import { Session } from "@/session/session"
 import { MessageV2 } from "@/session/message-v2"
+import { readPromptIndex } from "@/session/prompt-index"
 import { SessionPrompt } from "@/session/prompt"
 import { SessionCommandV2 } from "@/session/command-v2"
 import { AgentViewCommand } from "@/session/agent-view-command"
@@ -710,6 +711,10 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       .handle("children", children)
       .handle("todo", todo)
       .handle("diff", diff)
+      .handle("promptIndex", (ctx) => Effect.gen(function* () {
+        const info = yield* requireSession(ctx.params.sessionID)
+        return yield* readPromptIndex(database.db, info, ctx.query.messageID)
+      }))
       .handle("messages", messages)
       .handle("message", message)
       .handleRaw("create", createRaw)

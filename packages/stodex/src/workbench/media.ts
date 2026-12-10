@@ -1,14 +1,14 @@
 import { randomUUID } from "node:crypto"
 import { link, lstat, mkdir, open, realpath, unlink } from "node:fs/promises"
 import path from "node:path"
-import type { Workbench } from "@stodex-ai/schema/workbench"
+import { Workbench } from "@stodex-ai/schema/workbench"
 
 const formats: Record<string, string> = {
   ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif",
   ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime",
   ".heif": "image/heif", ".heic": "image/heic", ".wav": "audio/wav", ".mp3": "audio/mpeg",
 }
-const previewTickets = new Map<string, { directory: string; file: string; expires: number; modified: number; size: number; name: string }>()
+const previewTickets = new Map<string, { directory: string; file: string; expires: number; modified: number; size: number; name: string; library?: true }>()
 
 function displayName(name: string, fallback: string) {
   const value = path.win32.basename(name).replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069<>:"|?*]/g, "").trim()
@@ -44,11 +44,17 @@ function matchesSignature(mime: string, bytes: Buffer) {
 }
 
 export async function importWorkflowMedia(directory: string, name: string, body: ReadableStream<Uint8Array> | null, length: number) {
+  return storeWorkflowMedia(directory, name, body, length, "upload")
+}
+
+async function storeWorkflowMedia(directory: string, name: string, body: ReadableStream<Uint8Array> | null, length: number, source: "upload" | "local") {
   const ext = path.extname(name).toLowerCase()
   const mime = formats[ext]
   if (!mime || !body) throw new Error("Choose a supported image, video or audio file")
   const kind = mime.startsWith("image/") ? "image" as const : mime.startsWith("audio/") ? "audio" as const : "video" as const
-  const max = kind === "image" ? 64 * 1024 * 1024 : kind === "audio" ? 15_000_000 : 512 * 1024 * 1024
+  // A local export has an authorized path and a verified file size. Bound its
+  // streaming copy to that size even if the source subsequently grows.
+  const max = source === "local" ? length : kind === "image" ? 64 * 1024 * 1024 : kind === "audio" ? 15_000_000 : 512 * 1024 * 1024
   if (length > max) throw new Error("Selected media file is too large")
   const folder = await workflowMediaDirectory(directory)
   const id = randomUUID()
@@ -65,10 +71,11 @@ export async function importWorkflowMedia(directory: string, name: string, body:
           const chunk = await reader.read()
           if (chunk.done) break
           bytes += chunk.value.byteLength
-          if (bytes > max) throw new Error("Selected media file is too large")
+          if (bytes > max) throw new Error(source === "local" ? "The editor export changed while registering it" : "Selected media file is too large")
           if (header.length < 16) header = Buffer.concat([header, chunk.value.subarray(0, 16 - header.length)])
           await file.writeFile(chunk.value)
         }
+        if (source === "local" && bytes !== length) throw new Error("The editor export changed while registering it")
         if (!matchesSignature(mime, header)) throw new Error("File contents do not match the selected media format")
       } catch (error) {
         await reader.cancel().catch(() => {})
@@ -125,9 +132,12 @@ export async function registerWorkflowMedia(directory: string, ref: Workbench.Me
   }
   // Copy exports into the same managed storage used by generated media, so the
   // existing preview/download route and later nodes consume a durable reference.
-  const result = await importWorkflowMedia(root, path.basename(file), Bun.file(file).stream(), info.size)
-  const latest = await lstat(file)
-  if (latest.size !== info.size || latest.mtimeMs !== info.mtimeMs) throw new Error("The editor export changed while registering it")
+  const result = await storeWorkflowMedia(root, path.basename(file), Bun.file(file).stream(), info.size, "local")
+  const latest = await lstat(file).catch(() => undefined)
+  if (!latest?.isFile() || latest.nlink !== 1 || latest.ino !== info.ino || latest.size !== info.size || latest.mtimeMs !== info.mtimeMs) {
+    await unlink(path.join(root, result.path))
+    throw new Error("The editor export changed while registering it")
+  }
   return { ...result, name: displayName(ref.name, file) }
 }
 
@@ -142,13 +152,35 @@ export async function previewWorkflowMedia(directory: string, input: string, nam
   return { url: "/web/workbench/media/play?ticket=" + key }
 }
 
+async function libraryMedia(directory: string, input: string) {
+  const { checkPath } = await import("./store")
+  const root = await realpath(directory)
+  const file = path.resolve(root, input)
+  await checkPath(root, file)
+  const mime = Workbench.LibraryMediaTypes[path.extname(file).slice(1).toLowerCase()]
+  const info = await lstat(file)
+  if (!mime || !info.isFile() || info.nlink !== 1) throw new Error("Choose a video or audio file in this library")
+  return { file, mime, size: info.size, modified: info.mtimeMs }
+}
+
+export async function previewLibraryMedia(directory: string, input: string, name?: string) {
+  const media = await libraryMedia(directory, input)
+  const now = Date.now()
+  for (const [key, ticket] of previewTickets) if (ticket.expires <= now) previewTickets.delete(key)
+  if (previewTickets.size >= 4096) previewTickets.delete(previewTickets.keys().next().value!)
+  const key = randomUUID()
+  previewTickets.set(key, { directory, file: media.file, size: media.size, modified: media.modified, expires: now + 3_600_000,
+    name: displayName(name ?? "", media.file), library: true })
+  return { url: "/web/workbench/media/play?ticket=" + key, bytes: media.size }
+}
+
 export async function playWorkflowMedia(ticket: string, range?: string, download = false) {
   const allowed = previewTickets.get(ticket)
   if (!allowed || Date.now() >= allowed.expires) {
     previewTickets.delete(ticket)
     return new Response(null, { status: 404 })
   }
-  const media = await projectMedia(allowed.directory, allowed.file)
+  const media = allowed.library ? await libraryMedia(allowed.directory, allowed.file) : await projectMedia(allowed.directory, allowed.file)
   if (media.size !== allowed.size || media.modified !== allowed.modified) return new Response(null, { status: 404 })
   const headers = {
     "accept-ranges": "bytes", "content-type": media.mime, "x-content-type-options": "nosniff",

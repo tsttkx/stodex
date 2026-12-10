@@ -2,6 +2,7 @@ import { InterfaceIcon, interfaceIconMarkup } from "@stodex-ai/ui/interface-icon
 import { webDirectoryAllowsChat, webDirectoryStatus } from "@/utils/web-directory-status"
 import { useQueryClient } from "@tanstack/solid-query"
 import "./web-loading-ring.css"
+import "./prompt-input/placeholder.css"
 import { useFilteredList } from "@stodex-ai/ui/hooks"
 import { useSpring } from "@stodex-ai/ui/motion-spring"
 import {
@@ -65,7 +66,7 @@ import {
   visitEditorDOM,
 } from "./prompt-input/editor-dom"
 import { createPromptAttachments } from "./prompt-input/attachments"
-import { ACCEPTED_FILE_TYPES, attachmentMime, LIBRARY_OFFICE_FILE_TYPES, pickAttachmentFiles } from "./prompt-input/files"
+import { ACCEPTED_FILE_TYPES, attachmentMime, LIBRARY_FILE_TYPES, libraryAttachment, pickAttachmentFiles } from "./prompt-input/files"
 import {
   canNavigateHistoryAtCursor,
   navigatePromptHistory,
@@ -189,6 +190,7 @@ export interface PromptInputProps {
   onEditLoaded?: () => void
   shouldQueue?: () => boolean
   onQueue?: (draft: FollowupDraft) => void
+  onSteer?: (draft: FollowupDraft & { id: string; sentAfter: number }) => void
   onAbort?: () => void
   onSubmit?: () => void
   toolbar?: JSX.Element
@@ -548,23 +550,22 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   }
 
   const escBlur = () => platform.platform === "desktop" && platform.os === "macos"
-  const uploadTypes = () => isWebInterface(platform) ? [...ACCEPTED_FILE_TYPES, ...LIBRARY_OFFICE_FILE_TYPES] : ACCEPTED_FILE_TYPES
+  const uploadTypes = () => isWebInterface(platform) ? [...ACCEPTED_FILE_TYPES, ...LIBRARY_FILE_TYPES, ".srt", ".ass"] : ACCEPTED_FILE_TYPES
 
-  const addPickedFiles = async (files: File[]) => {
+  const addPickedFiles = async (files: File[], dropped = false) => {
     const target = prompt.capture()
     const server = serverSDK()
     const sourceSessionID = props.controls.session.id
-    const office = new Set(isWebInterface(platform)
-      ? files.filter((file) => LIBRARY_OFFICE_FILE_TYPES.some((extension) => file.name.toLowerCase().endsWith(extension)))
-      : [])
-    const ordinary = files.filter((file) => !office.has(file))
+    const library = new Set(isWebInterface(platform) ? files.filter(libraryAttachment) : [])
+    const ordinary = files.filter((file) => !library.has(file))
     const attached = ordinary.length ? await addAttachments(ordinary) : false
-    if (platform.platform !== "web" && !office.size) return
+    if ((dropped || platform.platform !== "web") && !library.size) return
     for (const file of files) {
-      if (!office.has(file) && (platform.platform !== "web" || !attached || !await attachmentMime(file))) continue
+      if (!library.has(file) && (dropped || platform.platform !== "web" || !attached || !await attachmentMime(file))) continue
       try {
-        if (file.size > 20 * 1024 * 1024) throw new Error(language.t("prompt.toast.libraryUploadTooLarge"))
-        const { personalLibraryQuery, readLibraryUploadBytes } = await import("./workbench/personal-library")
+        const { exceedsLibraryLimit, libraryUploadLimit, personalLibraryQuery, readLibraryUploadBytes } = await import("./workbench/personal-library")
+        if (exceedsLibraryLimit(file.name, file.size))
+          throw new Error(language.t("prompt.toast.libraryUploadTooLarge", { size: libraryUploadLimit(file.name) }))
         const [directory, base64] = await Promise.all([
           queryClient.fetchQuery(personalLibraryQuery(server)),
           readLibraryUploadBytes(file),
@@ -573,7 +574,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
           workbenchLibraryUpload: { filename: file.name, base64, sourceSessionID: sourceSessionID || undefined },
         }, { throwOnError: true })
         void queryClient.invalidateQueries({ queryKey: [server.scope, directory, "web-workbench"] })
-        if (office.has(file)) target.context.add({ type: "workspace", id: data.id, title: data.title })
+        if (library.has(file)) target.context.add({ type: "workspace", id: data.id, title: data.title })
       } catch (error) {
         showToast({
           variant: "error",
@@ -827,6 +828,9 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         ((item.disabled || item.onSlash) && trigger?.toLowerCase() === item.trigger.toLowerCase()),
     )
   }
+  const modelSurfaceCommand = (item: (Pick<SlashCommand, "id" | "type"> & { disabled?: boolean }) | undefined) =>
+    isWebInterface(platform) && item?.type === "builtin" && !item.disabled &&
+    ["model.choose", "model.choose.alias", "web.effort"].includes(item.id)
   const terminalSlashCommand = (text: string) => {
     const trigger = /^\/(\S+)(?:\s|$)/.exec(text)?.[1]
     if (
@@ -841,7 +845,13 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   }
   const catalogPending = () => {
     if (!isWebInterface(platform) || stopping()) return false
-    if (!directoryReady()) return true
+    if (!directoryReady()) {
+      // These commands only open the already-visible composer controls. Keep
+      // actual submissions and directory commands behind transport readiness.
+      const text = prompt.current().map((part) => ("content" in part ? part.content : "")).join("").trim()
+      const selected = builtinSlashCommand(text)
+      return store.mode !== "normal" || !modelSurfaceCommand(selected) || text !== `/${selected?.trigger}`
+    }
     // Query completion can precede projecting the catalog into the directory's
     // selected agent/model. Do not expose Send during that bootstrap handoff.
     const projecting =
@@ -907,7 +917,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   })
 
   const handleSlashSelect = (cmd: SlashCommand | undefined) => {
-    if (!directoryReady()) return
+    if (!directoryReady() && !modelSurfaceCommand(cmd)) return
     if (!cmd) return
     const menu = store.slashMenu
     closePopover()
@@ -1390,6 +1400,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
   const { addAttachments, removeAttachment, handlePaste } = createPromptAttachments({
     prompt,
+    onFiles: (files) => addPickedFiles(files, true),
     editor: () => editorRef,
     isDialogActive: () => !!dialog.active,
     setDraggingType: (type) => setStore("draggingType", type),
@@ -1453,6 +1464,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       onNewSessionWorktreeReset: props.onNewSessionWorktreeReset,
       shouldQueue: props.shouldQueue,
       onQueue: props.onQueue,
+      onSteer: props.onSteer,
       onAbort: props.onAbort,
       onSubmit: props.onSubmit,
     })
@@ -1890,6 +1902,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   }
 
   const modelControlState = createMemo<ComposerModelControlState>(() => ({
+    sessionID: props.controls.session.id,
     loading: providersLoading(),
     shouldAnimate: providersShouldFadeIn(),
     paid: props.controls.model.paid,
@@ -2031,6 +2044,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     }}
                   />
                   <div
+                    data-slot="prompt-placeholder"
                     data-component={newSession() ? "session-new-design-text" : "session-composer-text"}
                     class="absolute top-0 inset-x-0 px-4 pt-4 pointer-events-none whitespace-nowrap truncate leading-5 text-[13px] font-[440] text-v2-text-text-faint"
                     classList={{ "font-mono!": store.mode === "shell", hidden: prompt.dirty() }}
@@ -2173,6 +2187,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                       fallback={<ComposerModelControl state={modelControlState()} />}
                     >
                       <WebEffortControl
+                        sessionID={props.controls.session.id}
                         model={props.controls.model.selection}
                         hasEffort={store.mode !== "shell" && showVariantControl()}
                         paid={props.controls.model.paid}
@@ -2355,6 +2370,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                   style={{ "padding-bottom": space }}
                 />
                 <div
+                  data-slot="prompt-placeholder"
                   class="absolute top-0 inset-x-0 pl-3 pr-2 pt-2 text-14-regular text-text-weak pointer-events-none whitespace-nowrap truncate"
                   classList={{ "font-mono!": store.mode === "shell" }}
                   style={{ "padding-bottom": space, display: prompt.dirty() ? "none" : undefined }}
@@ -2620,6 +2636,7 @@ type ComposerAgentControlState = {
 }
 
 type ComposerModelControlState = {
+  sessionID?: string
   loading: boolean
   shouldAnimate: boolean
   paid: boolean
@@ -2743,6 +2760,7 @@ function ComposerModelControl(props: { state: ComposerModelControlState }) {
             }
           >
             <ModelSelectorPopoverV2
+              sessionID={props.state.sessionID}
               model={props.state.model}
               triggerAs={ButtonV2}
               triggerProps={{

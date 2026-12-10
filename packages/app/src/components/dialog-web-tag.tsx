@@ -2,8 +2,9 @@ import { WebLoading } from "@/components/web-loading"
 import { createEffect, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useDialogContext } from "@kobalte/core/dialog"
-import { Dialog } from "@stodex-ai/ui/dialog"
-import { Button } from "@stodex-ai/ui/button"
+import { WebCommandDialog } from "./web-command-dialog"
+import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
+import { TextInputV2 } from "@stodex-ai/ui/v2/text-input-v2"
 import { showToast } from "@/utils/toast"
 import type { DirectorySDK } from "@/context/sdk"
 import { useLanguage } from "@/context/language"
@@ -94,8 +95,8 @@ export function DialogWebTag(props: {
       })
   })
   return (
-    <Dialog title={language.t(state.confirm ? "web.tag.removeTitle" : "web.tag.title")}>
-      <div ref={content} data-component="web-tag" class="flex flex-col gap-4 px-5 pb-5">
+    <WebCommandDialog title={language.t(state.confirm ? "web.tag.removeTitle" : "web.tag.title")}>
+      <div ref={content} data-component="web-tag" class="flex flex-col gap-4">
         <p>
           {language.t("web.tag.current")}: {state.tag ? `#${state.tag}` : language.t("web.tag.empty")}
         </p>
@@ -109,36 +110,36 @@ export function DialogWebTag(props: {
                 void apply()
               }}
             >
-              <label>
+              <label class="flex flex-col gap-2">
                 {language.t("web.tag.input")}
-                <input
+                <TextInputV2
                   autofocus
                   value={state.name}
                   disabled={state.busy}
-                  class="block w-full rounded-md border border-border-base px-3 py-2"
+                  class="w-full"
                   onInput={(event) => setState("name", event.currentTarget.value)}
                 />
               </label>
-              <Button type="submit" disabled={state.busy}>
+              <ButtonV2 type="submit" disabled={state.busy}>
                 {state.busy ? <WebLoading /> : language.t("web.tag.save")}
-              </Button>
+              </ButtonV2>
             </form>
           }
         >
           <p>{language.t("web.tag.removeDescription")}</p>
           <div class="flex gap-2">
-            <Button disabled={state.busy} onClick={() => void apply(true)}>
+            <ButtonV2 disabled={state.busy} onClick={() => void apply(true)}>
               {state.busy ? <WebLoading /> : language.t("web.tag.remove")}
-            </Button>
-            <Button variant="secondary" disabled={state.busy} onClick={() => modal.close()}>
+            </ButtonV2>
+            <ButtonV2 variant="outline" disabled={state.busy} onClick={() => modal.close()}>
               {language.t("web.tag.keep")}
-            </Button>
+            </ButtonV2>
           </div>
         </Show>
         <Show when={state.error}>
           <p role="alert">{state.error}</p>
         </Show>
       </div>
-    </Dialog>
+    </WebCommandDialog>
   )
 }

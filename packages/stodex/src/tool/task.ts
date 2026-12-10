@@ -497,6 +497,7 @@ export const TaskTool = Tool.define(
                     ...(dynamicWorkflowMaxTokens ? { outputTokenBudget: dynamicWorkflowMaxTokens } : {}),
                     ...(ctx.extra?.dynamicWorkflowSampling ? { sampling: ctx.extra.dynamicWorkflowSampling } : {}),
                     ...(dynamicWorkflowAllowedTools ? { allowedTools: dynamicWorkflowAllowedTools } : {}),
+                    ...(ctx.extra?.dynamicWorkflowFilmDelivery === true && { filmDelivery: true }),
                   },
                 }
               : inheritedExecution

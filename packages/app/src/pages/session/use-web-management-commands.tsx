@@ -142,24 +142,7 @@ export function useWebManagementCommands(options?: { onOpenWorkflows?: () => voi
             description: language.t("web.plugins.command"),
             category: language.t("command.category.session"),
             slash,
-            onSelect: () => {
-              if (slash === "marketplace") return command.trigger("web.activity.plugins")
-              const owner = ownership.capture()
-              const currentSDK = sdk()
-              const currentSync = serverSync()
-              void openDialog(
-                () => import("@/components/dialog-web-plugins"),
-                (mod) =>
-                  dialog.show(() => (
-                    <mod.DialogWebPlugins
-                      sdk={currentSDK}
-                      current={owner.current}
-                      sync={currentSync}
-                      initialTab="installed"
-                    />
-                  )),
-              )
-            },
+            onSelect: () => command.trigger("web.activity.plugins"),
           })),
           {
             id: "web.activity.workflow-detail",

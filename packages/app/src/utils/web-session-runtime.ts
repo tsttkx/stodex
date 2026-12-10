@@ -13,7 +13,14 @@ type Input = {
   handoff?: boolean
   admission?: Promise<unknown>
   observed: ReturnType<typeof Promise.withResolvers<void>>
+  onObserved?: () => void
 }
+
+type ModelSelection = { providerID: string; id: string; variant?: string }
+
+// Global SSE confirms admission without exposing the durable sequence. A caller
+// can reconcile from the beginning until the HTTP receipt supplies that cursor.
+export type WebPromptReceipt = { admittedSeq?: number; cancelledSeq?: number }
 
 type Runtime = {
   handoff?: boolean
@@ -22,6 +29,8 @@ type Runtime = {
   serial: Promise<unknown>
   interruption?: Promise<void>
   selection?: Promise<void>
+  modelSelection?: { model: ModelSelection; pending: boolean }
+  observedModel?: ModelSelection
   shell?: Promise<unknown>
   inputs: Map<string, Input>
 }
@@ -43,10 +52,26 @@ function session(scope: ServerScope, sessionID: string) {
   return created
 }
 
+/** HTTP and the event stream can arrive separately. Older saves must not undo a newer local choice. */
+export function observeWebSessionModel(scope: ServerScope, sessionID: string, model: ModelSelection) {
+  const runtime = session(scope, sessionID)
+  runtime.observedModel = { ...model }
+  if (!runtime.modelSelection) return true
+  if (!sameModelSelection(runtime.modelSelection.model, model)) return false
+  if (!runtime.modelSelection.pending) runtime.modelSelection = undefined
+  return true
+}
+
+function sameModelSelection(left: ModelSelection, right: ModelSelection | undefined) {
+  return left.providerID === right?.providerID && left.id === right?.id &&
+    (left.variant ?? "default") === (right.variant ?? "default")
+}
+
 /** A durable event can confirm admission before its HTTP response reaches the browser. */
 export function observeWebSessionInput(scope: ServerScope, sessionID: string, inputID: string, decided = false) {
   const runtime = sessions.get(ScopedKey.from(scope, sessionID))
   const input = runtime?.inputs.get(inputID)
+  if (!decided && !input?.cancelled) input?.onObserved?.()
   input?.observed.resolve()
   if (decided) runtime?.inputs.delete(inputID)
 }
@@ -192,10 +217,20 @@ export function webSessionRuntime(client: StodexClient, scope: ServerScope) {
       confirmed: () => Promise<void>,
     ) {
       const runtime = session(scope, input.sessionID)
+      const selection = { model: { ...input.model }, pending: true }
+      runtime.modelSelection = selection
       const pending = serial(input.sessionID, async () => {
+        await runtime.interruption
         await open(input.sessionID)
         await client.v2.session.switchModel(input, { throwOnError: true })
         await confirmed()
+        selection.pending = false
+        if (runtime.modelSelection === selection && sameModelSelection(selection.model, runtime.observedModel)) {
+          runtime.modelSelection = undefined
+        }
+      }).catch((error: unknown) => {
+        if (runtime.modelSelection === selection) runtime.modelSelection = undefined
+        throw error
       }).finally(() => {
         if (runtime.selection === pending) runtime.selection = undefined
       })
@@ -240,11 +275,18 @@ export function webSessionRuntime(client: StodexClient, scope: ServerScope) {
         id: string
         prompt: PromptInput | (() => Promise<PromptInput>)
         delivery?: "steer" | "queue"
+        onAdmitted?: (receipt: WebPromptReceipt) => void
       },
     ) {
       const runtime = session(scope, input.sessionID)
       const request: Input = { cancelled: false, observed: Promise.withResolvers<void>() }
       runtime.inputs.set(input.id, request)
+      const notify = (receipt: WebPromptReceipt) => {
+        if (!request.onObserved || request.cancelled || runtime.inputs.get(input.id) !== request) return
+        request.onObserved = undefined
+        input.onAdmitted?.(receipt)
+      }
+      request.onObserved = () => notify({})
       return serial(input.sessionID, async () => {
         if (!(await selected(input, request))) return false
         const prompt = typeof input.prompt === "function" ? await input.prompt() : input.prompt
@@ -252,7 +294,10 @@ export function webSessionRuntime(client: StodexClient, scope: ServerScope) {
         request.admission = client.v2.session.prompt(
           { sessionID: input.sessionID, id: input.id, prompt, delivery: input.delivery ?? "steer" },
           { throwOnError: true },
-        )
+        ).then(result => {
+          notify(result.data.data)
+          return result
+        })
         await Promise.race([request.admission, request.observed.promise])
         return !request.cancelled
       }).then(
@@ -326,6 +371,9 @@ export function webSessionRuntime(client: StodexClient, scope: ServerScope) {
       const requests = [...runtime.inputs]
       requests.forEach(([, request]) => {
         request.cancelled = true
+        // Release the local submission queue without waiting for a lost HTTP
+        // receipt. New work still waits on the confirmed server interruption.
+        request.observed.resolve()
       })
       const dispatched = requests.filter(([, request]) => request.admission)
       const controller = new AbortController()
@@ -336,9 +384,7 @@ export function webSessionRuntime(client: StodexClient, scope: ServerScope) {
         expired.reject(error)
       }, 5_000)
       const pending = Promise.race([
-        Promise.allSettled(
-          dispatched.map(([, request]) => Promise.race([request.admission!, request.observed.promise])),
-        ).then(async () => {
+        (async () => {
           controller.signal.throwIfAborted()
           if (runtime.shell) {
             const result = await client.session.abort({ sessionID }, { throwOnError: true, signal: controller.signal })
@@ -356,7 +402,7 @@ export function webSessionRuntime(client: StodexClient, scope: ServerScope) {
           requests.forEach(([id, request]) => {
             if (runtime.inputs.get(id) === request) runtime.inputs.delete(id)
           })
-        }),
+        })(),
         expired.promise,
       ])
       runtime.interruption = pending.finally(() => {

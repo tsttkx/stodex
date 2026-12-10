@@ -1,4 +1,5 @@
 import { formatWorkflowNotification } from "@stodex-ai/schema/workflow-notification-format"
+import { libraryMessageFiles } from "../utils/library-message"
 import type { WebCompactionMessage } from "../utils/web-compaction"
 import type {
   Message,
@@ -204,6 +205,14 @@ export function adaptSessionMessages(messages: SessionMessage[], session: Sessio
         agent: session?.agent ?? "general",
         model: fallbackModel,
       }
+      const files = message.type === "user" ? message.files ?? [] : []
+      // The server may expand an existing @ attachment into a second, line-numbered model input.
+      const attached = new Set(files.flatMap(file => {
+        if (file.origin === "at-mention" || !file.source?.text.startsWith("@")) return []
+        const path = file.source.text.slice(1).replaceAll("\\", "/")
+        if (!session?.directory || /^(?:[A-Za-z]:\/|\/)/.test(path)) return [path]
+        return [session.directory.replaceAll("\\", "/").replace(/\/$/, "") + "/" + path]
+      }))
       const parts: Part[] = [
         {
           id: `${message.id}:text`,
@@ -217,7 +226,11 @@ export function adaptSessionMessages(messages: SessionMessage[], session: Sessio
             message.metadata?.taskNotification !== true,
           metadata: message.metadata,
         },
-        ...(message.type === "user" ? (message.files ?? []) : []).map((file, index) => ({
+        ...libraryMessageFiles(message.type === "user" ? message.system : undefined).map((file, index) => ({
+          ...file, id: `${message.id}:library:${index}`, sessionID: info.sessionID, messageID: info.id,
+        })),
+        ...files.filter(file => file.origin !== "at-mention" || !file.name ||
+          !attached.has(file.name.replaceAll("\\", "/"))).map((file, index) => ({
           id: `${message.id}:file:${index}`,
           sessionID: info.sessionID,
           messageID: info.id,
@@ -231,7 +244,15 @@ export function adaptSessionMessages(messages: SessionMessage[], session: Sessio
     }
     if (message.type === "synthetic") {
       if (!message.text && message.metadata?.checklistPlacement !== undefined) return []
-      const text = message.text
+      const turns = message.metadata?.maxTurnsReached
+      const budget = message.metadata?.maxBudgetUsd
+      const limit = isRecord(turns) && typeof turns.maxTurns === "number"
+        ? `已达到本次任务的 ${turns.maxTurns} 轮模型调用上限，执行已停止。请核对最后一步的结果后再继续。`
+        : typeof budget === "number"
+          ? `已达到本次任务的费用上限（${budget} 美元），执行已停止。请核对最后一步的结果和预算。`
+          : undefined
+      const text = message.text || limit || ""
+      const visible = message.metadata?.memoryCommandOutput === true || limit !== undefined
       const failure = message.metadata?.compactionFailure
       const compactionFailed = typeof failure === "object" && failure !== null && "reason" in failure &&
         (failure.reason === "auto" || failure.reason === "manual")
@@ -240,7 +261,7 @@ export function adaptSessionMessages(messages: SessionMessage[], session: Sessio
         sessionID: session?.id ?? (message.type === "synthetic" ? message.sessionID : ""),
         role: "assistant",
         time:
-          message.metadata?.memoryCommandOutput === true || compactionFailed
+          visible || compactionFailed
             ? { ...message.time, completed: message.time.created }
             : message.time,
         parentID: typeof message.metadata?.parentID === "string" ? message.metadata.parentID : "",
@@ -262,10 +283,10 @@ export function adaptSessionMessages(messages: SessionMessage[], session: Sessio
               messageID: info.id,
               type: "text",
               text: message.metadata?.workflowInteraction ? formatWorkflowNotification(text) : text,
-              synthetic: message.type === "synthetic" && message.metadata?.memoryCommandOutput !== true,
+              synthetic: !visible,
               metadata: {
                 ...message.metadata,
-                ...(message.metadata?.memoryCommandOutput === true
+                ...(visible
                   ? {}
                   : { claudeType: message.type === "synthetic" ? "synthetic" : "system" }),
               },

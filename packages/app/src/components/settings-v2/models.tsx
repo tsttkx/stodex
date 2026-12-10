@@ -127,16 +127,23 @@ export function SettingsModelsV2(props: { newProvider?: boolean }) {
     configs()[key]?.name ?? apis().get(key)?.[0]?.providerName ?? providers().get(key)?.name ?? key
   const firstModel = () => Object.values(provider()?.models ?? {})[0]
   const url = () =>
-    legacy()[0]?.baseUrl ?? configs()[id()]?.options?.baseURL ?? configs()[id()]?.api ?? firstModel()?.api.url ?? ""
+    legacy()[0]?.baseUrl ?? configs()[id()]?.options?.baseURL ?? configs()[id()]?.api ?? firstModel()?.api?.url ?? ""
   const format = () =>
     legacy()[0]
       ? legacyFormat[legacy()[0].apiFormat]
-      : (configs()[id()]?.npm ?? firstModel()?.api.npm ?? "@ai-sdk/openai-compatible")
+      : (configs()[id()]?.npm ?? firstModel()?.api?.npm ?? "@ai-sdk/openai-compatible")
   const cfgDisabled = () => config()?.disabled_providers ?? []
   const enabled = (key: string) =>
     !cfgDisabled().includes(key) && (!config()?.enabled_providers || config()!.enabled_providers!.includes(key))
   const connected = (key: string) => enabled(key) && snapshot()?.connected.includes(key)
   const stored = (key: string) => (adding() ? draft.pending[key] : configs()[id()]?.models?.[key])
+  const taskLabel = (key: string) => ({
+    chat: undefined,
+    image: l("图片生成", "Image generation"),
+    video: l("视频生成", "Video generation"),
+    speech: l("文字转语音", "Text to speech"),
+    transcription: l("语音转文字", "Speech to text"),
+  })[modelTask(stored(key), provider()?.models[key])]
   const entries = createMemo(() => [
     ...new Set(
       adding()
@@ -733,13 +740,8 @@ export function SettingsModelsV2(props: { newProvider?: boolean }) {
                       <div class="model-entry">
                         <button type="button" title={key} onClick={() => setEditor({ id: key })}>
                           <span>{key}</span>
-                          <Show when={modelTask(stored(key), provider()?.models[key]) === "image"}>
-                            <small>{l("图片生成", "Image generation")}</small>
-                          </Show>
-                          <Show when={modelTask(stored(key), provider()?.models[key]) === "video"}>
-                            <small>{l("视频生成", "Video generation")}</small>
-                          </Show>
-                          <Show when={stored(key)?.limit?.context ?? provider()?.models[key]?.limit.context}>
+                          <Show when={taskLabel(key)}>{(label) => <small>{label()}</small>}</Show>
+                          <Show when={stored(key)?.limit?.context ?? provider()?.models[key]?.limit?.context}>
                             {(limit) => (
                               <small title={String(limit())}>{formatContextTokens(limit()).toUpperCase()}</small>
                             )}
@@ -747,7 +749,7 @@ export function SettingsModelsV2(props: { newProvider?: boolean }) {
                           <Show
                             when={
                               stored(key)?.modalities?.input?.includes("image") ??
-                              provider()?.models[key]?.capabilities.input.image
+                              provider()?.models[key]?.capabilities?.input?.image
                             }
                           >
                             <small>{l("视觉", "Vision")}</small>

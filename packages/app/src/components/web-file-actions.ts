@@ -6,6 +6,8 @@ import { usePlatform } from "@/context/platform"
 import { showToast } from "@/utils/toast"
 import { writeWebClipboard } from "@/utils/web-copy"
 import { filePreviewBlob } from "./web-file-card"
+import { previewMediaMime } from "@/utils/web-file-link"
+import { workflowPreviewURL } from "./workbench/workflow-media"
 
 type SaveFileWindow = Window & {
   showSaveFilePicker?: (options: { suggestedName: string }) => Promise<{
@@ -56,6 +58,20 @@ export function useWebFileActions(filePath: Accessor<string>) {
     const path = filePath()
     const directory = sdk().directory
     const name = absolute().split("/").filter(Boolean).at(-1) ?? "file"
+    if (previewMediaMime(path)) {
+      const { data } = await sdk().client.workbench.libraryPreview({ path, name }, { throwOnError: true })
+      if (sdk().directory !== directory) return
+      const href = workflowPreviewURL(sdk().url, data)
+      if (!href) throw new Error("Invalid media download URL")
+      const url = new URL(href)
+      url.searchParams.set("download", "1")
+      if (platform.downloadLibraryMedia) return platform.downloadLibraryMedia(url.href)
+      const link = document.createElement("a")
+      link.href = url.href
+      link.download = name
+      link.click()
+      return
+    }
     // Request the native picker in the original click activation.
     const handle = saveAs ? await (window as SaveFileWindow).showSaveFilePicker?.({ suggestedName: name }) : undefined
     if (sdk().directory !== directory) return

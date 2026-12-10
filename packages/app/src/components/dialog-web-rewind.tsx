@@ -1,9 +1,9 @@
 import { WebLoading } from "@/components/web-loading"
 import { createResource, onCleanup, Show } from "solid-js"
 import { createStore } from "solid-js/store"
-import { Dialog } from "@stodex-ai/ui/dialog"
-import { List } from "@stodex-ai/ui/list"
-import { Button } from "@stodex-ai/ui/button"
+import { WebCommandDialog } from "./web-command-dialog"
+import { DialogSelectionList } from "./dialog-selection-list"
+import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { useLanguage } from "@/context/language"
 import { formatServerError } from "@/utils/server-errors"
@@ -46,11 +46,11 @@ export function DialogWebRewind(props: {
       })
   }
   return (
-    <Dialog title={language.t("web.rewind.title")}>
+    <WebCommandDialog title={language.t("web.rewind.title")}>
       <div
         data-component="web-rewind"
         data-kb-top-layer
-        class="flex min-h-0 flex-1 flex-col gap-4 px-5 pb-5"
+        class="flex min-h-0 flex-1 flex-col gap-4"
         onKeyDown={(event) => {
           if (event.key !== "Escape" || event.isComposing) return
           event.preventDefault()
@@ -74,7 +74,7 @@ export function DialogWebRewind(props: {
             fallback={
               <>
                 <p>{language.t("web.rewind.select")}</p>
-                <List
+                <DialogSelectionList
                   loadingMessage={<WebLoading />}
                   search={{ placeholder: language.t("common.search.placeholder"), autofocus: true }}
                   items={() => (messages.error ? [] : (messages() ?? []))}
@@ -91,10 +91,10 @@ export function DialogWebRewind(props: {
                       <time class="shrink-0 text-text-weak">{new Date(item.created).toLocaleString()}</time>
                     </div>
                   )}
-                </List>
-                <Button variant="ghost" onClick={() => dialog.close()}>
+                </DialogSelectionList>
+                <ButtonV2 variant="ghost" onClick={() => dialog.close()}>
                   {language.t("common.cancel")}
-                </Button>
+                </ButtonV2>
               </>
             }
           >
@@ -106,7 +106,7 @@ export function DialogWebRewind(props: {
                 </blockquote>
                 <p>{language.t("web.rewind.codeUnchanged")}</p>
                 <div class="flex gap-2">
-                  <Button
+                  <ButtonV2
                     ref={(element: HTMLButtonElement) =>
                       queueMicrotask(() => {
                         if (lifetime.active && element.isConnected) element.focus()
@@ -116,16 +116,16 @@ export function DialogWebRewind(props: {
                     onClick={() => void restore()}
                   >
                     {state.busy ? <WebLoading /> : language.t("web.rewind.restore")}
-                  </Button>
-                  <Button variant="secondary" disabled={state.busy} onClick={back}>
+                  </ButtonV2>
+                  <ButtonV2 variant="outline" disabled={state.busy} onClick={back}>
                     {language.t("common.goBack")}
-                  </Button>
+                  </ButtonV2>
                 </div>
               </>
             )}
           </Show>
         </Show>
       </div>
-    </Dialog>
+    </WebCommandDialog>
   )
 }

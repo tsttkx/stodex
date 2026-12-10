@@ -11,6 +11,7 @@ import { FileMutationHooks } from "@stodex-ai/core/file-mutation-hooks"
 import { MCPInstructions } from "@stodex-ai/core/mcp-instructions"
 import { MCPResource } from "@stodex-ai/core/mcp-resource"
 import { MCPTools } from "@stodex-ai/core/mcp-tools"
+import { readDynamicWorkflowSessionPermission } from "@stodex-ai/core/dynamic-workflow/permission"
 import { PermissionV2 } from "@stodex-ai/core/permission"
 import { Hook } from "@stodex-ai/core/hook"
 import { QuestionV2 } from "@stodex-ai/core/question"
@@ -111,6 +112,8 @@ export const resourceNode = (input: AdapterInput) =>
         const projectService = input.project ?? (yield* Project.Service)
         const scope = yield* McpSessionScope.make(location, projectService)
         return MCPResource.Service.of({
+          servers: (sessionID) =>
+            scope.provide(input.mcp.clients(sessionID), sessionID).pipe(Effect.map(Object.keys)),
           list: (sessionID) =>
             scope.provide(input.mcp.resources(undefined, sessionID), sessionID).pipe(
               Effect.map((resources) =>
@@ -378,13 +381,38 @@ export const toolsNode = (input: AdapterInput) =>
                         let lastProgressAt = -Infinity
                         let background = false
                         const elicitations = new Set<Promise<unknown>>()
+                        const owner = source.server === "computer-control" || name.startsWith("computer-control_")
+                          ? yield* scope.owner(toolContext.sessionID) : undefined
+                        const editor = readDynamicWorkflowSessionPermission(owner?.metadata)?.filmDelivery === true
+                        if (source.server === "computer-control" && source.def.name === "actions") {
+                          const { createDesktopActionsInput } = yield* Effect.promise(() => import("./computer-actions"))
+                          const sequence = yield* Effect.try({
+                            try: () => createDesktopActionsInput().parse(args),
+                            catch: (error) => new Tool.Failure({ message: String(error) }),
+                          })
+                          // Authorizing the batch cannot grant a nested operation that
+                          // this session or agent has denied.
+                          for (const operation of new Set(sequence.actions.map(step => step.type))) {
+                            const action = "computer-control_" + operation
+                            yield* permission.assert({
+                              action,
+                              denyAliases: ["mcp__computer-control__" + operation, "mcp__computer_control__" + operation],
+                              resources: ["*"], save: ["*"],
+                              metadata: { sequence: name, args: sequence.actions.filter(step => step.type === operation) },
+                              sessionID: toolContext.sessionID, agent: toolContext.agent,
+                              source: { type: "tool", messageID: toolContext.assistantMessageID, callID: toolContext.toolCallID },
+                            })
+                          }
+                        }
+                        if (editor && (source.server !== "computer-control" || !source.invoke || name !== "computer-control_" + source.def.name))
+                          return yield* Effect.fail(new Tool.Failure({ message: "The film editor accepts only the built-in Jianying-scoped computer tool." }))
                         const querySignal = source.server === "computer-control" ? yield* MCPTools.QuerySignal : undefined
                         const run = Effect.tryPromise({
                           try: async (signal) => {
                             const serverName = source.server ?? "MCP"
                             const context = {
                               sessionID: toolContext.sessionID,
-                              querySignal,
+                              jianyingExport: editor,
                               ask: (
                                 questions: Parameters<MCP.ElicitationContext["ask"]>[0],
                                 requestSignal?: AbortSignal,
@@ -501,7 +529,7 @@ export const toolsNode = (input: AdapterInput) =>
                               },
                             }
                             if (source.invoke)
-                              return await source.invoke((args || {}) as Record<string, unknown>, context, options)
+                              return await source.invoke((args || {}) as Record<string, unknown>, context, options, querySignal)
                             return await source.client.callTool(
                               { name: source.def.name, arguments: (args || {}) as Record<string, unknown> },
                               schemas!.CallToolResultSchema,
@@ -595,7 +623,19 @@ export const toolsNode = (input: AdapterInput) =>
                             Effect.onInterrupt(() => jobs.cancel(job.id).pipe(Effect.andThen(jobs.forget(job.id)))),
                           )
                         })
-                        if (result.isError)
+                        if (result.isError) {
+                          // An interrupted action sequence can still return a fresh
+                          // observation. Persist it before the failure settles the call.
+                          if (toolContext.onProgress && result.content.some(item => item.type === "image"))
+                            yield* toolContext.onProgress({
+                              structured: { isError: true },
+                              content: result.content.flatMap((item): Tool.Progress["content"] => {
+                                if (item.type === "text") return [{ type: "text" as const, text: item.text }]
+                                if (item.type === "image") return [{ type: "file" as const,
+                                  uri: `data:${item.mimeType};base64,${item.data}`, mime: item.mimeType }]
+                                return []
+                              }),
+                            })
                           return yield* new ToolFailure({
                             message:
                               result.content
@@ -603,6 +643,7 @@ export const toolsNode = (input: AdapterInput) =>
                                 .filter((text) => text.trim())
                                 .join("\n\n") || "MCP tool returned an error",
                           })
+                        }
                         if (
                           result.content.length > 0 ||
                           result.structuredContent === undefined ||

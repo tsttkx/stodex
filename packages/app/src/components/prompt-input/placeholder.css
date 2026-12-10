@@ -1,0 +1,6 @@
+/* Native accessibility APIs can replace the editable's text before an input
+   event reaches the prompt store. Keep the hint off that direct text without
+   changing the editor DOM, selection, or Chromium's empty caret blocks. */
+[data-component="prompt-input"]:not(:empty):not(:has(> *)) + [data-slot="prompt-placeholder"] {
+  visibility: hidden;
+}

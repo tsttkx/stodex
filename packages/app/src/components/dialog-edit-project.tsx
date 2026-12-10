@@ -1,7 +1,7 @@
-import { Button } from "@stodex-ai/ui/button"
+import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
-import { Dialog } from "@stodex-ai/ui/dialog"
-import { TextField } from "@stodex-ai/ui/text-field"
+import { Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle } from "@stodex-ai/ui/v2/dialog-v2"
+import { ManagementDialogField } from "./management-dialog-field"
 import { useMutation } from "@tanstack/solid-query"
 import { Icon } from "@stodex-ai/ui/icon"
 import { createMemo, For, Show } from "solid-js"
@@ -108,10 +108,13 @@ export function DialogEditProject(props: { project: LocalProject; server: Server
   }
 
   return (
-    <Dialog title={language.t("dialog.project.edit.title")} class="w-full max-w-[480px] mx-auto">
-      <form onSubmit={handleSubmit} class="flex flex-col gap-6 p-6 pt-0">
-        <div class="flex flex-col gap-4">
-          <TextField
+    <Dialog fit class="management-dialog-v2">
+      <DialogHeader closeLabel={language.t("common.close")}>
+        <DialogTitle>{language.t("dialog.project.edit.title")}</DialogTitle>
+      </DialogHeader>
+      <form onSubmit={handleSubmit} class="management-dialog-form">
+        <DialogBody class="management-dialog-content">
+          <ManagementDialogField
             autofocus
             type="text"
             label={language.t("dialog.project.edit.name")}
@@ -241,7 +244,7 @@ export function DialogEditProject(props: { project: LocalProject; server: Server
             </div>
           </Show>
 
-          <TextField
+          <ManagementDialogField
             multiline
             label={language.t("dialog.project.edit.worktree.startup")}
             description={language.t("dialog.project.edit.worktree.startup.description")}
@@ -249,18 +252,18 @@ export function DialogEditProject(props: { project: LocalProject; server: Server
             value={store.startup}
             onChange={(v) => setStore("startup", v)}
             spellcheck={false}
-            class="max-h-14 w-full overflow-y-auto font-mono text-xs"
+            class="w-full font-mono text-xs"
           />
-        </div>
+        </DialogBody>
 
-        <div class="flex justify-end gap-2">
-          <Button type="button" variant="ghost" size="large" onClick={() => dialog.close()}>
+        <DialogFooter>
+          <ButtonV2 type="button" variant="neutral" onClick={() => dialog.close()}>
             {language.t("common.cancel")}
-          </Button>
-          <Button type="submit" variant="primary" size="large" disabled={saveMutation.isPending}>
+          </ButtonV2>
+          <ButtonV2 type="submit" variant="contrast" disabled={saveMutation.isPending}>
             {saveMutation.isPending ? language.t("common.saving") : language.t("common.save")}
-          </Button>
-        </div>
+          </ButtonV2>
+        </DialogFooter>
       </form>
     </Dialog>
   )

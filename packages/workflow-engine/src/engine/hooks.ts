@@ -151,7 +151,13 @@ export function makeHooks(
       if (r.agentCountBox.value >= MAX_TOTAL_AGENTS) {
         throw new WorkflowError(`workflow exceeds total agent cap (${MAX_TOTAL_AGENTS})`)
       }
-      reservation = r.budget.reserve(params.maxTokens)
+      // An explicit node cap applies across recovery attempts even when the
+      // workflow has no shared cap. Uncapped nodes stay uncapped on recovery.
+      const remaining = params.maxTokens === undefined ? undefined
+        : params.maxTokens - (cached ? resultOutputTokens(cached.result) : 0)
+      if (remaining !== undefined && remaining <= 0)
+        throw new WorkflowError(`Workflow agent output token budget exhausted (${params.maxTokens} tokens) before completing its response.`)
+      reservation = r.budget.reserve(remaining)
       ctx.resources.agentCountBox.value++
       emit({ type: 'agent_started', agentId, label, phase, agentType })
       const registry = ctx.ports.agentAdapterRegistry
@@ -238,6 +244,7 @@ export function makeHooks(
       if (
         result.kind === 'dead' &&
         result.reason !== 'stopped' &&
+        result.reason !== 'output-verification' &&
         (reservation.maxTokens === undefined || consumedOutputTokens < reservation.maxTokens)
       ) {
         const detailStr = typeof result.detail === 'string' ? result.detail : ''

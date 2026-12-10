@@ -1,7 +1,13 @@
-import type { Message, Session, SessionMessage, StodexClient } from "@stodex-ai/sdk/v2/client"
+import type { Message, Session, SessionMessage, SessionMessagesResponse, StodexClient } from "@stodex-ai/sdk/v2/client"
 import { adaptSessionMessages, isHiddenWorkflowInput } from "./session-v2-messages"
 
 export type HistoryPageSize = number | "previous-turn"
+// The server finds the nearest prompt by sequence before loading message bodies.
+// A larger search window avoids serial HTTP reads in a long tool turn without
+// pulling even one tool result from the turn immediately before it.
+const promptPageSize = 200
+const withoutDisplayProjection = new WeakSet<StodexClient>()
+const withoutTailProjection = new WeakSet<StodexClient>()
 
 export async function loadSessionV2Page(
   client: StodexClient,
@@ -9,11 +15,12 @@ export async function loadSessionV2Page(
   limit: number,
   before?: string,
   signal?: AbortSignal,
-  view: "transcript" | "prompt-index" | "previous-turn" = "transcript",
+  view: "transcript" | "prompt-index" | "previous-turn" | "tail" = "transcript",
 ) {
   signal?.throwIfAborted()
   const cursors = new URLSearchParams(before)
   const previousTurn = view === "previous-turn" && cursors.has("projected") && !cursors.has("legacy")
+  const tail = view === "tail" && !before && limit === 2 && !session.revert && !withoutTailProjection.has(client)
   // A part-level revert needs the original block order to find its exact cutoff.
   const preview = view === "prompt-index" && !session.revert?.partID ? { assistantContent: "text" as const } : {}
   const [legacy, projected] = await Promise.all([
@@ -30,10 +37,11 @@ export async function loadSessionV2Page(
           {
             sessionID: session.id,
             ...preview,
+            ...(tail ? { assistantContent: "tail" as const } : {}),
             limit: Math.min(limit, 200),
             // A short viewport needs the adjoining turn, including its prompt,
             // before it needs a batch of unrelated tool results.
-            ...(previousTurn || (!before && limit <= 2) ? { promptLimit: 32 } : {}),
+            ...(previousTurn || (!before && limit <= 2 && !tail) ? { promptLimit: promptPageSize } : {}),
             ...(cursors.get("projected") ? { cursor: cursors.get("projected")! } : { order: "desc" as const }),
           },
           signal,
@@ -42,9 +50,23 @@ export async function loadSessionV2Page(
   const messages: SessionMessage[] = [...(projected?.data?.data ?? [])]
   let next = projected?.data?.cursor?.next
   const seen = new Set<string>(cursors.has("projected") ? [cursors.get("projected")!] : [])
+  const context = projected?.data?.promptContext
+  // Keep the out-of-band prompt separate from the contiguous cursor window.
+  // Mixed histories need both streams resolved before their parents can be linked.
+  const tailRows = tail && context && next && !legacy?.data?.length && !legacy?.response.headers.get("x-next-cursor") &&
+    !needsPromptParent([context]) &&
+    needsPromptParent(messages) && !messages.some(message => message.id === context.id)
+    ? adaptSessionMessages([context, ...messages.toReversed()], session) : undefined
+  // A checklist marker and a system update can occupy both raw slots. Read
+  // through them before painting, so the last actual answer remains visible.
+  const tailContext = tailRows && tailRows[0]?.info.id === context?.id && tailRows[0]?.info.role === "user" &&
+    tailRows.slice(1).some(row => row.parts.length || (row.info.role === "assistant" && row.info.error))
+    ? context : undefined
   // A turn can span several provider messages. Include its preceding prompt so
   // the existing Web turn projection never invents a parent from another turn.
-  while (next && ((!previousTurn && messages.length < limit) || needsPromptParent(messages))) {
+  while (next && !tailContext && ((!previousTurn && messages.length < limit) || needsPromptParent(messages) ||
+    (tail && !messages.some(message => (message.type === "user" && !isHiddenWorkflowInput(message)) ||
+      message.type === "shell" || (message.type === "synthetic" && message.metadata?.displayRole === "user"))))) {
     signal?.throwIfAborted()
     if (seen.has(next)) throw new Error("Session history cursor did not advance.")
     seen.add(next)
@@ -55,7 +77,7 @@ export async function loadSessionV2Page(
         ...preview,
         cursor: next,
         limit: previousTurn ? limit : messages.length < limit ? Math.min(limit - messages.length, 200) : 1,
-        ...(previousTurn || messages.length >= limit ? { promptLimit: 32 } : {}),
+        ...(previousTurn || messages.length >= limit ? { promptLimit: promptPageSize } : {}),
       },
       signal,
     )
@@ -71,7 +93,7 @@ export async function loadSessionV2Page(
   // The prompt rail uses text excerpts. Building complete tool previews for it
   // duplicates transcript work, especially for long browser and file results.
   // Keep the full boundary message so a revert at a non-text part still cuts it correctly.
-  const native = adaptSessionMessages(view === "prompt-index" ? ordered.map((message) =>
+  const native = tailContext && tailRows ? tailRows : adaptSessionMessages(view === "prompt-index" ? ordered.map((message) =>
     message.type === "assistant" && message.id !== session.revert?.messageID
       ? { ...message, content: message.content.filter((part) => part.type === "text") }
       : message,
@@ -86,7 +108,14 @@ export async function loadSessionV2Page(
   const legacyCursor = legacy?.response.headers.get("x-next-cursor")
   if (legacyCursor) cursor.set("legacy", legacyCursor)
   if (next) cursor.set("projected", next)
-  return { items, projectedIDs: ids, cursor: cursor.size ? cursor.toString() : undefined }
+  return {
+    items, projectedIDs: tailContext ? new Set([...ids, tailContext.id]) : ids,
+    tailContext: tailContext?.id, cursor: cursor.size ? cursor.toString() : undefined,
+    windows: [
+      { newestFirst: (legacy?.data ?? []).map(item => item.info.id).reverse(), more: !!legacyCursor },
+      { newestFirst: [...ids], more: !!next },
+    ],
+  }
 }
 
 function linkReplies(items: readonly { info: Message }[]) {
@@ -118,9 +147,48 @@ async function projectedPage(
   client: StodexClient,
   params: Parameters<StodexClient["v2"]["session"]["messages"]>[0],
   signal?: AbortSignal,
-) {
-  const result = await client.v2.session.messages(params, { throwOnError: false, signal })
+): Promise<Awaited<ReturnType<StodexClient["v2"]["session"]["messages"]>> | undefined> {
+  const read = (query: typeof params) => client.v2.session.messages(query, { throwOnError: false, signal })
+  if (params.assistantContent === "tail") {
+    const result = await read(params)
+    if (!result.error && result.data && restoreImageCopies(result.data)) return result
+    if (result.error && result.response.status !== 400) {
+      if (result.response.status === 404 && result.error._tag === "SessionNotFoundError") return
+      throw result.error
+    }
+    signal?.throwIfAborted()
+    const fallback = await projectedPage(client, { ...params, assistantContent: undefined, promptLimit: promptPageSize }, signal)
+    if (result.response.status === 400 && fallback) withoutTailProjection.add(client)
+    return fallback
+  }
+  const display = !params.assistantContent && !withoutDisplayProjection.has(client)
+  let result = await read(display ? { ...params, assistantContent: "display" } : params)
+  if (display && (result.response?.status === 400 || (result.data && !restoreImageCopies(result.data)))) {
+    signal?.throwIfAborted()
+    const rejected = result.response.status === 400
+    result = await read(params)
+    // An invalid cursor can also produce a 400. Only a successful ordinary read
+    // confirms that the host rejected the newer representation.
+    if (rejected && !result.error) withoutDisplayProjection.add(client)
+  }
   if (!result.error) return result
   if (result.response?.status === 404 && result.error._tag === "SessionNotFoundError") return
   throw result.error
+}
+
+function restoreImageCopies(page: SessionMessagesResponse) {
+  if (!page.imageCopies?.length) return true
+  const messages = new Map(page.data.map(message => [message.id, message]))
+  for (const ref of page.imageCopies) {
+    const message = messages.get(ref.messageID)
+    const block = message?.type === "assistant" ? message.content[ref.block] : undefined
+    if (block?.type !== "tool" || block.name.toLowerCase() !== "read" || block.state.status === "pending") return false
+    const target = block.state.structured
+    const source = block.state.content[ref.file]
+    if (target.encoding !== "base64" || source?.type !== "file" || source.mime !== target.mime) return false
+    const prefix = `data:${source.mime};base64,`
+    if (!source.uri.startsWith(prefix) || (target.content !== undefined && target.content !== "")) return false
+    target.content = source.uri.slice(prefix.length)
+  }
+  return true
 }

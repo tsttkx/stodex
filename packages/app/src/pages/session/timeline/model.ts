@@ -35,12 +35,12 @@ export function createTimelineModel(input: {
           refreshTimer = undefined
           if (input.sessionID() !== id) return
           untrack(() => {
-            if (stale) void sync().session.sync(id, { force: true }).catch(() => {})
+            if (stale) void serverSync().session.refreshHead(id).catch(() => {})
           })
         }, 0)
       })
 
-      return sync().session.sync(id)
+      return sync().session.sync(id, { preferCache: true })
     },
   )
   const messages = createMemo(() => {

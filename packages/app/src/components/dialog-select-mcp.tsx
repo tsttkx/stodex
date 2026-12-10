@@ -8,9 +8,11 @@ import { useSync } from "@/context/sync"
 import { useMcpToggle } from "@/context/mcp"
 import { isWebInterface, usePlatform } from "@/context/platform"
 import { useQueryClient } from "@tanstack/solid-query"
-import { Dialog } from "@stodex-ai/ui/dialog"
-import { List } from "@stodex-ai/ui/list"
-import { Switch } from "@stodex-ai/ui/switch"
+import { Dialog, DialogBody, DialogHeader, DialogTitleGroup } from "@stodex-ai/ui/v2/dialog-v2"
+import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
+import { Switch } from "@stodex-ai/ui/v2/switch-v2"
+import { DialogSelectionList } from "./dialog-selection-list"
+import "./management-dialog.css"
 import { useLanguage } from "@/context/language"
 import {
   parseWebMcpArgs,
@@ -42,6 +44,7 @@ export function DialogSelectMcp(props: {
   const client = props.client ?? sdk!.client
   const query = useQueryClient()
   const language = useLanguage()
+  const l = (zh: string, en: string) => language.locale().startsWith("zh") ? zh : en
   const lifetime = { active: true }
   const modal = useDialogContext()
   const controller = new AbortController()
@@ -138,22 +141,27 @@ export function DialogSelectMcp(props: {
 
   const enabledCount = createMemo(() => items().filter((i) => i.status === "connected").length)
   const totalCount = createMemo(() => items().length)
+  const listVisible = () =>
+    !state.project.pending.length &&
+    !state.project.errors.length &&
+    (!web || items().length > 0 || (!state.loading && !state.error))
 
   return (
-    <Dialog
-      title={language.t("dialog.mcp.title")}
-      description={
+    <Dialog class="management-dialog-v2" classList={{ "management-dialog-list": listVisible() && !state.error }}>
+      <DialogHeader closeLabel={language.t("common.close")}>
+        <DialogTitleGroup title={language.t("dialog.mcp.title")} description={
         web && !totalCount() && (state.loading || state.error)
           ? undefined
           : language.t("dialog.mcp.description", { enabled: enabledCount(), total: totalCount() })
-      }
-    >
+        } />
+      </DialogHeader>
+      <DialogBody>
       <Show when={web}>
-        <div class="px-5 py-2" data-component="web-mcp-command">
+        <div class="px-5 py-2 shrink-0 break-words" data-component="web-mcp-command">
           <Show when={web}>
-            <button type="button" disabled={state.loading} onClick={() => void run(state.pending)}>
+            <ButtonV2 variant="ghost-muted" type="button" disabled={state.loading} onClick={() => void run(state.pending)}>
               {language.t("common.refresh")}
-            </button>
+            </ButtonV2>
           </Show>
           <Show when={state.loading}>
             <p class="flex items-center gap-2 py-3">
@@ -176,39 +184,33 @@ export function DialogSelectMcp(props: {
           <Show when={state.project.pending[0]}>
             {(approval) => (
               <section data-component="mcp-project-approval">
-                <h3>New MCP server found in .mcp.json: {approval().name}</h3>
+                <h3>{l("在 .mcp.json 中发现新的 MCP 服务器：", "New MCP server found in .mcp.json: ")}{approval().name}</h3>
                 <p>{approval().configPath}</p>
                 <p>
-                  MCP servers may execute code or access system resources. Tool calls follow your session permissions.
+                  {l("MCP 服务器可能执行代码或访问系统资源。工具调用仍遵循当前会话的权限设置。", "MCP servers may execute code or access system resources. Tool calls follow your session permissions.")}
                 </p>
-                <div class="flex flex-col items-start gap-2 py-3">
-                  <button
+                <div class="management-dialog-actions py-3">
+                  <ButtonV2 variant="neutral"
                     type="button"
                     disabled={state.loading}
                     onClick={() => void approve(approval().name, "yes_all")}
                   >
-                    Use this and all future MCP servers in this project
-                  </button>
-                  <button type="button" disabled={state.loading} onClick={() => void approve(approval().name, "yes")}>
-                    Use this MCP server
-                  </button>
-                  <button type="button" disabled={state.loading} onClick={() => void approve(approval().name, "no")}>
-                    Continue without using this MCP server
-                  </button>
+                    {l("使用此服务器及此项目今后添加的 MCP 服务器", "Use this and all future MCP servers in this project")}
+                  </ButtonV2>
+                  <ButtonV2 variant="contrast" type="button" disabled={state.loading} onClick={() => void approve(approval().name, "yes")}>
+                    {l("仅使用此 MCP 服务器", "Use this MCP server")}
+                  </ButtonV2>
+                  <ButtonV2 variant="ghost-muted" type="button" disabled={state.loading} onClick={() => void approve(approval().name, "no")}>
+                    {l("不使用此服务器，继续", "Continue without using this MCP server")}
+                  </ButtonV2>
                 </div>
               </section>
             )}
           </Show>
         </div>
       </Show>
-      <Show
-        when={
-          !state.project.pending.length &&
-          !state.project.errors.length &&
-          (!web || items().length > 0 || (!state.loading && !state.error))
-        }
-      >
-        <List
+      <Show when={listVisible()}>
+        <DialogSelectionList
           loadingMessage={<WebLoading />}
           class="px-3"
           search={{ placeholder: language.t("common.search.placeholder"), autofocus: true }}
@@ -264,8 +266,9 @@ export function DialogSelectMcp(props: {
               </div>
             )
           }}
-        </List>
+        </DialogSelectionList>
       </Show>
+      </DialogBody>
     </Dialog>
   )
 }

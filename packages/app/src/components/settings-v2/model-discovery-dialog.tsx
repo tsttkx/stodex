@@ -138,10 +138,13 @@ export function ModelDiscoveryDialog(props: {
               </button>
             </p>
           </Show>
-          <Show when={remote().length}>
+          <Show when={response() && !response()?.error}>
             <h4>
               {l("供应商返回", "From provider")} · {remote().length}
             </h4>
+            <Show when={!remote().length}>
+              <p>{l("供应商返回了空列表。你仍可以手动添加模型。", "The provider returned an empty list. You can still add models manually.")}</p>
+            </Show>
           </Show>
           {rows(remote().filter(matches).slice(0, limit()))}
           <Show when={remote().filter(matches).length > limit()}>
@@ -150,24 +153,14 @@ export function ModelDiscoveryDialog(props: {
             </button>
           </Show>
           <Show when={official().filter(matches).length}>
-            <h4>{l("MiniMax 官方媒体目录", "MiniMax media catalog")}</h4>
-            <p>
-              {l(
-                "这些型号来自官方文档，能否调用取决于账号权限。",
-                "These models are documented by MiniMax. Availability depends on your account.",
-              )}
-            </p>
-            {rows(official().filter(matches))}
+            <details class="model-documented-list" open={!!search().trim()}>
+              <summary>{l("从 MiniMax 官方文档手动添加", "Add from MiniMax documentation")} · {official().filter(matches).length}</summary>
+              <p>{l("账号能否使用这些型号取决于供应商权限。", "Availability depends on your account permissions.")}</p>
+              {rows(official().filter(matches))}
+            </details>
           </Show>
-          <Show when={response() && !response()?.error && ![...remote(), ...official()].some(matches)}>
-            <p>
-              {search()
-                ? l("没有匹配的模型。", "No matches.")
-                : l(
-                    "供应商返回了空列表。你仍可以手动添加模型。",
-                    "The provider returned an empty list. You can still add models manually.",
-                  )}
-            </p>
+          <Show when={response() && !response()?.error && search().trim() && ![...remote(), ...official()].some(matches)}>
+            <p>{l("没有匹配的模型。", "No matches.")}</p>
           </Show>
         </div>
         <Show when={error()}>

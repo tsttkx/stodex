@@ -243,6 +243,11 @@
 .market-managed-group { margin-block: 25px; }
 .market-managed-group > header { margin-bottom: 10px; }
 .market-managed-group h2 span { color: var(--market-muted); font-size: 14px; font-weight: 400; }
+.market-manager-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.market-manager-tools .market-secondary { display: inline-flex; align-items: center; gap: 6px; }
+.market-manager-tools svg { width: 16px; height: 16px; }
+.market-origin-options { margin-top: 8px; padding: 10px; overflow: auto; max-height: 240px; border-radius: 8px; background: var(--market-soft); font: 12px/1.6 var(--font-family-mono); }
+.market-load-errors { margin-top: 18px; border-top: 1px solid var(--market-line); padding-top: 14px; }
 .market-managed-group .market-row { display: flex; align-items: center; min-height: 76px; gap: 13px; }
 .market-managed-group .market-summary { flex: 1; min-width: 0; }
 .market-column .market-row:has(.market-switch) { grid-template-columns: minmax(0, 1fr) auto auto; }

@@ -210,7 +210,7 @@ export type DynamicWorkflowRun = {
   workflowName: string
   status: "running" | "completed" | "failed" | "killed"
   paused?: boolean
-  phases: Array<{ title: string; status: "running" | "done" }>
+  phases: Array<{ title: string; status: "running" | "done" | "killed" }>
   declaredPhases: string[]
   currentPhase: string | null
   agents: DynamicWorkflowAgent[]

@@ -3,6 +3,7 @@ import { Effect, Layer, Schema } from "effect"
 import { Workbench } from "@stodex-ai/schema/workbench"
 import { FileSystemWatcher } from "@stodex-ai/schema/filesystem-watcher"
 import { EventV2 } from "@stodex-ai/core/event"
+import { Catalog } from "@stodex-ai/core/catalog"
 import { Global } from "@stodex-ai/core/global"
 import { AbsolutePath } from "@stodex-ai/core/schema"
 import { Database } from "@stodex-ai/core/database/database"
@@ -15,17 +16,25 @@ import { Tools } from "@stodex-ai/core/tool/tools"
 import { ToolRegistry } from "@stodex-ai/core/tool/registry"
 import { makeLocationNode } from "@stodex-ai/core/effect/app-node"
 import { WorkbenchTools } from "@/workbench/tools"
+import { CanvasFields, CanvasNodeChanges, canvasConfigurationHelp, changeCanvasNodes } from "@/workbench/canvas-authoring"
 import { knownWorkbench, sharedKind, sharedPath, sharedWorkbench } from "@/workbench/shared"
 import { listWorkbench, publishWorkbench, readWorkbench } from "@/workbench/store"
 import { checkCanvasWorkflow, compileWorkflow } from "@/workbench/workflow"
+import { checkCanvasModels } from "@/workbench/model-selection"
 import { workbenchConversations } from "@/workbench/conversation"
 
-const CanvasFields = {
-  title: Schema.String,
-  description: Schema.String,
-  data: Workbench.Workflow,
+const CanvasEditFields = {
+  title: Schema.optional(Schema.String),
+  description: Schema.optional(Schema.String),
+  data: Schema.optional(CanvasFields.data),
+  nodeChanges: Schema.optional(CanvasNodeChanges),
 }
 const CanvasID = Schema.Struct({ id: Workbench.ID })
+const CanvasEdit = Schema.Struct({ ...CanvasID.fields, expectedRevision: Schema.String, ...CanvasEditFields })
+const CanvasValidation = Schema.Struct({ id: Schema.optional(Workbench.ID), expectedRevision: Schema.optional(Schema.String), ...CanvasEditFields })
+const nodeEditHelp =
+  'For existing nodes send id, expectedRevision and nodeChanges, e.g. [{"id":"n_script","prompt":"Write the script for {{n_start.story}}","config":{"model":"provider/model"}}]. ' +
+  "Use node IDs from canvas_workflow_get. Other nodes and connections stay in place. Nested config objects merge, null removes a key, arrays replace the whole array. To change kind, include its complete new config. To add or remove nodes or edges send title, description and complete data."
 const CanvasRun = Schema.Struct({ runId: Schema.String })
 const CanvasStatus = Schema.Struct({
   runId: Schema.String,
@@ -43,6 +52,8 @@ export const layer = Layer.effectDiscard(
     const global = yield* Global.Service
     const workbenchConversation = yield* workbenchConversations
     const database = yield* Database.Service
+    const models = yield* Catalog.Service
+    const sessions = yield* SessionStore.Service
     const catalog = knownWorkbench(global.data, location.directory).pipe(Effect.provideService(Database.Service, database))
     const definitions = () => sharedPath(global.data)
     const documents = () => WorkbenchTools.itemDirectory(definitions())
@@ -81,6 +92,23 @@ export const layer = Layer.effectDiscard(
       events.publish(FileSystemWatcher.Event.Updated, { file: WorkbenchTools.itemResource(directory, id), event }, {
         location: directory === location.directory ? location : { directory: AbsolutePath.make(directory) },
       })
+    const prepareCanvas = (input: typeof CanvasValidation.Type, context: Tool.Context) => Effect.gen(function* () {
+      if (input.data && !input.nodeChanges && input.title !== undefined && input.description !== undefined)
+        return { title: input.title, description: input.description, data: input.data }
+      if (input.data || !input.id || !input.expectedRevision || !input.nodeChanges)
+        return yield* new Tool.Failure({ message: "Supply title, description and data for a complete graph, or id, expectedRevision and nodeChanges to edit existing nodes." })
+      const id = input.id
+      const changes = input.nodeChanges
+      return yield* allowed("read", context, WorkbenchTools.itemResource(definitions(), id), async () => {
+        const item = await readWorkbench(await sharedWorkbench(global.data, location.directory), id)
+        if (item.data.kind !== "workflow") throw new Error("This item is not a canvas workflow")
+        if (item.revision !== input.expectedRevision) throw new Error("The draft changed. Read its latest revision with canvas_workflow_get and reapply the node changes.")
+        return {
+          title: input.title ?? item.title, description: input.description ?? item.description,
+          data: changeCanvasNodes(item.data, changes),
+        }
+      }, undefined, documents())
+    })
     const saveItem = (input: typeof WorkbenchTools.WriteInput.Type, context: Tool.Context) =>
       Effect.gen(function* () {
         if ("action" in input) {
@@ -92,7 +120,10 @@ export const layer = Layer.effectDiscard(
         }
         // Model-authored graphs must be executable before the tool reports a
         // successful save. The editor's separate save route still accepts drafts.
-        if (input.data.kind === "workflow") yield* attempt(() => checkCanvasWorkflow(input))
+        if (input.data.kind === "workflow") {
+          yield* checkCanvasModels(input.data, context, models, sessions)
+          yield* attempt(() => checkCanvasWorkflow(input))
+        }
         const conversation = yield* workbenchConversation(context.sessionID, location.directory)
         const target = yield* attempt(() => WorkbenchTools.writeTarget(global.data, location.directory, input.data.kind, input.id, input.copyFileToLibrary))
         const source = yield* attempt(() => WorkbenchTools.libraryCopySource(location.directory, input))
@@ -169,31 +200,42 @@ export const layer = Layer.effectDiscard(
           }),
         }), "read"),
         canvas_workflow_create: Tool.withPermission(Tool.make({
-          description: "Create a reusable canvas workflow and record this conversation as its source. Provide title, description and a connected executable graph. Put user-varying requirements (for example story) in start.config.fields and reference them with {{n_start.story}}; do not hardcode the current story throughout the graph. LLM nodes handle scripts/plans using config.fields for structured output; media nodes use configured provider/model IDs and config.input or mediaInputs for references; Agent nodes execute authorized desktop/MCP/shell tools (including editing software) and can declare config.fields with typed media outputs {kind,path,name,mime}. Python/JavaScript Code nodes transform data in an isolated sandbox: source belongs in prompt, arguments in config.references; they cannot access the host filesystem, tools, shell or network. Connect every production stage and the final media to an output node. Saving validates the graph but does not execute it. When the user requested automatic creation and execution, next call canvas_workflow_run with the returned ID/revision and start-field args, then inspect status/result until completion. Do not execute production work in the host chat in place of those nodes or claim a saved draft has run.",
-          searchHint: "create author visual workflow canvas",
+          description: "Create a reusable canvas workflow and record this conversation as its source. Provide title, description and a connected executable graph. Put user-varying requirements (for example story) in start.config.fields and reference them with {{n_start.story}}; do not hardcode the current story throughout the graph. LLM nodes handle scripts/plans using config.fields for structured output; media nodes use configured provider/model IDs and config.input or mediaInputs for references; Agent nodes execute authorized desktop/MCP/shell tools (including editing software) and can declare config.fields with typed media outputs {kind,path,name,mime}. Python/JavaScript Code nodes transform data in an isolated sandbox: source belongs in prompt, arguments in config.references; they cannot access the host filesystem, tools, shell or network. Connect every production stage and the final media to an output node. Saving validates the graph but does not execute it. If the user asks to create and execute a new workflow, call canvas_workflow_run with create, start-field args and a stable requestID so that creation and real graph execution are handled together. Do not execute production work in the host chat in place of those nodes or claim a saved draft has run." + " " + canvasConfigurationHelp,
+          searchHint: "create configure model tools reusable visual workflow canvas 制作 创建 编排 工作流",
           shouldDefer: true,
           input: Schema.Struct(CanvasFields),
           output: Workbench.Item,
           execute: saveItem,
         }), "edit"),
         canvas_workflow_update: Tool.withPermission(Tool.make({
-          description: "Update a reusable canvas workflow with the full executable graph and the expected revision from canvas_workflow_get. Preserve start input fields, variable references and final output bindings. On conflict, read the latest graph and merge. Updating validates but does not execute the graph. For a user-requested end-to-end workflow, run the returned revision with canvas_workflow_run and inspect its status/result; do not replace node execution with ad hoc host-chat tool calls.",
-          searchHint: "edit update visual workflow canvas",
+          description: "Update a saved reusable canvas workflow at the revision returned by canvas_workflow_get. " + nodeEditHelp + " " + canvasConfigurationHelp + " Node edits return the saved revision and changed node IDs. Updating validates the complete graph; use canvas_workflow_run for requested execution.",
+          searchHint: "edit update patch node configuration model tools visual workflow canvas 修改 节点 配置 工作流",
           shouldDefer: true,
-          input: Schema.Struct({ ...CanvasFields, id: Workbench.ID, expectedRevision: Schema.String }),
-          output: Workbench.Item,
-          execute: saveItem,
+          input: CanvasEdit,
+          output: Schema.Union([Workbench.Item, Schema.Struct({
+            id: Workbench.ID, revision: Schema.String, title: Schema.String, changedNodeIDs: Schema.Array(Workbench.NodeID),
+          })]),
+          execute: (input, context) => Effect.gen(function* () {
+            const graph = yield* prepareCanvas(input, context)
+            const item = yield* saveItem({ ...graph, id: input.id, expectedRevision: input.expectedRevision }, context)
+            return input.nodeChanges ? {
+              id: item.id, revision: item.revision, title: item.title, changedNodeIDs: input.nodeChanges.map(change => change.id),
+            } : item
+          }),
         }), "edit"),
         canvas_workflow_validate: Tool.make({
-          description: "Validate a canvas graph, its node definitions and connections. Returns issues without saving or executing anything.",
-          searchHint: "validate canvas workflow graph before save",
+          description: "Check a complete canvas definition or preview node edits against a saved revision. " + nodeEditHelp + " Returns issues without saving or executing.",
+          searchHint: "validate check canvas workflow graph node configuration before saving 校验 节点 配置",
           shouldDefer: true,
-          input: Schema.Struct(CanvasFields),
+          input: CanvasValidation,
           output: Schema.Struct({ issues: Schema.Array(Schema.String) }),
-          execute: (input) => Effect.promise(() => checkCanvasWorkflow(input).then(
-            () => ({ issues: [] }),
-            (error) => ({ issues: [error instanceof Error ? error.message : String(error)] }),
-          )),
+          execute: (input, context) => prepareCanvas(input, context).pipe(
+            Effect.flatMap(graph => checkCanvasModels(graph.data, context, models, sessions).pipe(
+              Effect.andThen(attempt(() => checkCanvasWorkflow(graph))),
+            )),
+            Effect.as({ issues: [] as string[] }),
+            Effect.catchTag("LLM.ToolFailure", error => Effect.succeed({ issues: [error.message] })),
+          ),
         }),
         canvas_workflow_publish: Tool.withPermission(Tool.make({
           description: "Publish the exact saved revision of a canvas workflow when requested. Returns the published revision for canvas_workflow_run in published mode. Publication does not start a run.",
@@ -320,7 +362,7 @@ export const layer = Layer.effectDiscard(
 export const node = makeLocationNode({
   name: "tool/workbench-v2",
   layer,
-  deps: [ToolRegistry.toolsNode, PermissionV2.node, Location.node, EventV2.node, Global.node, Database.node, SessionStore.node, TeamStore.node],
+  deps: [ToolRegistry.toolsNode, PermissionV2.node, Location.node, EventV2.node, Global.node, Database.node, SessionStore.node, TeamStore.node, Catalog.node],
 })
 
 export * as WorkbenchV2Tools from "./workbench-v2"

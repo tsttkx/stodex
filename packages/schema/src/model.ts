@@ -9,6 +9,13 @@ import { ModelThinking } from "./model-thinking"
 export const ID = Schema.String.pipe(Schema.brand("ModelV2.ID"))
 export type ID = typeof ID.Type
 
+export function taskFor(task: unknown, video?: boolean, image?: boolean) {
+  if (task === "image" || task === "video" || task === "chat" || task === "speech" || task === "transcription") return task
+  if (video) return "video"
+  if (image) return "image"
+  return "chat"
+}
+
 export const VariantID = Schema.String.pipe(Schema.brand("VariantID"))
 export type VariantID = typeof VariantID.Type
 

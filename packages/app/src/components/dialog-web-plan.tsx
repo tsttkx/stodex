@@ -1,7 +1,7 @@
 import { WebLoading } from "@/components/web-loading"
 import { onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
-import { Dialog } from "@stodex-ai/ui/dialog"
+import { WebCommandDialog } from "./web-command-dialog"
 import { Markdown } from "@stodex-ai/session-ui/markdown"
 import type { DirectorySDK } from "@/context/sdk"
 import WebFileEditor, { type WebEditorFile } from "./web-file-editor"
@@ -21,6 +21,7 @@ export function DialogWebPlan(props: {
 }) {
   const sdk = props.sdk
   const language = useLanguage()
+  const l = (zh: string, en: string) => (language.locale().startsWith("zh") ? zh : en)
   const key = JSON.stringify([sdk.scope, sdk.directory, props.sessionID])
   const entry = drafts.get(key) ?? createDraft()
   drafts.set(key, entry)
@@ -84,11 +85,14 @@ export function DialogWebPlan(props: {
     void load()
   })
   return (
-    <Dialog title="Current Plan" size={props.editing ? "x-large" : "large"}>
-      <div data-component="web-plan" class="p-4 space-y-3">
+    <WebCommandDialog title={l("当前计划", "Current Plan")} size={props.editing ? "x-large" : "large"}>
+      <div data-component="web-plan" class="space-y-3">
         <Show when={!props.active()}>
           <p role="status">
-            This session has changed. Reopen /plan in the current session. Unsaved edits are retained.
+            {l(
+              "会话已切换，请在当前会话重新打开 /plan。未保存的修改已保留。",
+              "This session has changed. Reopen /plan in the current session. Unsaved edits are retained.",
+            )}
           </p>
         </Show>
         <Show when={view.loading}>
@@ -100,7 +104,7 @@ export function DialogWebPlan(props: {
           <p role="alert">{state.error}</p>
         </Show>
         <Show when={!view.loading && !state.exists && !state.error}>
-          <p>Already in plan mode. No plan written yet.</p>
+          <p>{l("已处于规划模式，尚未生成计划。", "Already in plan mode. No plan written yet.")}</p>
         </Show>
         <Show when={state.exists}>
           <Show
@@ -111,7 +115,7 @@ export function DialogWebPlan(props: {
                 <div class="max-h-[65vh] overflow-auto">
                   <Markdown text={state.content} />
                 </div>
-                <p>/plan open to edit this plan</p>
+                <p>{l("输入 /plan open 编辑此计划", "/plan open to edit this plan")}</p>
               </>
             }
           >
@@ -121,6 +125,6 @@ export function DialogWebPlan(props: {
           </Show>
         </Show>
       </div>
-    </Dialog>
+    </WebCommandDialog>
   )
 }

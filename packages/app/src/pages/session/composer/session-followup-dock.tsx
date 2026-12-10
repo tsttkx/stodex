@@ -32,12 +32,16 @@ export function SessionFollowupDock(props: SessionComposerFollowupDock) {
               <InterfaceIcon name="list-end" class="queue-glyph" />
               <Show when={item.thumbnail}>{(src) => <img class="queue-thumbnail" src={src()} alt="" />}</Show>
               <span class="queue-text" title={item.text}>{item.text}</span>
-              <button type="button" class="queue-action queue-steer" disabled={!!props.sending}
+              <Show when={item.sent} fallback={<button type="button" class="queue-action queue-steer" disabled={!!props.sending}
                 title={language.t("web.settings.busySend.steer")} onClick={() => props.onSend(item.id)}>
                 <InterfaceIcon name="corner-down-right" />
                 {steer()}
-              </button>
-              <button type="button" class="queue-action" disabled={!!props.sending} aria-label={language.t("common.delete")}
+              </button>}>
+                <span class="queue-sent" role="status" title={language.t("session.followupDock.waiting")}>
+                  <Icon name="check" size="small" />{language.t("session.followupDock.sent")}
+                </span>
+              </Show>
+              <button type="button" class="queue-action" disabled={!!props.sending || item.sent} aria-label={language.t("common.delete")}
                 title={language.t("common.delete")} onClick={() => props.onRemove(item.id)}>
                 <Icon name="trash" size="small" />
               </button>
@@ -47,7 +51,7 @@ export function SessionFollowupDock(props: SessionComposerFollowupDock) {
                 </DropdownMenu.Trigger>
                 <DropdownMenu.Portal>
                   <DropdownMenu.Content class="queue-row-menu">
-                    <DropdownMenu.Item onSelect={() => props.onEdit(item.id)}>
+                    <DropdownMenu.Item disabled={item.sent} onSelect={() => props.onEdit(item.id)}>
                       <Icon name="edit" size="small" />{language.t("session.followupDock.edit")}
                     </DropdownMenu.Item>
                     <DropdownMenu.Item onSelect={() => {

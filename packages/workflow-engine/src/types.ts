@@ -77,12 +77,14 @@ export type AgentRunResult =
       /**
        * Cause-of-death classification for log aggregation / post-hoc auditing. Optional for backward compatibility with old journals.
        * - no-structured-output: agent finished but finalize content has no StructuredOutput (neither called tools nor produced JSON in text)
+       * - output-verification: the host failed to verify/register a completed result; replaying the paid model call cannot repair the host operation
        * - runagent-threw: runAgent threw a non-abort error (API failure / context overflow / runtime error)
        * - worktree-failed: isolation:'worktree' creation failed (fail-closed degradation)
        * - unknown: unclassified (compatible with old backends / third-party adapters)
        */
       reason?:
         | 'no-structured-output'
+        | 'output-verification'
         | 'runagent-threw'
         | 'worktree-failed'
         | 'unknown'

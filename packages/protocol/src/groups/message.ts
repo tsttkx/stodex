@@ -13,8 +13,8 @@ export const SessionMessagesQuery = Schema.Struct({
   order: Schema.optional(Schema.Union([Schema.Literal("asc"), Schema.Literal("desc")])).annotate({
     description: "Message order for the first page. Use desc for newest first or asc for oldest first.",
   }),
-  assistantContent: Schema.optional(Schema.Literal("text")).annotate({
-    description: "Return only text blocks in assistant messages. Message IDs, ordering, and pagination are shared with the full transcript.",
+  assistantContent: Schema.optional(Schema.Literals(["text", "display", "tail"])).annotate({
+    description: "Use text for excerpts, display for lossless deduplication of read images, or tail for a two-message initial display with its preceding prompt.",
   }),
   promptLimit: Schema.optional(
     Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(200)),
@@ -36,6 +36,16 @@ export const MessageGroup = HttpApiGroup.make("server.message")
       query: SessionMessagesQuery,
       success: Schema.Struct({
         data: Schema.Array(SessionMessage.Message),
+        promptContext: Schema.optional(SessionMessage.Message).annotate({
+          description: "In tail mode, the preceding prompt by transcript sequence. It is outside the page and never advances its cursor.",
+        }),
+        imageCopies: Schema.optional(Schema.Array(Schema.Struct({
+          messageID: SessionMessage.ID,
+          block: Schema.Int,
+          file: Schema.Int,
+        }))).annotate({
+          description: "In display mode, restore the specified tool block's structured.content from the base64 file URI in state.content[file].",
+        }),
         cursor: Schema.Struct({
           previous: Schema.String.pipe(Schema.optional),
           next: Schema.String.pipe(Schema.optional),

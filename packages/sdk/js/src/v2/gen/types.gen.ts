@@ -2956,11 +2956,18 @@ export type DynamicWorkflowRunProgress = {
   hostSessionID?: string
   workflowName: string
   canvas?: WorkbenchRunOrigin
+  archive?: {
+    status: "completed" | "partial" | "failed"
+    directory: string
+    folderID?: string
+    count: number
+    errors: Array<string>
+  }
   status: "running" | "completed" | "failed" | "killed"
   paused?: boolean
   phases: Array<{
     title: string
-    status: "running" | "done"
+    status: "running" | "done" | "killed"
   }>
   declaredPhases: Array<string>
   currentPhase: string | null
@@ -3871,6 +3878,12 @@ export type SessionDurableEventStream = string
 
 export type SessionMessagesResponse = {
   data: Array<SessionMessage>
+  promptContext?: SessionMessage
+  imageCopies?: Array<{
+    messageID: string
+    block: number
+    file: number
+  }>
   cursor: {
     previous?: string
     next?: string
@@ -5846,6 +5859,7 @@ export type WorkbenchRunOrigin = {
   revision: string
   mode?: "draft" | "published"
   conversationID?: string
+  execution?: "graph" | "node"
   title?: string
   steps?: Array<{
     id: WorkbenchNodeId
@@ -5857,7 +5871,7 @@ export type WorkbenchNodeTrace = {
   node: WorkbenchNodeId
   title: string
   scope: string
-  status: "running" | "completed" | "failed" | "skipped"
+  status: "running" | "completed" | "failed" | "skipped" | "killed"
   detail?: string
   address?: string
   kind?:
@@ -5976,6 +5990,11 @@ export type WorkbenchSummary = {
   image?: WorkbenchImage
   nodes?: number
   publishedRevision?: string
+  searchMatch?: {
+    field: "title" | "description" | "path" | "content"
+    snippet: string
+    line?: number
+  }
 }
 
 export type WorkbenchListing = {
@@ -6040,6 +6059,7 @@ export type WorkbenchNodeConfig = {
   flatten?: boolean
   outputSelector?: string
   model?: string
+  allowedTools?: Array<string>
   effort?: string
   size?: string
   seconds?: number
@@ -6058,6 +6078,13 @@ export type WorkbenchNodeConfig = {
     seed?: number
     style?: string
     styleWeight?: number
+  }
+  filmDelivery?: {
+    width: number
+    height: number
+    seconds: number
+    toleranceSeconds: number
+    audio: boolean
   }
   mediaInputs?: Array<{
     role: "reference_image" | "first_frame" | "last_frame" | "reference_video" | "reference_audio"
@@ -6247,6 +6274,7 @@ export type WorkbenchWorkflow = {
   }
   settings?: {
     maxConcurrency?: number
+    archiveOutputs?: boolean
   }
 }
 
@@ -15562,6 +15590,48 @@ export type SessionDiffResponses = {
 
 export type SessionDiffResponse = SessionDiffResponses[keyof SessionDiffResponses]
 
+export type SessionPromptIndexData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+    messageID?: string
+  }
+  url: "/session/{sessionID}/prompt-index"
+}
+
+export type SessionPromptIndexErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * NotFoundError
+   */
+  404: NotFoundError
+}
+
+export type SessionPromptIndexError = SessionPromptIndexErrors[keyof SessionPromptIndexErrors]
+
+export type SessionPromptIndexResponses = {
+  /**
+   * Success
+   */
+  200: {
+    prompts: Array<{
+      id: string
+      created: number
+      label: string
+      excerpt?: string
+    }>
+  }
+}
+
+export type SessionPromptIndexResponse = SessionPromptIndexResponses[keyof SessionPromptIndexResponses]
+
 export type SessionMessagesData = {
   body?: never
   path: {
@@ -17534,6 +17604,7 @@ export type WorkbenchListData = {
     cursor?: WorkbenchId
     kind?: WorkbenchKind
     trash?: "true"
+    query?: string
   }
   url: "/web/workbench"
 }
@@ -17744,6 +17815,78 @@ export type WorkbenchLibraryUploadResponses = {
 
 export type WorkbenchLibraryUploadResponse = WorkbenchLibraryUploadResponses[keyof WorkbenchLibraryUploadResponses]
 
+export type WorkbenchLibraryUploadStreamData = {
+  body?: Blob | File
+  path?: never
+  query: {
+    directory?: string
+    workspace?: string
+    filename: string
+    parentID?: WorkbenchId
+    id?: WorkbenchId
+    expectedRevision?: string
+    referencePhoto?: "true"
+  }
+  url: "/web/workbench/library/stream"
+}
+
+export type WorkbenchLibraryUploadStreamErrors = {
+  /**
+   * WorkbenchError | InvalidRequestError
+   */
+  400: WorkbenchError | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+}
+
+export type WorkbenchLibraryUploadStreamError =
+  WorkbenchLibraryUploadStreamErrors[keyof WorkbenchLibraryUploadStreamErrors]
+
+export type WorkbenchLibraryUploadStreamResponses = {
+  /**
+   * Workbench.Item
+   */
+  200: WorkbenchItem
+}
+
+export type WorkbenchLibraryUploadStreamResponse =
+  WorkbenchLibraryUploadStreamResponses[keyof WorkbenchLibraryUploadStreamResponses]
+
+export type WorkbenchLibraryPreviewData = {
+  body?: never
+  path?: never
+  query: {
+    directory?: string
+    workspace?: string
+    path: string
+    name?: string
+  }
+  url: "/web/workbench/library/preview"
+}
+
+export type WorkbenchLibraryPreviewErrors = {
+  /**
+   * WorkbenchError | InvalidRequestError
+   */
+  400: WorkbenchError | InvalidRequestError
+}
+
+export type WorkbenchLibraryPreviewError = WorkbenchLibraryPreviewErrors[keyof WorkbenchLibraryPreviewErrors]
+
+export type WorkbenchLibraryPreviewResponses = {
+  /**
+   * Success
+   */
+  200: {
+    url: string
+    bytes: number
+  }
+}
+
+export type WorkbenchLibraryPreviewResponse = WorkbenchLibraryPreviewResponses[keyof WorkbenchLibraryPreviewResponses]
+
 export type WorkbenchLibraryProposalData = {
   body?: {
     action: "generate" | "revise"
@@ -17886,6 +18029,7 @@ export type WorkbenchRunData = {
     sessionID: string
     args: unknown
     mode: "draft" | "published"
+    requestID?: string
     nodeID?: WorkbenchNodeId
     expectedRevision?: string
   }
@@ -19899,7 +20043,7 @@ export type V2SessionMessagesData = {
   query?: {
     limit?: number
     order?: "asc" | "desc"
-    assistantContent?: "text"
+    assistantContent?: "text" | "display" | "tail"
     promptLimit?: number
     /**
      * Opaque pagination cursor returned as cursor.previous or cursor.next in the previous response. Do not combine with order.

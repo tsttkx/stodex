@@ -2,17 +2,22 @@ import { randomUUID } from "node:crypto"
 import { open } from "node:fs/promises"
 
 export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
+const MEDIA_BYTES = 128 * 1024 * 1024
+const media = (path: string) => /\.(mp4|webm|mp3|wav|ogg|m4a)$/i.test(path)
 
 export function createPickedFileAuthorizations(
   read: (path: string, maxBytes: number) => Promise<ArrayBuffer> = readAttachment,
-  budget = MAX_ATTACHMENT_BYTES,
+  budget?: number,
 ) {
-  const selections = new Map<string, { sender: number; paths: Set<string>; remaining: number; pending: Promise<void> }>()
+  const selections = new Map<string, { sender: number; paths: Set<string>; remaining: number; ordinary: number; pending: Promise<void> }>()
 
   return {
     add(sender: number, paths: string[]) {
       const token = randomUUID()
-      selections.set(token, { sender, paths: new Set(paths), remaining: budget, pending: Promise.resolve() })
+      selections.set(token, {
+        sender, paths: new Set(paths), remaining: budget ?? MEDIA_BYTES,
+        ordinary: budget ?? MAX_ATTACHMENT_BYTES, pending: Promise.resolve(),
+      })
       return token
     },
     async read(sender: number, token: string, path: string) {
@@ -21,7 +26,8 @@ export function createPickedFileAuthorizations(
         throw new Error("File was not selected by the picker")
       // Reads in one selection must settle before the next receives its remaining budget.
       const result = selection.pending.then(async () => {
-        const bytes = await read(path, selection.remaining)
+        const bytes = await read(path, media(path) ? selection.remaining : Math.min(selection.remaining, selection.ordinary))
+        if (!media(path)) selection.ordinary -= bytes.byteLength
         selection.remaining -= bytes.byteLength
         return bytes
       })
@@ -36,10 +42,11 @@ export function createPickedFileAuthorizations(
   }
 }
 
-export function assertAttachmentBudget(files: { size: number }[]) {
+export function assertAttachmentBudget(files: { size: number; name?: string }[]) {
+  const ordinary = files.reduce((sum, file) => sum + (media(file.name ?? "") ? 0 : file.size), 0)
+  if (ordinary > MAX_ATTACHMENT_BYTES) throw new Error("Selected attachments exceed the 20 MB limit")
   const total = files.reduce((sum, file) => sum + file.size, 0)
-  if (total <= MAX_ATTACHMENT_BYTES) return
-  throw new Error(`Selected attachments exceed the ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB limit`)
+  if (total > MEDIA_BYTES) throw new Error("Selected attachments exceed the 128 MB limit")
 }
 
 export async function readAttachment(filePath: string, maxBytes = MAX_ATTACHMENT_BYTES) {
@@ -47,7 +54,7 @@ export async function readAttachment(filePath: string, maxBytes = MAX_ATTACHMENT
   try {
     const info = await file.stat()
     if (info.size > maxBytes)
-      throw new Error(`Selected attachments exceed the ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB limit`)
+      throw new Error(`Selected attachments exceed the ${maxBytes / 1024 / 1024} MB limit`)
     const bytes = Buffer.allocUnsafe(info.size)
     let offset = 0
     while (offset < info.size) {

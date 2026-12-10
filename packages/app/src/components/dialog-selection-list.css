@@ -1,0 +1,22 @@
+.dialog-selection-list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.dialog-selection-list .command-palette-v2-row {
+  height: auto;
+  min-height: 36px;
+  padding-block: 8px;
+}
+
+.dialog-selection-list .command-palette-v2-row > * {
+  min-width: 0;
+}
+
+.dialog-selection-list [role="option"] [data-component="provider-icon"] {
+  flex-shrink: 0;
+}

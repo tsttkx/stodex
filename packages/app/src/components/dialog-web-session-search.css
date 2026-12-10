@@ -1,10 +1,14 @@
 body[data-web-layout] [data-component="dialog-overlay"]:has(+ [data-dialog-layer] .web-chat-search-dialog) {
   background: #0002;
 }
-body[data-web-layout] [data-component="dialog"]:has(.web-chat-search-dialog) {
+body[data-web-layout] [data-component="dialog-v2"]:has(.web-chat-search-dialog) {
   [data-slot="dialog-container"] {
     width: min(768px, calc(100vw - 32px));
     height: min(504px, calc(100dvh - 48px));
+    border-radius: 20px;
+    background: transparent;
+    box-shadow: none;
+    overflow: visible;
   }
   .web-chat-search-dialog {
     --search-surface: light-dark(#f3f3f3, #242424);

@@ -42,13 +42,15 @@ function buildMessage(run: DynamicWorkflowRunProgress) {
     run.status === "completed" ? "completed successfully" : run.status === "failed" ? "failed" : "was stopped"
   const error = run.status === "failed" && run.error ? `: ${run.error}` : ""
   const status = run.status === "completed" ? "completed" : run.status === "failed" ? "failed" : "killed"
+  // The canvas result can contain arbitrary filenames or text, including a literal </result>.
+  const encode = (text: string) => run.canvas ? text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;") : text
   return renderTaskNotification({
     taskID: run.runId,
     taskType: WORKFLOW_TASK_TYPE,
     status,
-    summary: `Workflow "${run.workflowName}" ${statusText}${error}`,
+    summary: encode(`Workflow "${run.canvas?.title || run.workflowName}" ${statusText}${error}`),
     ...(run.returnValue === undefined ? {} : {
-      result: typeof run.returnValue === "string" ? run.returnValue : JSON.stringify(run.returnValue),
+      result: encode(typeof run.returnValue === "string" ? run.returnValue : JSON.stringify(run.returnValue)),
     }),
   })
 }

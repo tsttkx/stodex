@@ -85,6 +85,19 @@
 [data-slot="user-message-attachments"]:has(.web-file-card) {
   width: 100%;
 }
+[data-slot="user-message-attachments"] [data-component="web-library-card"] {
+  width: min(232px, 100%);
+  margin: 0;
+  padding: 8px 10px;
+}
+[data-component="web-library-card"] .web-file-card-icon {
+  width: 32px;
+  height: 32px;
+  color: var(--text-base);
+}
+[data-component="web-library-card"]:hover {
+  background: light-dark(#f7f7f7, #303030);
+}
 .web-file-link {
   display: inline-flex;
   align-items: baseline;

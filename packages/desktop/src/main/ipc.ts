@@ -1,5 +1,9 @@
 import { execFile } from "node:child_process"
 import { stat } from "node:fs/promises"
+import { readFile } from "node:fs/promises"
+import path from "node:path"
+import { inspectStorage, cleanStorageLogs } from "./storage-management"
+import { scheduleMaterialBackup, pendingMaterialBackup, cancelMaterialBackup } from "./material-backup"
 import { basename } from "node:path"
 import { app, BrowserWindow, Notification, clipboard, dialog, ipcMain, shell } from "electron"
 import type { IpcMainEvent, IpcMainInvokeEvent, WebContents } from "electron"
@@ -46,12 +50,57 @@ type Deps = {
 export function registerIpcHandlers(deps: Deps) {
   const updaterSubscriptions = createUpdaterSubscriptions()
   app.once("will-quit", updaterSubscriptions.clear)
+  ipcMain.handle("download-library-media", async (event, input: string) => {
+    if (!isTrustedRendererEvent(event)) throw new Error("Untrusted download request")
+    const server = await deps.awaitInitialization()
+    const configured = await deps.getDefaultServerUrl()
+    const origins = [new URL(server.url).origin, ...(configured && /^https?:\/\//.test(configured) ? [new URL(configured).origin] : [])]
+    const url = new URL(input)
+    if (!origins.includes(url.origin) || url.pathname !== "/web/workbench/media/play" ||
+      url.username || url.password || !/^[a-f\d-]{36}$/.test(url.searchParams.get("ticket") ?? "") || url.searchParams.get("download") !== "1")
+      throw new Error("Only a library media ticket from the current server can be downloaded here")
+    event.sender.downloadURL(url.href)
+  })
+
+  ipcMain.handle("storage-management", async (event, action: string) => {
+    if (!isTrustedRendererEvent(event)) throw new Error("Untrusted settings window")
+    if (!["scan", "clean-logs", "backup", "restore", "cancel-backup"].includes(action)) throw new Error("Unknown storage operation")
+    await deps.awaitInitialization()
+    const owner = BrowserWindow.fromWebContents(event.sender)
+    if (!owner) throw new Error("Missing settings window")
+    const data = localData()
+    const profile = app.getPath("userData")
+    let deletedBytes: number | undefined
+    if (action === "clean-logs") {
+      const snapshot = await inspectStorage(data, profile)
+      const bytes = snapshot.candidates.reduce((sum, file) => sum + file.bytes, 0)
+      if (bytes) {
+        const confirmation = await dialog.showMessageBox(owner, { type: "question", title: "清理旧日志", buttons: ["取消", "清理"],
+          defaultId: 0, cancelId: 0, message: `清理 ${snapshot.candidates.length} 个超过 7 天的日志文件，共 ${(bytes / 1024 ** 2).toFixed(1)} MB？`,
+          detail: "不会删除资料、会话、模型缓存或安装文件。扫描后又被修改的日志会跳过。" })
+        if (confirmation.response === 1) deletedBytes = await cleanStorageLogs(data, profile, snapshot.candidates)
+      }
+    }
+    if (action === "backup" || action === "restore") {
+      if (await pendingMaterialsMove(data)) throw new Error("请先完成或取消资料迁移")
+      const choice = await dialog.showOpenDialog(owner, { title: action === "backup" ? "选择资料备份保存位置" : "选择 Stodex 资料备份文件夹", properties: ["openDirectory", "createDirectory"] })
+      if (!choice.canceled && choice.filePaths[0]) {
+        const confirmation = action === "restore" ? await dialog.showMessageBox(owner, { type: "question", buttons: ["取消", "下次启动时恢复"], defaultId: 0, cancelId: 0,
+          message: "用备份恢复资料空间和工作流？", detail: "本机资料将在下次启动时替换。恢复前的原资料会保留一份，会话、模型配置和缓存保持不变。" }) : undefined
+        if (action === "backup" || confirmation?.response === 1) await scheduleMaterialBackup(data, action, choice.filePaths[0])
+      }
+    }
+    if (action === "cancel-backup") await cancelMaterialBackup(data)
+    const result = await readFile(path.join(data, "material-backup-result.json"), "utf8").then(value => JSON.parse(value) as { message: string }, () => undefined)
+    return { ...(await inspectStorage(data, profile)).report, deletedBytes, backup: await pendingMaterialBackup(data), message: result?.message }
+  })
 
   ipcMain.handle("materials-storage", async (event, action: "status" | "choose" | "cancel", title?: string) => {
     if (!isTrustedRendererEvent(event)) throw new Error("Untrusted settings window")
     await deps.awaitInitialization()
     const data = localData()
     if (action === "choose") {
+      if (await pendingMaterialBackup(data)) throw new Error("请先完成或取消资料备份或恢复")
       const owner = BrowserWindow.fromWebContents(event.sender)
       if (!owner) throw new Error("Missing settings window")
       const chosen = await dialog.showOpenDialog(owner, { title, properties: ["openDirectory", "createDirectory"] })

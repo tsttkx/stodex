@@ -1,4 +1,5 @@
 import { LayerNode } from "@stodex-ai/core/effect/layer-node"
+import { readDynamicWorkflowSessionPermission } from "@stodex-ai/core/dynamic-workflow/permission"
 import { PermissionV1 } from "@stodex-ai/core/v1/permission"
 import { Slug } from "@stodex-ai/core/util/slug"
 import { SessionV1 } from "@stodex-ai/core/v1/session"
@@ -940,6 +941,10 @@ const layer: Layer.Layer<
         const next = {
           ...current,
           ...info,
+          // The runner owns this scope from child creation through resume/compaction.
+          ...(info.metadata && readDynamicWorkflowSessionPermission(current.metadata)?.filmDelivery && {
+            metadata: { ...info.metadata, dynamicWorkflow: current.metadata?.dynamicWorkflow, forkTranscript: current.metadata?.forkTranscript },
+          }),
           time: info.time ? { ...current.time, ...info.time } : current.time,
           share: info.share === null ? undefined : info.share ? { ...current.share, ...info.share } : current.share,
           summary: info.summary === null ? undefined : (info.summary ?? current.summary),

@@ -103,6 +103,7 @@ export const SessionPaths = {
   todo: `${root}/:sessionID/todo`,
   diff: `${root}/:sessionID/diff`,
   messages: `${root}/:sessionID/message`,
+  promptIndex: `${root}/:sessionID/prompt-index`,
   message: `${root}/:sessionID/message/:messageID`,
   create: root,
   remove: `${root}/:sessionID`,
@@ -246,6 +247,17 @@ export const SessionApi = HttpApi.make("session")
             description: "Get the file changes (diff) that resulted from a specific user message in the session.",
           }),
         ),
+        HttpApiEndpoint.get("promptIndex", SessionPaths.promptIndex, {
+          params: { sessionID: SessionID },
+          query: Schema.Struct({ ...WorkspaceRoutingQueryFields, messageID: Schema.optional(MessageID) }),
+          success: Schema.Struct({ prompts: Schema.Array(Schema.Struct({
+            id: MessageID, created: Schema.Finite, label: Schema.String, excerpt: Schema.optional(Schema.String),
+          })) }),
+          error: [HttpApiError.BadRequest, ApiNotFoundError],
+        }).annotateMerge(OpenApi.annotations({
+          identifier: "session.promptIndex",
+          summary: "List conversation prompt markers, or preview the reply to one prompt",
+        })),
         HttpApiEndpoint.get("messages", SessionPaths.messages, {
           params: { sessionID: SessionID },
           query: MessagesQuery,

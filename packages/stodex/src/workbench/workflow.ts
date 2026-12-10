@@ -4,6 +4,8 @@ import { MediaGeneration } from "@stodex-ai/schema/media-generation"
 import { Schema } from "effect"
 import { executeGraph, type WorkflowPlan } from "./workflow-runner"
 
+import { jianyingExportTools } from "@stodex-ai/core/dynamic-workflow/permission"
+
 const key = /^[a-zA-Z_][a-zA-Z0-9_-]{0,59}$/
 const reference = /^(?:task|vars|env|n_[a-z0-9_-]+)(?:\.[a-zA-Z0-9_-]+)*$/
 const staticRoles = new Set(["intake", "architect", "scheduler", "worker", "reviewer", "coordinator"])
@@ -45,7 +47,114 @@ function workflowPlan(workflow: Workbench.Workflow, step?: Workbench.Node): Work
   if (step) validateNode(step)
   visit("root", step ? { nodes: [step], edges: [] } : workflow, 0)
   if (!step && Object.keys(plan).length !== graphs.length) throw new Error("Remove unused subflows from the workflow")
+  // Single-node tests accept explicitly supplied upstream values even in incomplete drafts.
+  if (!step) validateWorkflowReferences(workflow, plan)
   return plan
+}
+
+function validateWorkflowReferences(workflow: Workbench.Workflow, plan: WorkflowPlan) {
+  const nodes = new Map([workflow, ...Object.values(workflow.scopes ?? {})].flatMap(graph => graph.nodes).map(node => [node.id, node]))
+  const visit = (graph: Workbench.Graph, scope: string, inherited: Set<string>) => {
+    const upstream = new Map<string, Set<string>>()
+    for (const id of plan[scope]!.flat()) {
+      const node = nodes.get(id)!
+      const available = new Set(inherited)
+      const incoming = graph.edges.filter(edge => edge.target === id)
+      for (const edge of incoming) {
+        available.add(edge.source)
+        for (const ancestor of upstream.get(edge.source)!) available.add(ancestor)
+      }
+      upstream.set(id, available)
+      const config = node.config ?? {}
+      const nested = workflow.scopes?.[id]
+      const expectType = (ref: string, allowed: Workbench.Field["type"][]) => {
+        const [root, field, ...rest] = ref.split(".")
+        const source = root === "task" ? graph.nodes.find(entry => entry.kind === "start") : nodes.get(root!)
+        if (!source || rest.length || source.config?.error === "default") return
+        const actual = field ? source.config?.fields?.find(entry => entry.name === field)?.type :
+          source.kind === "image-generation" ? "image" : source.kind === "video-generation" ? "video" : undefined
+        if (actual && !allowed.includes(actual))
+          throw new Error(`${node.title}: "${ref}" supplies ${actual}; expected ${allowed.join(" or ")}`)
+      }
+      const check = (ref: string, options?: { nested?: boolean; optionalField?: boolean }) => {
+        const [root, field] = ref.split(".")
+        const child = options?.nested && nested
+        // Start fields validate declared inputs without closing the caller's task object.
+        // List predicates and iterations also replace task with their own local value.
+        if (root === "vars" || root === "task") return
+        if (root === "env") {
+          if (field && !options?.optionalField && !Object.hasOwn(workflow.environment ?? {}, field))
+            throw new Error(`${node.title}: unknown environment variable "${ref}"`)
+          return
+        }
+        if (!available.has(root!) && !(child && child.nodes.some(entry => entry.id === root)))
+          throw new Error(`${node.title}: "${ref}" does not reference an upstream node in this scope`)
+        if (!field || options?.optionalField) return
+        const source = nodes.get(root!)
+        if (!source || source.config?.error === "default" || source.config?.error === "branch" && field === "error_message") return
+        const names = workflowOutputNames(source)
+        if (names && !names.includes(field))
+          throw new Error(`${node.title}: "${ref}" is not a declared output of "${source.title}"`)
+      }
+      const refs = config.references ?? {}
+      Object.values(refs).forEach(ref => check(ref))
+      for (const ref of [config.input, config.contextSelector, config.imageSelector, ...(config.mediaInputs ?? []).map(input => input.source)])
+        if (ref) check(ref)
+      if (node.kind === "image-generation" || node.kind === "video-generation") {
+        const image = config.input ?? config.imageSelector
+        if (image) expectType(image, ["image", "object"])
+        for (const input of config.mediaInputs ?? []) {
+          const kind = input.role === "reference_video" ? "video" : input.role === "reference_audio" ? "audio" : "image"
+          expectType(input.source, [kind, "object", "string"])
+        }
+      }
+      for (const group of config.groups ?? []) group.inputs.forEach(ref => check(ref))
+      for (const rule of [...(config.branches ?? []).flatMap(branch => branch.rules), ...(config.rules ?? []), ...(config.until ? [config.until] : [])])
+        check(rule.input, { optionalField: ["exists", "not-exists", "empty", "not-empty", "is-null", "not-null"].includes(rule.operator) })
+      if (config.outputSelector) check(config.outputSelector, { nested: true })
+
+      const templates = [config.systemPrompt]
+      if (["agent", "llm", "image-generation", "video-generation", "condition", "classifier", "extract", "knowledge", "document", "http", "tool"].includes(node.kind)
+        || node.kind === "template" && config.language !== "jinja2") templates.push(node.prompt)
+      const http = config.http
+      if (http) {
+        for (const pair of [...(http.headers ?? []), ...(http.params ?? []), ...(http.body?.fields ?? [])]) templates.push(pair.key, pair.value)
+        templates.push(http.authorization?.name, http.authorization?.username, http.authorization?.value)
+        if (http.body?.type !== "json") templates.push(http.body?.text)
+        else for (const match of (http.body.text ?? "").matchAll(/\{\{\s*#?([\w.-]+)#?\s*\}\}/g)) check(match[1]!)
+      }
+      for (const template of templates)
+        for (const match of (template ?? "").matchAll(/\{\{\s*#?([\w.-]+)#?\s*\}\}/g))
+          if (!Object.hasOwn(refs, match[1]!)) check(match[1]!)
+      if (node.kind === "output") {
+        const names = config.references ? Object.keys(refs) : incoming.map(edge => edge.source)
+        for (const field of config.fields ?? []) {
+          if (field.required && !names.includes(field.name))
+            throw new Error(`${node.title}: required output "${field.name}" has no input binding`)
+          const bound = refs[field.name] ?? field.name
+          // A legacy object field can carry a structured media reference; inspect it at execution.
+          expectType(bound, ["video", "audio", "image"].includes(field.type) ? [field.type, "object"] :
+            field.type === "object" ? ["object", "image", "video", "audio"] : [field.type])
+        }
+      }
+      if (nested) visit(nested, id, available)
+    }
+  }
+  visit(workflow, "root", new Set())
+}
+
+function workflowOutputNames(node: Workbench.Node): string[] | undefined {
+  const config = node.config ?? {}
+  if (config.fields?.length && ["llm", "agent", "code", "output", "extract"].includes(node.kind))
+    return config.fields.map(field => field.name)
+  if (node.kind === "image-generation" || node.kind === "video-generation")
+    return ["kind", "name", "path", "mime", "bytes", "usage", ...(node.kind === "image-generation" ? ["images", "errors"] : [])]
+  if (node.kind === "http" && config.http) return ["status_code", "body", "headers", "files"]
+  if (node.kind === "aggregate") return config.groups?.map(group => group.name) ?? (config.aggregateType ? ["output"] : undefined)
+  if (node.kind === "classifier" || node.kind === "condition" && config.branches) return ["branch"]
+  if (node.kind === "condition") return ["matches"]
+  if (node.kind === "list" && config.method === "combined") return ["result", "first_record", "last_record"]
+  if (node.kind === "output" && config.references) return Object.keys(config.references)
 }
 
 function ports(node: Workbench.Node) {
@@ -133,6 +242,12 @@ function validateNode(node: Workbench.Node) {
   if (Math.abs(node.x) > 20_000 || Math.abs(node.y) > 20_000) throw new Error("Node is outside the canvas")
   const config = node.config ?? {}
   const invalid = (message: string) => new Error(`${node.title}: ${message}`)
+  if (config.filmDelivery && (node.kind !== "agent" || config.filmDelivery.toleranceSeconds >= config.filmDelivery.seconds ||
+    [["movie", "video"], ["project", "string"], ["subtitles", "string"]].some(([name, type]) =>
+      !config.fields?.some(field => field.name === name && field.type === type && field.required))))
+    throw invalid("Film delivery requires an Agent with required movie (video), project and subtitles (string) outputs and tolerance below the requested duration")
+  if (config.filmDelivery && config.allowedTools?.some(name => !jianyingExportTools.includes(name)))
+    throw invalid("The Jianying export node only accepts scoped computer-control tools. Move shell and file preparation to an upstream node; bind project and subtitles in config.references, or create a new project directly in Jianying.")
   if ((node.description?.length ?? 0) > 2000) throw invalid("keep the node description under 2,000 characters")
   if (config.model !== undefined && (!config.model.trim() || config.model.length > 256)) throw invalid("enter a model ID")
   if (node.kind === "image-generation" || node.kind === "video-generation") {
@@ -160,7 +275,9 @@ function validateNode(node: Workbench.Node) {
     && !node.prompt.trim()) throw invalid("enter instructions or content")
   if (config.language && !(node.kind === "code" && ["javascript", "javascript-main", "python3"].includes(config.language) ||
     node.kind === "template" && ["template", "jinja2"].includes(config.language))) throw invalid("choose a language supported by this node")
-  if (node.kind === "code" && config.language !== "python3") new Script(`(function(inputs) {\n${node.prompt}\n})`)
+  if (node.kind === "code" && config.input && !reference.test(config.input))
+    throw invalid("config.input must be an upstream variable path such as n_start.story. Put runnable source code in node.prompt and bind named inputs in config.references. Use an Agent or Tool node for filesystem, network or desktop operations.")
+  if (node.kind === "code" && config.language !== "python3") checkJavaScriptInputs(node)
   if (node.kind === "http" && config.http) {
     if (!node.prompt.trim()) throw invalid("enter an HTTP(S) URL")
     if (Object.values(config.http.timeout ?? {}).some((seconds) => seconds < 1 || seconds > 600))
@@ -209,6 +326,10 @@ function validateNode(node: Workbench.Node) {
     throw invalid("configure a distinct name and at least one variable per aggregation group")
   if (node.kind === "tool" && (!config.tool || !/^[a-zA-Z][a-zA-Z0-9_-]{0,127}$/.test(config.tool)))
     throw invalid("enter the ID of an installed tool")
+  if (config.allowedTools !== undefined && (node.kind !== "agent" ||
+      config.allowedTools.some(id => !/^[a-zA-Z][a-zA-Z0-9_-]{0,127}$/.test(id)) ||
+      new Set(config.allowedTools.map(id => id.toLowerCase())).size !== config.allowedTools.length))
+    throw invalid("only Agent nodes can specify allowedTools; use distinct, exact tool IDs or an empty list for no tools")
   if (config.error === "default" && config.fallback === undefined) throw invalid("enter a JSON fallback value")
   if (node.kind === "condition" && config.error === "default") throw invalid("use an exception branch for condition errors")
   if (node.kind === "classifier" && config.error === "default" &&
@@ -227,6 +348,23 @@ function validateNode(node: Workbench.Node) {
     throw invalid("enter a JSON array for a membership comparison")
 }
 
+function checkJavaScriptInputs(node: Workbench.Node) {
+  const source = `function(inputs) { "use strict";\n${node.prompt}\n}`
+  new Script(`(${source})`)
+  const names = Object.keys(node.config?.references ?? {}).filter(name =>
+    /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && node.prompt.includes(name) &&
+    !(name in globalThis) && !["inputs", "arguments", "this", "true", "false", "null", "input", "args", "serialize"].includes(name))
+  if (!names.length) return
+  // Bun applies defines to free identifiers only, preserving local declarations,
+  // destructuring, property names, comments and strings without evaluating user code.
+  let marker = "__stodexUnboundInput"
+  while (node.prompt.includes(marker)) marker += "_"
+  const defines = Object.fromEntries(names.map((name, i) => [name, `${marker}.slot${i}_`]))
+  const checked = new Bun.Transpiler({ loader: "js", define: defines }).transformSync("export default " + source)
+  const unbound = names.filter(name => checked.includes(defines[name]))
+  if (unbound.length) throw new Error(`${node.title} (${node.id}): JavaScript input variables are properties of inputs. Replace ${unbound.map(name => `${name} with inputs.${name}`).join(", ")} or destructure them from inputs inside node.prompt.`)
+}
+
 export function compileWorkflow(item: Pick<Workbench.Item, "data" | "id" | "revision" | "description" | "title">, nodeID?: string) {
   if (item.data.kind !== "workflow") throw new Error("This item is not a workflow")
   const workflow = item.data
@@ -242,7 +380,7 @@ export function compileWorkflow(item: Pick<Workbench.Item, "data" | "id" | "revi
     `// Stodex visual workflow ${item.id}`,
     `// Revision: ${item.revision}`,
     `// Max concurrency: ${graph.settings?.maxConcurrency ?? 3}`,
-    `// Canvas: ${JSON.stringify({ itemID: item.id, revision: item.revision, title: item.title,
+    `// Canvas: ${JSON.stringify({ itemID: item.id, revision: item.revision, title: item.title, execution: step ? "node" : "graph",
       steps: plan.root?.flat().map((id) => ({ id, title: rootNodes.get(id)!.title })) })}`,
     `export const meta = ${JSON.stringify({ name, description: item.description.trim() || item.title })}`,
     // Literal JSON cannot add executable code or introduce an import.
@@ -262,9 +400,12 @@ export function canvasRunOrigin(source: string): Workbench.RunOrigin | undefined
   const header = canvasHeader.exec(source)
   if (!header) return
   const mode = header[4]
+  // Older compiler versions included the single-step flag only at the invocation site.
+  const legacy = / delay: __stodexVisualDelay \}, (true|false)\)\s*$/.exec(source)?.[1]
   const run: Workbench.RunOrigin = {
     itemID: header[2], revision: header[3],
     ...(mode === "draft" || mode === "published" ? { mode } : {}),
+    ...(legacy ? { execution: legacy === "true" ? "node" : "graph" } : {}),
   }
   const fields = /^\/\/ Max concurrency: [0-9]+\r?\n\/\/ Canvas: (.+)\r?\n/.exec(source.slice(header[0].length))?.[1]
   if (fields) {
@@ -273,6 +414,7 @@ export function canvasRunOrigin(source: string): Workbench.RunOrigin | undefined
       const origin = Schema.decodeUnknownOption(Workbench.RunOrigin)(data.value)
       if (origin._tag === "Some" && origin.value.itemID === run.itemID && origin.value.revision === run.revision)
         return { ...run, ...(origin.value.title ? { title: origin.value.title } : {}),
+          ...(origin.value.execution ? { execution: origin.value.execution } : {}),
           ...(origin.value.steps ? { steps: origin.value.steps } : {}) }
     }
   }

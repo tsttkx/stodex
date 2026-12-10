@@ -1,6 +1,7 @@
 import type { DesktopMenuAction } from "@stodex-ai/app/desktop-menu"
 import type { WslServersPlatform } from "@stodex-ai/app/wsl/types"
 import type { UpdaterState } from "@stodex-ai/app/updater"
+import type { StorageManagement } from "@stodex-ai/app/storage-management"
 export type {
   WslDistroProbe,
   WslInstalledDistro,
@@ -43,6 +44,8 @@ export type FatalRendererError = {
 }
 
 export type ElectronAPI = {
+  storageManagement: StorageManagement
+  downloadLibraryMedia: (url: string) => Promise<void>
   materialsStorage: (action: "status" | "choose" | "cancel", title?: string) => Promise<{ directory: string; pending?: string; error?: string }>
   killSidecar: () => Promise<void>
   installCli: () => Promise<string>

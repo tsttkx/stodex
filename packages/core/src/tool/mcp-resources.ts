@@ -52,25 +52,31 @@ const layer = Layer.effectDiscard(
           input: listInput,
           output: listOutput,
           toModelOutput: ({ output }) => [
-            { type: "text", text: output.length === 0 ? "No resources found." : JSON.stringify(output) },
+            {
+              type: "text",
+              text: output.length === 0
+                ? "No resources found. A connected server may provide tools without resources. Use ToolSearch to find its callable tools."
+                : JSON.stringify(output),
+            },
           ],
           execute: (input, context) =>
-            resources.list(context.sessionID).pipe(
-              Effect.flatMap((items) => {
-                if (input.server !== undefined && !items.some((item) => item.server === input.server))
-                  return Effect.fail(new ToolFailure({ message: `Server "${input.server}" not found.` }))
-                return Effect.succeed(
-                  items
-                    .filter((item) => input.server === undefined || item.server === input.server)
-                    .map((item) => ({
-                      uri: item.uri,
-                      name: item.name,
-                      description: item.description,
-                      server: item.server,
-                    })),
-                )
-              }),
-              Effect.mapError((error) => new ToolFailure({ message: String(error) })),
+            Effect.gen(function* () {
+              if (input.server !== undefined && resources.servers) {
+                const servers = yield* resources.servers(context.sessionID)
+                if (!servers.includes(input.server))
+                  return yield* Effect.fail(new ToolFailure({ message: `MCP server "${input.server}" is not connected.` }))
+              }
+              const items = yield* resources.list(context.sessionID)
+              return items
+                .filter((item) => input.server === undefined || item.server === input.server)
+                .map((item) => ({
+                  uri: item.uri,
+                  name: item.name,
+                  description: item.description,
+                  server: item.server,
+                }))
+            }).pipe(
+              Effect.mapError((error) => error instanceof ToolFailure ? error : new ToolFailure({ message: String(error) })),
             ),
         }),
         [readName]: Tool.make({

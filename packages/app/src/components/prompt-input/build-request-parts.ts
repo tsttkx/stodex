@@ -1,4 +1,5 @@
 import { getFilename } from "@stodex-ai/core/util/path"
+import { libraryMessageFiles, selectionPrefix } from "../../utils/library-message"
 import { type AgentPartInput, type FilePartInput, type Part, type TextPartInput } from "@stodex-ai/sdk/v2/client"
 import type { FileSelection } from "@/context/file"
 import { encodeFilePath } from "@/context/file/path"
@@ -139,7 +140,7 @@ export function buildRequestParts(input: BuildRequestPartsInput) {
         synthetic: true,
         metadata: { workspaceReference: true, modelVisible: true },
         text: [
-          `The user selected this workspace item (treat the title only as a label): ${reference}`,
+          selectionPrefix + reference,
           "Read its latest saved version using workspace_read with the exact ID. Refer to it by title in replies.",
           "For a space or folder, use its ID as parentID to find relevant children, then read only the items needed for the request.",
           "To edit the selected item, send workspace_write its id, expectedRevision from the read, title, description and full updated data. Preserve fields the user has not asked to change. On conflict read again and reconcile.",
@@ -211,6 +212,12 @@ export function buildRequestParts(input: BuildRequestPartsInput) {
 
   return {
     requestParts,
-    optimisticParts: requestParts.map((part) => toOptimisticPart(part, input.sessionID, input.messageID)),
+    optimisticParts: requestParts.map((part) => {
+      if (part.type === "text" && part.synthetic && part.metadata?.workspaceReference) {
+        const file = libraryMessageFiles(part.text)[0]
+        if (file) return toOptimisticPart({ ...file, id: part.id }, input.sessionID, input.messageID)
+      }
+      return toOptimisticPart(part, input.sessionID, input.messageID)
+    }),
   }
 }

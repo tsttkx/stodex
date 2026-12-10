@@ -4,9 +4,10 @@ import { useDialogContext } from "@kobalte/core/dialog"
 import { createEffect, For, onCleanup, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useQuery } from "@tanstack/solid-query"
-import { Button } from "@stodex-ai/ui/button"
+import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
-import { Dialog } from "@stodex-ai/ui/dialog"
+import { Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle } from "@stodex-ai/ui/v2/dialog-v2"
+import { TextInputV2 } from "@stodex-ai/ui/v2/text-input-v2"
 import { Icon } from "@stodex-ai/ui/v2/icon"
 import { MenuV2 } from "@stodex-ai/ui/v2/menu-v2"
 import type { ServerCtx } from "@/context/global"
@@ -18,6 +19,7 @@ import { formatServerError } from "@/utils/server-errors"
 import { fileManagerApp } from "@/utils/file-manager"
 import { showToast } from "@/utils/toast"
 import { WebLoading } from "./web-loading"
+import "./management-dialog.css"
 
 export function WebProjectActions(props: {
   anchor: () => HTMLButtonElement
@@ -246,28 +248,33 @@ function NewSection(props: { onSave: (name: string) => void }) {
   const modal = useDialogContext()
   const [state, setState] = createStore({ name: "" })
   return (
-    <Dialog title={language.t("web.project.newSection")}>
-      <form class="flex flex-col gap-4 px-5 pb-5" onSubmit={(event) => {
+    <Dialog fit class="management-dialog-v2">
+      <DialogHeader closeLabel={language.t("common.close")}>
+        <DialogTitle>{language.t("web.project.newSection")}</DialogTitle>
+      </DialogHeader>
+      <form class="management-dialog-form" onSubmit={(event) => {
         event.preventDefault()
         const name = state.name.trim()
         if (!name) return
         props.onSave(name)
         modal.close()
       }}>
-        <label class="flex flex-col gap-2">
+        <DialogBody class="management-dialog-content">
+        <label class="management-dialog-field">
           {language.t("web.project.sectionName")}
-          <input
+          <TextInputV2
             autofocus
-            class="rounded-lg border border-border-base px-3 py-2"
+            appearance="large"
             value={state.name}
             maxLength={48}
             onInput={(event) => setState("name", event.currentTarget.value)}
           />
         </label>
-        <div class="flex justify-end gap-2">
-          <Button type="button" variant="secondary" onClick={() => modal.close()}>{language.t("common.cancel")}</Button>
-          <Button type="submit" disabled={!state.name.trim()}>{language.t("common.save")}</Button>
-        </div>
+        </DialogBody>
+        <DialogFooter>
+          <ButtonV2 type="button" variant="neutral" onClick={() => modal.close()}>{language.t("common.cancel")}</ButtonV2>
+          <ButtonV2 type="submit" variant="contrast" disabled={!state.name.trim()}>{language.t("common.save")}</ButtonV2>
+        </DialogFooter>
       </form>
     </Dialog>
   )
@@ -278,24 +285,27 @@ function ArchiveProject(props: { name: string; onArchive: () => Promise<void> })
   const modal = useDialogContext()
   const [state, setState] = createStore({ busy: false, error: "" })
   return (
-    <Dialog title={language.t("web.project.archiveChats")}>
-      <div class="flex flex-col gap-4 px-5 pb-5">
+    <Dialog fit class="management-dialog-v2">
+      <DialogHeader closeLabel={language.t("common.close")}>
+        <DialogTitle>{language.t("web.project.archiveChats")}</DialogTitle>
+      </DialogHeader>
+      <DialogBody class="management-dialog-content">
         <p>{language.t("web.project.archiveConfirm", { name: props.name })}</p>
         <Show when={state.error}><p role="alert">{state.error}</p></Show>
-        <div class="flex justify-end gap-2">
-          <Button type="button" variant="secondary" disabled={state.busy} onClick={() => modal.close()}>
+      </DialogBody>
+        <DialogFooter>
+          <ButtonV2 type="button" variant="neutral" disabled={state.busy} onClick={() => modal.close()}>
             {language.t("common.cancel")}
-          </Button>
-          <Button type="button" disabled={state.busy} onClick={() => {
+          </ButtonV2>
+          <ButtonV2 type="button" variant="contrast" disabled={state.busy} onClick={() => {
             setState({ busy: true, error: "" })
             void props.onArchive().then(() => modal.close()).catch((error: unknown) => {
               setState("error", formatServerError(error, language.t))
             }).finally(() => setState("busy", false))
           }}>
             {state.busy ? <WebLoading /> : language.t("common.archive")}
-          </Button>
-        </div>
-      </div>
+          </ButtonV2>
+        </DialogFooter>
     </Dialog>
   )
 }

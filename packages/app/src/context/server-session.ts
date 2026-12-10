@@ -46,6 +46,8 @@ type MessagePage = {
   part: { id: string; part: Part[] }[]
   cursor?: string
   complete: boolean
+  tailContext?: string
+  windows: { newestFirst: string[]; more: boolean }[]
 }
 
 // Most markers describe the current HTTP attempt; deltaParts persists non-durable stream state across retries.
@@ -231,6 +233,8 @@ export function createServerSession(
   const infoSeen = new Set<string>()
   const pinned = new Map<string, number>()
   const generations = new Map<string, object>()
+  // The cursor of the last head read is independent of how far back the user paged.
+  const heads = new Map<string, Pick<MessagePage, "windows" | "cursor">>()
   const generation = (sessionID: string) => {
     const current = generations.get(sessionID)
     if (current) return current
@@ -243,6 +247,7 @@ export function createServerSession(
     cursor: {} as Record<string, string | undefined>,
     complete: {} as Record<string, boolean | undefined>,
     reachedStart: {} as Record<string, boolean | undefined>,
+    tailContext: {} as Record<string, string | undefined>,
     loading: {} as Record<string, boolean | undefined>,
     at: {} as Record<string, number | undefined>,
   })
@@ -503,6 +508,7 @@ export function createServerSession(
     sessionIDs.forEach((sessionID) => {
       data.message[sessionID]?.forEach((message) => streamFragments.delete(message.id))
       generations.delete(sessionID)
+      heads.delete(sessionID)
       clearOptimistic(sessionID)
       requests.delete(sessionID)
       inflight.delete(sessionID)
@@ -531,6 +537,7 @@ export function createServerSession(
           delete draft.cursor[sessionID]
           delete draft.complete[sessionID]
           delete draft.reachedStart[sessionID]
+          delete draft.tailContext[sessionID]
           delete draft.loading[sessionID]
           delete draft.at[sessionID]
         }
@@ -568,13 +575,13 @@ export function createServerSession(
       ),
     )
 
-  const fetchMessages = async (sessionID: string, size: HistoryPageSize, before?: string, onAttempt?: () => void) => {
+  const fetchMessages = async (sessionID: string, size: HistoryPageSize, before?: string, onAttempt?: () => void, tail = false) => {
     const limit = size === "previous-turn" ? 8 : size
     if (options?.v2) {
       const page = await (options.retry ?? retry)(async () => {
         onAttempt?.()
         return loadSessionV2Page(client, await resolve(sessionID), limit, before, undefined,
-          size === "previous-turn" ? "previous-turn" : "transcript")
+          size === "previous-turn" ? "previous-turn" : tail ? "tail" : "transcript")
       })
       batch(() => {
         page.items.forEach((item) => {
@@ -611,6 +618,8 @@ export function createServerSession(
         part: page.items.map((item) => ({ id: item.info.id, part: item.parts.toSorted((a, b) => cmp(a.id, b.id)) })),
         cursor: page.cursor,
         complete: !page.cursor,
+        tailContext: page.tailContext,
+        windows: page.windows,
       }
     }
     const response = await (options?.retry ?? retry)(() => {
@@ -626,6 +635,7 @@ export function createServerSession(
       })),
       cursor: response.response.headers.get("x-next-cursor") ?? undefined,
       complete: !response.response.headers.get("x-next-cursor"),
+      windows: [{ newestFirst: items.map(item => item.info.id).reverse(), more: !!response.response.headers.get("x-next-cursor") }],
     }
   }
 
@@ -670,6 +680,10 @@ export function createServerSession(
         : message
     })
     setData("message", sessionID, reconcile(next, { key: "id" }))
+    // Solid's server-side reconcile deletes trailing keys without truncating
+    // arrays. A later prepend must see exactly the same dense list as the UI.
+    if (data.message[sessionID]?.length !== next.length)
+      setData("message", sessionID, produce(rows => { rows.length = next.length }))
     setData(
       produce((draft) => {
         for (const message of dropped) deleteMessageParts(draft, message.id)
@@ -768,6 +782,7 @@ export function createServerSession(
     load: MessageLoadState | undefined,
     preserveUnfetched: boolean | ((message: Message) => boolean),
     cleanupOrphans: boolean,
+    retainCursor: boolean,
   ) => {
     const merged = mergeOptimisticPage(page, [...(optimistic.get(sessionID)?.values() ?? [])])
     merged.observed.forEach((item) => {
@@ -810,14 +825,16 @@ export function createServerSession(
         orphanParts.delete(sessionID)
       }
       setMeta("limit", sessionID, messages.length)
-      setMeta("cursor", sessionID, merged.cursor)
-      setMeta("complete", sessionID, merged.complete)
+      if (!retainCursor) {
+        setMeta("cursor", sessionID, merged.cursor)
+        setMeta("complete", sessionID, merged.complete)
+      }
       if (merged.complete) setMeta("reachedStart", sessionID, true)
       if (cleanupOrphans) setMeta("at", sessionID, Date.now())
     })
   }
 
-  const loadMessagePage = async (sessionID: string, limit: HistoryPageSize, before?: string, mode?: "replace" | "prepend") => {
+  const loadMessagePage = async (sessionID: string, limit: HistoryPageSize, before?: string, mode?: "refresh" | "prepend" | "tail") => {
     if (meta.loading[sessionID]) return
     const active = generation(sessionID)
     const load: MessageLoadState = {
@@ -836,7 +853,8 @@ export function createServerSession(
     setMeta("loading", sessionID, true)
     let applied = false
     try {
-      const page = await fetchMessages(sessionID, limit, before, () => resetMessageLoad(sessionID, load))
+      const tail = mode === "tail" || (mode === "refresh" && meta.limit[sessionID] === undefined)
+      const page = await fetchMessages(sessionID, limit, before, () => resetMessageLoad(sessionID, load), tail)
       const first = page.session.reduce<Message | undefined>(
         (oldest, message) => (!oldest || cmpMessage(message, oldest) < 0 ? message : oldest),
         undefined,
@@ -888,15 +906,36 @@ export function createServerSession(
                 parents.map((parent) => ({ id: parent.message.id, part: parent.parts })),
               ),
             }
-      const preserveUnfetched =
-        mode === "prepend" || (!result.complete && (!first || ((message: Message) => cmpMessage(message, first) < 0)))
+      const previous = heads.get(sessionID)
+      const refresh = mode === "refresh" && previous && !result.complete
+        ? compareHeadWindows(previous, page)
+        : undefined
+      const preserveUnfetched = refresh
+        ? (message: Message) => refresh.connected && !refresh.removed.has(message.id)
+        : mode === "prepend" || (!result.complete && (!first || ((message: Message) => cmpMessage(message, first) < 0)))
+      if (refresh && !refresh.connected) setMeta("reachedStart", sessionID, false)
       applyMessagePage(
         sessionID,
         result,
         messageLoads.get(sessionID) === load ? load : undefined,
         preserveUnfetched,
         mode !== "prepend",
+        !!refresh?.connected && previous?.cursor === page.cursor,
       )
+      if (mode !== "prepend") heads.set(sessionID, { windows: page.windows, cursor: page.cursor })
+      if (mode === "prepend" && meta.tailContext[sessionID] && previous && previous.cursor === before) {
+        // This fills the middle of the initial head. Keep those identities in
+        // its revision window so a later refresh observes deletions there too.
+        heads.set(sessionID, {
+          windows: page.windows.map((window, index) => ({
+            newestFirst: [...new Set([...previous.windows[index].newestFirst, ...window.newestFirst])],
+            more: window.more,
+          })),
+          cursor: page.cursor,
+        })
+      }
+      if (mode !== "prepend" || page.complete || page.session.some(item => item.id === meta.tailContext[sessionID]))
+        setMeta("tailContext", sessionID, page.tailContext)
       applied = true
     } finally {
       if (!applied && generations.get(sessionID) === active && messageLoads.get(sessionID) === load) {
@@ -916,7 +955,7 @@ export function createServerSession(
     sessionID: string,
     limit: HistoryPageSize,
     before?: string,
-    mode?: "replace" | "prepend",
+    mode?: "refresh" | "prepend" | "tail",
   ): Promise<void> => {
     const pending = messageRequests.get(sessionID)
     if (pending && mode !== "prepend") {
@@ -931,7 +970,7 @@ export function createServerSession(
     return runInflight(messageRequests, sessionID, () => loadMessagePage(sessionID, limit, before, mode))
   }
 
-  const syncHead = (sessionID: string, options?: { force?: boolean; messageLimit?: number }) => {
+  const syncHead = (sessionID: string, options?: { force?: boolean; messageLimit?: number; preferCache?: boolean }) => {
     return runInflight(inflight, sessionID, async () => {
       const cached = data.message[sessionID] !== undefined && meta.limit[sessionID] !== undefined
       if (cached && data.info[sessionID] && !options?.force) return
@@ -939,16 +978,21 @@ export function createServerSession(
         resolve(sessionID, options),
         cached && !options?.force
           ? Promise.resolve()
-          : loadMessages(sessionID, options?.messageLimit ?? (meta.limit[sessionID] || initialMessagePageSize)),
+          : loadMessages(sessionID, options?.messageLimit ?? (meta.limit[sessionID] || initialMessagePageSize),
+            undefined, !cached && options?.preferCache ? "tail" : undefined),
       ])
     })
   }
 
   // Callers track their selection, not the cache reads performed by this command.
   // Keep execution synchronous so SSE tracking is installed before returning.
-  const sync = (sessionID: string, options?: { force?: boolean; messageLimit?: number }): Promise<void> =>
+  const sync = (sessionID: string, options?: { force?: boolean; messageLimit?: number; preferCache?: boolean }): Promise<void> =>
     untrack(() => {
       touch(sessionID)
+      // Navigation can paint a usable cached transcript while an SSE repair or
+      // refresh is pending. Explicit synchronization still joins the in-flight read.
+      if (options?.preferCache && !options.force && meta.limit[sessionID] !== undefined && data.info[sessionID])
+        return Promise.resolve()
       // Status is independent of directory/model initialization. An existing
       // runner must remain stoppable even before its first message is available.
       if (requestsV2.enabled && data.message[sessionID] === undefined)
@@ -999,7 +1043,7 @@ export function createServerSession(
       (meta.complete[sessionID] || (data.message[sessionID]?.length ?? 0) >= limit)
     )
       return
-    await runInflight(inflight, sessionID, () => loadMessages(sessionID, limit))
+    await runInflight(inflight, sessionID, () => loadMessages(sessionID, limit, undefined, "refresh"))
   }
 
   const eventSessionID = (event: { type: string; properties?: unknown }) => {
@@ -1534,12 +1578,20 @@ export function createServerSession(
       },
     },
     sync,
+    refreshHead(sessionID: string) {
+      return untrack(() => runInflight(inflight, sessionID, async () => {
+        await Promise.all([
+          resolve(sessionID, { force: true }),
+          loadMessages(sessionID, initialMessagePageSize, undefined, "refresh"),
+        ])
+      }))
+    },
     prefetch,
-    shouldPrefetch(sessionID: string, limit: number) {
+    shouldPrefetch(sessionID: string, limit = initialMessagePageSize) {
       if (data.message[sessionID] === undefined) return true
       if (Date.now() - (meta.at[sessionID] ?? 0) > 15_000) return true
       if (meta.complete[sessionID]) return false
-      return (meta.limit[sessionID] ?? 0) <= limit
+      return (meta.limit[sessionID] ?? 0) < limit
     },
     fresh(sessionID: string, ttl: number) {
       return Date.now() - (meta.at[sessionID] ?? 0) <= ttl
@@ -1629,6 +1681,7 @@ export function createServerSession(
       })
     },
     history: {
+      partialTurn: (sessionID: string) => !!meta.tailContext[sessionID],
       cursor: (sessionID: string) => meta.cursor[sessionID],
       reachedStart: (sessionID: string) => meta.reachedStart[sessionID] === true,
       more: (sessionID: string) =>
@@ -1640,7 +1693,7 @@ export function createServerSession(
       async loadMore(sessionID: string, count: HistoryPageSize = historyMessagePageSize) {
         touch(sessionID)
         if (meta.loading[sessionID] || meta.complete[sessionID] || !meta.cursor[sessionID]) return
-        await loadMessages(sessionID, count, meta.cursor[sessionID], "prepend")
+        await loadMessages(sessionID, meta.tailContext[sessionID] ? "previous-turn" : count, meta.cursor[sessionID], "prepend")
       },
     },
     evict(sessionID: string) {
@@ -1662,3 +1715,22 @@ export function createServerSession(
 }
 
 export type ServerSession = ReturnType<typeof createServerSession>
+
+// Compare each transport in its own pagination order. Native sequence order can
+// differ from admission timestamps, and an overlap in legacy data says nothing
+// about a gap in the native stream. Reopen a disjoint window from its new cursor.
+function compareHeadWindows(previous: Pick<MessagePage, "windows" | "cursor">, page: MessagePage) {
+  const removed = new Set<string>()
+  const connected = page.windows.every((window, index) => {
+    const prior = previous.windows[index]
+    const received = new Set(window.newestFirst)
+    const through = !window.more || previous.cursor === page.cursor
+      ? prior.newestFirst.length - 1
+      : prior.newestFirst.findLastIndex(id => received.has(id))
+    if (window.more && through < 0 || !window.more && prior.more) return false
+    for (const id of prior.newestFirst.slice(0, through + 1))
+      if (!received.has(id)) removed.add(id)
+    return true
+  })
+  return { connected, removed }
+}

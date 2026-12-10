@@ -1,6 +1,6 @@
 import { DisclosurePanel } from "@/components/disclosure-panel"
 import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
-import { createMemo, createUniqueId, onCleanup, Show } from "solid-js"
+import { createMemo, createUniqueId, lazy, onCleanup, Show, Suspense } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Icon } from "@stodex-ai/ui/icon"
 import { IconButtonV2 } from "@stodex-ai/ui/v2/icon-button-v2"
@@ -10,10 +10,20 @@ import type { webTaskNotification } from "@/utils/web-task-notification"
 import { extractTag } from "@stodex-ai/schema/task-notification-display"
 import { useLanguage } from "@/context/language"
 import { Markdown } from "@stodex-ai/session-ui/markdown"
+import { formatJsonOutput } from "@stodex-ai/session-ui/json-output"
 import { formatWorkflowNotification } from "@stodex-ai/schema/workflow-notification-format"
 import { webAgentNotice } from "@/utils/web-activity"
 import { WebSubagentIcon } from "./web-subagent-icon"
 import { WebAgentActivityLine } from "./web-agent-activity-line"
+import { useSDK } from "@/context/sdk"
+import type { mediaResults } from "./workbench/workflow-media"
+
+const WorkflowMediaGallery = lazy(() => import("./workbench/workflow-media-gallery").then(module => ({ default: module.WorkflowMediaGallery })))
+
+function DeliveryMedia(props: { directory?: string; result: ReturnType<typeof mediaResults> }) {
+  const sdk = useSDK()
+  return <Suspense><WorkflowMediaGallery directory={props.directory ?? sdk().directory} result={props.result} /></Suspense>
+}
 
 const notificationGlyphs = {
   completed: "circle-check", failed: "circle-x", stopped: "circle-stop", killed: "circle-stop",
@@ -29,6 +39,7 @@ export function WebTaskNotification(props: {
   const [state, setState] = createStore({ copied: false, expanded: false })
   const detailID = createUniqueId()
   const agent = () => webAgentNotice(props.notification)
+  const canvas = () => props.notification.canvas
   const shell = createMemo(() => {
     const notice = props.notification
     if (!extractTag(notice.text, "task-id")?.startsWith("job_") && extractTag(notice.text, "task-type") !== "local_shell") return
@@ -36,6 +47,8 @@ export function WebTaskNotification(props: {
     if (match?.[2] === notice.status) return { title: match[1], code: match[3] }
   })
   const summary = () => {
+    const title = canvas()?.title
+    if (title) return title
     const sender = props.notification.agentMessage
     if (sender) return [sender.name, sender.summary?.trim()].filter(Boolean).join(" · ")
     return agent() ? `${agent()!.name} ${status().text}` : shell()?.title ?? props.notification.summary.split("\n")[0]
@@ -61,9 +74,17 @@ export function WebTaskNotification(props: {
       ? formatWorkflowNotification(detail())
       : detail(),
   )
-  // Plain logs/XML remain literal. Structured reports use the shared sanitized
-  // Markdown renderer, mounted only while their disclosure is open.
-  const markdown = () => /(^|\n)(?:#{1,6}\s|```|~~~|\s*\|.*\||[-*]\s|\d+\.\s)|\*\*[^*\n]+\*\*/.test(formatted())
+  // Retain the rendered form during the disclosure's closing animation.
+  const json = createMemo<ReturnType<typeof formatJsonOutput>>(previous =>
+    state.expanded ? formatJsonOutput(detail()) : previous,
+  )
+  // Test JSON before Markdown: strings inside a JSON result may contain Markdown
+  // syntax that must remain literal. Closed notices do not format or mount code.
+  const markdown = () => json()?.markdown ?? (
+    /(^|\n)(?:#{1,6}\s|```|~~~|\s*\|.*\||[-*]\s|\d+\.\s)|\*\*[^*\n]+\*\*/.test(formatted())
+      ? formatted()
+      : undefined
+  )
   const status = () => {
     if (props.notification.status === "completed")
       return { icon: "check", text: language.t("web.workflow.status.completed") } as const
@@ -150,12 +171,15 @@ export function WebTaskNotification(props: {
                 }}
               />
             </div>
+            <Show when={canvas()?.result.files.size ? canvas() : undefined}>{delivery =>
+              <DeliveryMedia directory={delivery().directory} result={delivery().result} />
+            }</Show>
             <DisclosurePanel id={detailID} open={state.expanded}>
               <div data-slot="notification-detail">
-                <Show when={markdown()} fallback={<pre data-scrollable>{detail()}</pre>}>
-                  <div data-scrollable data-slot="notification-markdown">
-                    <Markdown text={formatted()} />
-                  </div>
+                <Show when={markdown()} fallback={<pre data-scrollable tabIndex={0}>{detail()}</pre>}>
+                  {content => <div data-scrollable data-slot="notification-markdown" data-format={json() ? "json" : undefined}>
+                    <Markdown text={content()} />
+                  </div>}
                 </Show>
               </div>
             </DisclosurePanel>

@@ -1,14 +1,15 @@
-import { onCleanup } from "solid-js"
+import { onCleanup, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useParams } from "@solidjs/router"
 import { Button } from "@stodex-ai/ui/button"
 import { useLanguage } from "@/context/language"
 import { useSDK } from "@/context/sdk"
+import { ComposerPermissionControl } from "@/components/prompt-input/composer-permission-control"
 import { ScopedKey } from "@/utils/server-scope"
 import { showToast } from "@/utils/toast"
 import { webSessionRuntime } from "@/utils/web-session-runtime"
 
-export function WebRequestStop() {
+export function WebRequestStop(props: { workflowRequest?: string }) {
   const params = useParams()
   const sdk = useSDK()
   const language = useLanguage()
@@ -44,7 +45,10 @@ export function WebRequestStop() {
   }
 
   return (
-    <div data-component="web-request-stop" class="flex justify-end py-2">
+    <div data-component="web-request-stop" class="flex items-center justify-end gap-2 py-2">
+      <Show when={props.workflowRequest && props.workflowRequest === params.id}>
+        <div class="mr-auto"><ComposerPermissionControl sessionID={params.id} /></div>
+      </Show>
       <Button
         type="button"
         variant="secondary"

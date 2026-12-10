@@ -11,6 +11,7 @@ import {
   createResource,
   createUniqueId,
   For,
+  Index,
   Show,
 } from "solid-js"
 import { useQuery } from "@tanstack/solid-query"
@@ -753,30 +754,51 @@ function WebReviewFileIcon(props: { file: string }) {
 function WebReviewFile(props: ReviewPanelV2Props & { diff: RenderDiff; overflow: "wrap" | "scroll" }) {
   const sdk = useSDK()
   const language = useLanguage()
+  const params = useParams()
+  // Streaming unrelated parts can rebuild the same patches. Keep the viewer and
+  // its highlighting/selection alive unless the displayed revisions change.
+  const revision = createMemo(() => props.diff, undefined, { equals: sameReviewDiff })
+  const owner = () => JSON.stringify([sdk().scope, sdk().directory, params.id, props.mode, revision().file])
   const source = createMemo(() => {
-    if (!props.loadDiff || !reviewDiffNeedsLoad(props.diff)) return
-    return { diff: props.diff, version: props.diffVersion, load: props.loadDiff }
+    if (!props.loadDiff || !reviewDiffNeedsLoad(revision())) return
+    return { diff: revision(), version: props.diffVersion, load: props.loadDiff, owner: owner() }
   })
-  const [loaded, { refetch }] = createResource(source, async (source) => ({
-    source: source.diff,
-    version: source.version,
-    value: await source.load(source.diff.file, source.version).catch(() => undefined),
-  }))
-  const diff = () => {
-    if (!source()) return props.diff
-    if (loaded.state !== "ready") return
-    const result = loaded()
-    if (result?.source === props.diff && result.version === props.diffVersion) return result.value
-  }
+  const [loaded, { refetch }] = createResource(source, async (source) => {
+    const result = await source.load(source.diff.file, source.version).catch(() => undefined)
+    return { source, value: result?.file === source.diff.file ? result : undefined }
+  })
+  // The first lazy read can follow an already visible inline patch. Reading
+  // latest while still pending would suspend that viewer and reset its scroll.
+  const result = () => loaded.state === "ready" || loaded.state === "refreshing" ? loaded.latest : undefined
+  const displayed = createMemo<{ owner: string; value: RenderDiff } | undefined>((previous) => {
+    // A failed refresh must not remove the last good preview or clamp its scroll.
+    // Include inline patches when a growing file starts requiring a separate read.
+    const current = result()
+    const value = !source() ? revision() : current?.source === source() ? current?.value : undefined
+    if (value) return { owner: owner(), value }
+    if (previous?.owner === owner()) return previous
+  })
+  const diff = () => displayed()?.value
+  const failed = () => !!source() && result()?.source === source() && !result()?.value
   return (
     <Show
-      when={!loaded.loading}
+      when={!!diff() || !loaded.loading}
       fallback={
         <p>
           <WebLoading fill />
         </p>
       }
     >
+      <Show when={diff() && failed()}>
+        <div class="web-review-refresh-notice">
+          <p class="web-review-error" role="status">
+            {language.t("web.review.refreshFailed")}{" "}
+            <button type="button" disabled={loaded.loading} onClick={() => void refetch()}>
+              {language.t("web.settings.retry")}
+            </button>
+          </p>
+        </div>
+      </Show>
       <Show
         when={diff()}
         fallback={
@@ -786,7 +808,7 @@ function WebReviewFile(props: ReviewPanelV2Props & { diff: RenderDiff; overflow:
         }
       >
         {(diff) => (
-          <For each={diff().edits ?? [diff()]}>
+          <Index each={diff().edits ?? [diff()]}>
             {(edit) => (
               <div
                 classList={{ "web-review-edit": !!diff().edits }}
@@ -794,7 +816,7 @@ function WebReviewFile(props: ReviewPanelV2Props & { diff: RenderDiff; overflow:
               >
                 <SessionReviewFilePreviewV2
                   file={props.diff.file}
-                  diff={edit}
+                  diff={edit()}
                   diffStyle={props.diffStyle}
                   overflow={props.overflow}
                   expandMode={props.state.expandMode()}
@@ -814,10 +836,20 @@ function WebReviewFile(props: ReviewPanelV2Props & { diff: RenderDiff; overflow:
                 />
               </div>
             )}
-          </For>
+          </Index>
         )}
       </Show>
     </Show>
   )
+}
+
+function sameReviewDiff(left: RenderDiff | undefined, right: RenderDiff): boolean {
+  if (!left) return false
+  return left.file === right.file && left.patch === right.patch &&
+    left.additions === right.additions && left.deletions === right.deletions && left.status === right.status &&
+    ("before" in left ? left.before : undefined) === ("before" in right ? right.before : undefined) &&
+    ("after" in left ? left.after : undefined) === ("after" in right ? right.after : undefined) &&
+    (left.edits?.length ?? 0) === (right.edits?.length ?? 0) &&
+    (left.edits ?? []).every((edit, index) => sameReviewDiff(edit, right.edits![index]))
 }
 import { DisclosurePanel } from "@/components/disclosure-panel"

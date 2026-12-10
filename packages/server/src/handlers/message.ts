@@ -38,15 +38,7 @@ export const MessageHandler = HttpApiBuilder.group(Api, "server.message", (handl
           catch: () => new InvalidCursorError({ message: "Invalid cursor" }),
         })
         const order = decoded?.order ?? ctx.query.order ?? "desc"
-        const messages = yield* session
-          .messages({
-            sessionID: ctx.params.sessionID,
-            limit: ctx.query.promptLimit ?? ctx.query.limit ?? DefaultMessagesLimit,
-            order,
-            assistantContent: ctx.query.assistantContent,
-            boundary: ctx.query.promptLimit === undefined ? undefined : "prompt",
-            cursor: decoded ? { id: decoded.id, direction: decoded.direction } : undefined,
-          })
+        const read = (input: Parameters<typeof session.messages>[0]) => session.messages(input)
           .pipe(
             Effect.catchTag("Session.NotFoundError", (error) =>
               Effect.fail(
@@ -68,10 +60,30 @@ export const MessageHandler = HttpApiBuilder.group(Api, "server.message", (handl
               )
             }),
           )
+        const tail = ctx.query.assistantContent === "tail" && !decoded && order === "desc"
+        const messages = yield* read({
+          sessionID: ctx.params.sessionID,
+          limit: tail ? Math.min(ctx.query.limit ?? 2, 2) : ctx.query.promptLimit ?? ctx.query.limit ?? DefaultMessagesLimit,
+          order,
+          assistantContent: ctx.query.assistantContent === "text" ? "text" : undefined,
+          boundary: !tail && ctx.query.promptLimit !== undefined ? "prompt" : undefined,
+          cursor: decoded ? { id: decoded.id, direction: decoded.direction } : undefined,
+        })
         const first = messages[0]
         const last = messages.at(-1)
+        const context = tail && last && last.type !== "user" && last.type !== "shell" &&
+          !(last.type === "synthetic" && last.metadata?.displayRole === "user")
+          ? yield* read({
+              sessionID: ctx.params.sessionID,
+              order: "desc",
+              limit: 1,
+              boundary: "previous-prompt",
+              cursor: { id: last.id, direction: "next" },
+            })
+          : undefined
         return {
-          data: messages,
+          ...(tail || ctx.query.assistantContent === "display" ? displayMessages(messages) : { data: messages }),
+          ...(context?.[0] ? { promptContext: context[0] } : {}),
           cursor: {
             previous: first ? cursor.encode(first, order, "previous") : undefined,
             next: last ? cursor.encode(last, order, "next") : undefined,
@@ -81,3 +93,29 @@ export const MessageHandler = HttpApiBuilder.group(Api, "server.message", (handl
     )
   }),
 )
+
+// A read can contain the same image in the model attachment and its structured
+// result. Keep one copy on the wire. The source history and provider context
+// retain both, including when the message is still active.
+function displayMessages(messages: readonly SessionMessage.Message[]) {
+  const imageCopies: { messageID: SessionMessage.ID; block: number; file: number }[] = []
+  const data = messages.map(message => {
+    if (message.type !== "assistant") return message
+    const before = imageCopies.length
+    const content = message.content.map((part, block) => {
+      if (part.type !== "tool" || part.name.toLowerCase() !== "read" || part.state.status !== "completed") return part
+      const structured = part.state.structured
+      if (structured.encoding !== "base64" || typeof structured.content !== "string" || structured.content.length < 4096 ||
+        typeof structured.mime !== "string" || !structured.mime.startsWith("image/")) return part
+      const base64 = structured.content
+      const prefix = `data:${structured.mime};base64,`
+      const file = part.state.content.findIndex(item => item.type === "file" && item.mime === structured.mime &&
+        item.uri.length === prefix.length + base64.length && item.uri.startsWith(prefix) && item.uri.startsWith(base64, prefix.length))
+      if (file < 0) return part
+      imageCopies.push({ messageID: message.id, block, file })
+      return { ...part, state: { ...part.state, structured: { ...structured, content: "" } } }
+    })
+    return imageCopies.length === before ? message : { ...message, content }
+  })
+  return { data, ...(imageCopies.length ? { imageCopies } : {}) }
+}

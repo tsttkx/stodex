@@ -25,11 +25,12 @@ export const DynamicWorkflowRunProgress = Schema.Struct({
   hostSessionID: Schema.optional(Schema.String),
   workflowName: Schema.String,
   canvas: Schema.optional(Workbench.RunOrigin),
+  archive: Schema.optional(Workbench.OutputArchive),
   status: Schema.Literals(["running", "completed", "failed", "killed"]),
   paused: Schema.optional(Schema.Boolean),
   phases: Schema.Array(Schema.Struct({
     title: Schema.String,
-    status: Schema.Literals(["running", "done"]),
+    status: Schema.Literals(["running", "done", "killed"]),
   })),
   declaredPhases: Schema.Array(Schema.String),
   currentPhase: Schema.NullOr(Schema.String),

@@ -524,7 +524,7 @@ function preserve(viewer: Viewer) {
   const high = viewer.container.getBoundingClientRect().height
   if (!high) return () => {}
 
-  const top = viewer.wrapper.getBoundingClientRect().top - root.getBoundingClientRect().top
+  const top = viewer.wrapper.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop
   const prev = viewer.container.style.minHeight
   viewer.container.style.minHeight = `${Math.ceil(high)}px`
 
@@ -534,7 +534,9 @@ function preserve(viewer: Viewer) {
     done = true
     viewer.container.style.minHeight = prev
 
-    const next = viewer.wrapper.getBoundingClientRect().top - root.getBoundingClientRect().top
+    // Scrolling during asynchronous highlighting is user intent, not a layout
+    // shift. Compare document offsets so completion cannot undo that scroll.
+    const next = viewer.wrapper.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop
     const delta = next - top
     if (delta) root.scrollTop += delta
   }

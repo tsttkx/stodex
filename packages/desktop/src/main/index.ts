@@ -43,6 +43,7 @@ import { registerWslIpcHandlers } from "./wsl/ipc"
 import { spawnWslSidecar } from "./wsl/sidecar"
 import { migrate } from "./migrate"
 import { cancelMaterialsMove, localData, moveMaterials, pendingMaterialsMove } from "./material-storage"
+import { materialBackupAtStartup } from "./material-backup"
 import { getStore } from "./store"
 import { cleanupStoreFiles } from "./store-cleanup"
 
@@ -375,6 +376,7 @@ const main = Effect.gen(function* () {
       logger.error("personal materials migration failed", message)
     })))
 
+    yield* Effect.promise(() => materialBackupAtStartup(localData()))
     ensureLoopbackNoProxy()
     useEnvProxy()
 

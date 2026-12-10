@@ -7,6 +7,12 @@ const json = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 const encode = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
 const opening = /^<[|｜]{1,2}DSML[|｜]{1,2}\s*(?:calls|function_calls)>/
 const prefixes = ["<|DSML|calls>", "<|DSML|function_calls>"]
+const tagPrefix = "(?:[|｜]{1,2}DSML[|｜]{1,2}\\s*)?"
+const envelopePattern = new RegExp(`^<${tagPrefix}(calls|function_calls)>([\\s\\S]*)<\\/${tagPrefix}\\1>$`)
+const invokeStart = new RegExp(`^<${tagPrefix}invoke(\\s[^>]*)>`)
+const invokeEnd = new RegExp(`^<\\/${tagPrefix}invoke>`)
+const parameterStart = new RegExp(`^<${tagPrefix}parameter(\\s[^>]*)>`)
+const parameterEnd = new RegExp(`<\\/${tagPrefix}parameter>`)
 
 /**
  * Some DeepSeek gateways put a complete DSML call envelope in output text.
@@ -63,9 +69,9 @@ export function recover(request: LLMRequest, source: Stream.Stream<LLMEvent, LLM
       }
       if (event.type === "step-finish" && current.mode === "markup") {
         if (event.reason !== "stop" && event.reason !== "tool-calls") return yield* error("incomplete response")
-        const calls = decode(current.text, request)
-        if (!calls) return yield* error("malformed envelope or unavailable tool; no textual calls were executed")
-        calls.forEach((call) => {
+        const decoded = decode(current.text, request)
+        if ("error" in decoded) return yield* error(`${decoded.error}; no textual calls were executed`)
+        decoded.calls.forEach((call) => {
           const id = `call_dsml_${randomUUID()}`
           emit.push(
             LLMEvent.toolInputStart({ id, name: call.name }),
@@ -90,37 +96,50 @@ export function recover(request: LLMRequest, source: Stream.Stream<LLMEvent, LLM
 }
 
 function decode(text: string, request: LLMRequest) {
-  if (request.toolChoice?.type === "none") return
-  // Normalize delimiters in tag tokens only: shell pipes and parameter strings
-  // must retain their original bytes.
-  const normalized = text.trim().replace(/<(\/?)[|｜]{1,2}DSML[|｜]{1,2}\s*(calls|function_calls|invoke|parameter)([^>]*)>/g,
-    (_, close: string, tag: string, attributes: string) => `<${close}${tag}${attributes}>`)
-  const envelope = /^<(calls|function_calls)>([\s\S]*)<\/\1>$/.exec(normalized)
-  if (!envelope) return
+  if (request.toolChoice?.type === "none") return { error: "tool calls are disabled for this request" }
+  if (request.tools.length === 0) return { error: "no tools are available for this request" }
+  // Read structural tags in order. Parameter bodies are opaque: rewriting
+  // DSML-looking text inside a command or document would change the tool input.
+  const envelope = envelopePattern.exec(text.trim())
+  if (!envelope) return { error: "invalid call envelope structure" }
   const calls: Array<{ name: string; input: Record<string, unknown> }> = []
   let remaining = envelope[2]!.trim()
   while (remaining) {
-    const invoke = /^<invoke(\s[^>]*)>([\s\S]*?)<\/invoke>/.exec(remaining)
-    const attributes = invoke && decodeAttributes(invoke[1]!, ["name"])
-    if (!invoke || !attributes || calls.length >= 64 || !request.tools.some((tool) => tool.name === attributes.name)) return
-    if (request.toolChoice?.type === "tool" && request.toolChoice.name !== attributes.name) return
+    if (calls.length >= 64) return { error: "call envelope exceeds 64 calls" }
+    const invoke = invokeStart.exec(remaining)
+    if (!invoke) return { error: `call ${calls.length + 1} has invalid structure` }
+    const attributes = decodeAttributes(invoke[1]!, ["name"])
+    if (!attributes) return { error: `call ${calls.length + 1} has invalid attributes` }
+    if (!request.tools.some((tool) => tool.name === attributes.name))
+      return { error: `call ${calls.length + 1} references an unavailable tool` }
+    if (request.toolChoice?.type === "tool" && request.toolChoice.name !== attributes.name)
+      return { error: `call ${calls.length + 1} does not match the required tool` }
     const entries: Array<[string, unknown]> = []
-    let parameters = invoke[2]!.trim()
-    while (parameters) {
-      const parameter = /^<parameter(\s[^>]*)>([\s\S]*?)<\/parameter>/.exec(parameters)
-      const fields = parameter && decodeAttributes(parameter[1]!, ["name", "string"])
-      if (!parameter || !fields || !["true", "false"].includes(fields.string!) ||
-        entries.some(([name]) => name === fields.name) ||
-        ["__proto__", "constructor", "prototype"].includes(fields.name!)) return
-      const value = fields.string === "true" ? Option.some(parameter[2]!) : json(parameter[2]!)
-      if (Option.isNone(value)) return
+    remaining = remaining.slice(invoke[0].length).trimStart()
+    while (!invokeEnd.test(remaining)) {
+      const parameter = parameterStart.exec(remaining)
+      if (!parameter) return { error: `call ${calls.length + 1} parameter ${entries.length + 1} has invalid structure` }
+      const fields = decodeAttributes(parameter[1]!, ["name", "string"])
+      if (!fields) return { error: `call ${calls.length + 1} parameter ${entries.length + 1} has invalid attributes` }
+      if (!["true", "false"].includes(fields.string!))
+        return { error: `call ${calls.length + 1} parameter ${entries.length + 1} has an invalid string flag` }
+      if (entries.some(([name]) => name === fields.name))
+        return { error: `call ${calls.length + 1} parameter ${entries.length + 1} repeats a parameter name` }
+      if (["__proto__", "constructor", "prototype"].includes(fields.name!))
+        return { error: `call ${calls.length + 1} parameter ${entries.length + 1} uses a reserved parameter name` }
+      const body = remaining.slice(parameter[0].length)
+      const end = parameterEnd.exec(body)
+      if (!end) return { error: `call ${calls.length + 1} parameter ${entries.length + 1} has invalid structure` }
+      const value = fields.string === "true" ? Option.some(body.slice(0, end.index)) : json(body.slice(0, end.index))
+      if (Option.isNone(value)) return { error: `call ${calls.length + 1} parameter ${entries.length + 1} is not valid JSON` }
       entries.push([fields.name!, value.value])
-      parameters = parameters.slice(parameter[0].length).trim()
+      remaining = body.slice(end.index + end[0].length).trimStart()
     }
     calls.push({ name: attributes.name!, input: Object.fromEntries(entries) })
-    remaining = remaining.slice(invoke[0].length).trim()
+    remaining = remaining.slice(invokeEnd.exec(remaining)![0].length).trimStart()
   }
-  return calls.length ? calls : undefined
+  if (calls.length === 0) return { error: "call envelope is empty" }
+  return { calls }
 }
 
 // Attribute order/spacing is not semantic. Unknown or repeated attributes are

@@ -637,6 +637,8 @@
 .wb-retry-value input { min-width: 0; width: 100%; }
 .wb-studio .wb-retry-value input[type="range"] { padding: 0; border: 0; background: transparent; accent-color: var(--studio-ink); cursor: pointer; }
 .wb-config-group { display: grid; gap: 8px; min-width: 0; }
+.wb-node-tool-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.wb-node-tool-row span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wb-media-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(105px, 1fr)); gap: 10px; }
 .wb-media-options label { min-width: 0; }
 .wb-minimax { display: grid; gap: 14px; min-width: 0; }
@@ -675,7 +677,7 @@
   min-width: 0;
 }
 .wb-config-pair { display: flex; gap: 5px; align-items: end; min-width: 0; }
-.wb-config-pair > :is(label, input, select) { min-width: 0; flex: 1; }
+.wb-config-pair > :is(label, input, select, [data-component="select-v2-root"]) { min-width: 0; flex: 1; }
 .wb-config-pair button { padding: 6px; flex-shrink: 0; }
 .wb-inspector label.wb-flow-checkbox { display: flex; flex-direction: row; align-items: center; gap: 7px; }
 .wb-http-config, .wb-http-config section, .wb-http-next { display: grid; gap: 9px; min-width: 0; }

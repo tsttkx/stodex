@@ -34,6 +34,8 @@ import { decode64 } from "@/utils/base64"
 import { handleDocumentSearchKeydown } from "@/utils/search-keydown"
 import { createEventListener } from "@solid-primitives/event-listener"
 import { matchesModelSearch } from "./dialog-select-model-search"
+import { useSessionModelSync } from "./prompt-input/use-session-model-sync"
+import { useSettingsDialog } from "./settings-dialog"
 
 const isFree = (provider: string, cost: { input: number } | undefined) =>
   provider === "stodex" && (!cost || cost.input === 0)
@@ -145,6 +147,7 @@ export function ModelSelectorPopover(props: {
   })
   const dialog = useDialog()
   const local = useLocal()
+  const openModelSettings = useSettingsDialog("models")
   const directory = () => decode64(local.slug())
 
   const close = (dismiss: Dismiss) => {
@@ -154,9 +157,7 @@ export function ModelSelectorPopover(props: {
 
   const handleManage = () => {
     close("manage")
-    void import("./dialog-manage-models").then((x) => {
-      dialog.show(() => <x.DialogManageModels />)
-    })
+    openModelSettings()
   }
 
   const handleConnectProvider = () => {
@@ -239,11 +240,12 @@ export function ModelSelectorPopover(props: {
 }
 
 export function ModelSelectorPopoverV2(props: {
+  sessionID?: string
   anchor?: () => HTMLElement | undefined
   open?: boolean
   onOpenChange?: (open: boolean) => void
   provider?: string
-  model?: Pick<ModelState, "current" | "list" | "set" | "visible">
+  model?: Pick<ModelState, "current" | "list" | "set" | "visible"> & Partial<Pick<ModelState, "preview">>
   children?: JSX.Element
   triggerAs?: ValidComponent
   triggerProps?: ModelSelectorTriggerProps
@@ -251,8 +253,9 @@ export function ModelSelectorPopoverV2(props: {
 }) {
   const platform = usePlatform()
   const model = props.model ?? useLocal().model
+  const syncModel = useSessionModelSync(() => props.sessionID)
   const language = useLanguage()
-  const dialog = useDialog()
+  const openModelSettings = useSettingsDialog("models")
   const [store, setStore] = createStore({ open: false, search: "", active: "", keyboard: false })
   let searchRef: HTMLInputElement | undefined
   let contentRef: HTMLDivElement | undefined
@@ -346,7 +349,9 @@ export function ModelSelectorPopoverV2(props: {
   const selectModel = (item: ModelItem) => {
     // Commit the selection before closing. Hidden pages may suspend animation
     // frames indefinitely; only focus restoration may depend on that animation.
+    const variant = model.preview?.({ modelID: item.id, providerID: item.provider.id })?.variant
     void model.set({ modelID: item.id, providerID: item.provider.id }, { recent: true })
+    syncModel({ providerID: item.provider.id, id: item.id, variant })
     restoreTrigger = false
     setOpen(false)
     afterClose((isCurrent) => props.onClose?.(isCurrent))
@@ -354,10 +359,7 @@ export function ModelSelectorPopoverV2(props: {
   const manage = () => {
     restoreTrigger = false
     setOpen(false)
-    afterClose(async (isCurrent) => {
-      const { DialogManageModelsV2 } = await import("./dialog-manage-models")
-      if (isCurrent()) dialog.show(() => <DialogManageModelsV2 />)
-    })
+    afterClose(() => openModelSettings())
   }
   const selectActive = () => {
     const item = models().find((item) => modelKey(item) === store.active)
@@ -410,8 +412,8 @@ export function ModelSelectorPopoverV2(props: {
       <MenuV2.Portal>
         <MenuV2.Content
           ref={(el: HTMLDivElement) => (contentRef = el)}
-          class="w-[284px] overflow-hidden rounded-md border-0 bg-v2-background-bg-layer-01 !p-0 shadow-[var(--v2-elevation-floating)] focus:outline-none"
-          classList={{ "web-composer-model-menu": isWebInterface(platform) }}
+          class="w-[284px] overflow-hidden rounded-md border-0 bg-v2-background-bg-layer-01 shadow-[var(--v2-elevation-floating)] focus:outline-none"
+          classList={{ "web-composer-model-menu": isWebInterface(platform), "!p-0": !isWebInterface(platform) }}
           onFocusIn={(event) => {
             if (!isWebInterface(platform) || event.target !== contentRef) return
             // A retained menu can refocus its root after its opening frame.
@@ -426,18 +428,14 @@ export function ModelSelectorPopoverV2(props: {
             if (restoreTrigger) props.anchor?.()?.focus({ preventScroll: true })
           }}
         >
-          <div class="flex flex-col p-0.5">
-            <div class="flex h-7 items-center gap-2 rounded-sm pl-3 pr-2.5 text-v2-icon-icon-muted">
-              <Icon name="magnifying-glass" size="small" class="shrink-0" />
+          <div data-slot="model-selector-search" class="flex flex-col p-0.5">
+            <div class="web-model-search flex h-7 items-center gap-2 rounded-sm pl-3 pr-2.5 text-v2-icon-icon-muted">
+              <Icon name="magnifying-glass" size="small" class="web-model-search-icon shrink-0" />
               <input
                 ref={(el) => (searchRef = el)}
                 value={store.search}
-                placeholder={
-                  isWebInterface(platform)
-                    ? language.t("dialog.model.select.title")
-                    : language.t("dialog.model.search.placeholder")
-                }
-                class="h-7 min-w-0 flex-1 border-0 bg-transparent text-[13px] font-[440] leading-5 tracking-[-0.04px] text-v2-text-text-base outline-none placeholder:text-v2-text-text-faint"
+                placeholder={`${language.t("dialog.model.search.placeholder")}${isWebInterface(platform) ? "…" : ""}`}
+                class="web-model-search-input h-7 min-w-0 flex-1 border-0 bg-transparent text-[13px] font-[440] leading-5 tracking-[-0.04px] text-v2-text-text-base outline-none placeholder:text-v2-text-text-faint"
                 spellcheck={false}
                 autocorrect="off"
                 autocomplete="off"
@@ -476,7 +474,7 @@ export function ModelSelectorPopoverV2(props: {
               <Show when={store.search.trim()}>
                 <button
                   type="button"
-                  class="flex size-5 items-center justify-center rounded-sm text-v2-icon-icon-muted hover:bg-v2-overlay-simple-overlay-hover"
+                  class="web-model-search-clear flex size-5 items-center justify-center rounded-sm text-v2-icon-icon-muted hover:bg-v2-overlay-simple-overlay-hover"
                   onPointerDown={(event) => event.preventDefault()}
                   onClick={() => setSearch("")}
                   aria-label={language.t("common.clear")}
@@ -486,9 +484,9 @@ export function ModelSelectorPopoverV2(props: {
               </Show>
             </div>
           </div>
-          <div class="h-px bg-v2-border-border-muted" />
+          <div class="web-model-divider h-px bg-v2-border-border-muted" />
           <ScrollView data-slot="model-selector-scroll" class="max-h-[220px] min-h-0">
-            <div class="flex flex-col p-0.5 pt-0">
+            <div class="web-model-groups flex flex-col p-0.5 pt-0">
               <Show
                 when={models().length > 0}
                 fallback={
@@ -499,8 +497,8 @@ export function ModelSelectorPopoverV2(props: {
               >
                 <For each={groups()}>
                   {(group) => (
-                    <MenuV2.Group>
-                      <MenuV2.GroupLabel class="gap-2 px-3">
+                    <MenuV2.Group class="web-model-group">
+                      <MenuV2.GroupLabel class="web-model-group-title gap-2 px-3">
                         <span class="min-w-0 truncate">{group.items[0].provider.name}</span>
                       </MenuV2.GroupLabel>
                       <MenuV2.RadioGroup value={current()}>
@@ -526,10 +524,10 @@ export function ModelSelectorPopoverV2(props: {
                                 data-option-key={modelKey(item)}
                                 data-keyboard-active={(store.keyboard && store.active === modelKey(item)) || undefined}
                                 data-selected-model={current() === modelKey(item) ? true : undefined}
-                                class="scroll-my-6 w-full"
+                                class="web-model-row scroll-my-6 w-full"
                                 classList={{
                                   "!bg-v2-overlay-simple-overlay-hover":
-                                    store.active === modelKey(item) && (!isWebInterface(platform) || store.keyboard),
+                                    !isWebInterface(platform) && store.active === modelKey(item),
                                 }}
                                 onMouseEnter={() => {
                                   setStore({ keyboard: false, active: modelKey(item) })
@@ -537,7 +535,7 @@ export function ModelSelectorPopoverV2(props: {
                                 }}
                                 onSelect={() => selectModel(item)}
                               >
-                                <span class="min-w-0 truncate">{item.name}</span>
+                                <span class="web-model-name min-w-0 truncate">{item.name}</span>
                                 <Show when={isFree(item.provider.id, item.cost)}>
                                   <TagV2 class="shrink-0">{language.t("model.tag.free")}</TagV2>
                                 </Show>
@@ -555,13 +553,19 @@ export function ModelSelectorPopoverV2(props: {
               </Show>
             </div>
           </ScrollView>
-          <div class="h-px bg-v2-border-border-muted" />
-          <div class="flex flex-col p-0.5">
+          <div class="web-model-divider h-px bg-v2-border-border-muted" />
+          <div class="web-model-footer flex flex-col p-0.5">
             <MenuV2.Item
               data-option-key={manageKey}
-              classList={{ "!bg-v2-overlay-simple-overlay-hover": store.active === manageKey }}
+              data-keyboard-active={(store.keyboard && store.active === manageKey) || undefined}
+              class="web-model-manage"
+              classList={{
+                "!bg-v2-overlay-simple-overlay-hover":
+                  !isWebInterface(platform) && store.active === manageKey,
+              }}
               onMouseEnter={() => {
                 setStore("active", manageKey)
+                if (isWebInterface(platform)) setStore("keyboard", false)
                 setTimeout(() => searchRef?.focus())
               }}
               onSelect={manage}
@@ -578,6 +582,7 @@ export function ModelSelectorPopoverV2(props: {
 
 export const DialogSelectModel: Component<{ provider?: string; model?: ModelState }> = (props) => {
   const dialog = useDialog()
+  const openModelSettings = useSettingsDialog("models")
   const language = useLanguage()
   const local = useLocal()
   const directory = () => decode64(local.slug())
@@ -585,12 +590,6 @@ export const DialogSelectModel: Component<{ provider?: string; model?: ModelStat
   const provider = () => {
     void import("./dialog-connect-provider").then((x) => {
       void dialog.show(() => <x.DialogConnectProvider directory={directory} />)
-    })
-  }
-
-  const manage = () => {
-    void import("./dialog-manage-models").then((x) => {
-      dialog.show(() => <x.DialogManageModels />)
     })
   }
 
@@ -604,7 +603,7 @@ export const DialogSelectModel: Component<{ provider?: string; model?: ModelStat
       }
     >
       <ModelList provider={props.provider} model={props.model} onSelect={() => dialog.close()} />
-      <Button variant="ghost" class="ml-3 mt-5 mb-6 text-text-base self-start" onClick={manage}>
+      <Button variant="ghost" class="ml-3 mt-5 mb-6 text-text-base self-start" onClick={openModelSettings}>
         {language.t("dialog.model.manage")}
       </Button>
     </Dialog>

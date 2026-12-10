@@ -1,7 +1,4 @@
 [data-component="web-context-report"] {
-  padding: 20px;
-  max-height: 75vh;
-  overflow: auto;
   font-size: 13px;
   line-height: 1.6;
   [data-slot="context-overview"] {

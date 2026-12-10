@@ -63,6 +63,8 @@ import { animate } from "motion"
 import { useLocation } from "@solidjs/router"
 import { attached, inline, kind } from "./message-file"
 import { partTextKey, readPartText } from "./message-part-text"
+import { workflowResultDisplay } from "./workflow-result-display"
+import { formatJsonOutput } from "./json-output"
 import { SessionProgressIndicatorV2 } from "../v2/components/session-progress-indicator-v2"
 
 async function writeClipboard(text: string, target: HTMLElement): Promise<boolean> {
@@ -1733,6 +1735,9 @@ PART_MAPPING["text"] = function TextPartDisplay(props) {
     () => props.message.role === "assistant" && typeof (props.message as AssistantMessage).time.completed !== "number",
   )
   const text = () => readPartText(data.store.part_text_accum_delta, part())
+  const workflowResult = createMemo(() => props.message.role === "assistant" ? workflowResultDisplay(part().id, text()) : undefined)
+  const json = createMemo(() => props.message.role === "assistant" && !streaming() &&
+    part().metadata?.localCommandOutput !== true && !workflowResult() ? formatJsonOutput(text()) : undefined)
   const isLastTextPart = createMemo(() => {
     const last = (data.store.part?.[props.message.id] ?? [])
       .filter((item): item is TextPart => item?.type === "text" && !!item.text?.trim())
@@ -1752,11 +1757,19 @@ PART_MAPPING["text"] = function TextPartDisplay(props) {
           data-slot="text-part-body"
           data-local-command={part().metadata?.localCommandOutput === true ? "" : undefined}
         >
-          <Show
-            when={streaming()}
-            fallback={<Markdown text={text()} cacheKey={partTextKey(part())} streaming={false} />}
-          >
-            <PacedMarkdown text={text()} cacheKey={partTextKey(part())} streaming={streaming()} />
+          <Show when={workflowResult()} fallback={
+            <Show when={streaming()} fallback={<Markdown text={json()?.markdown ?? text()} cacheKey={`${partTextKey(part())}${json() ? ":json" : ""}`} streaming={false} />}>
+              <PacedMarkdown text={text()} cacheKey={partTextKey(part())} streaming={streaming()} />
+            </Show>
+          }>
+            {(result) => <div data-slot="workflow-result-record">
+              <div data-slot="workflow-result-text">{result().summary}</div>
+              <Show when={result().code} fallback={
+                <Show when={result().text}><div data-slot="workflow-result-text">{result().text}</div></Show>
+              }>
+                {(code) => <Markdown text={code()} cacheKey={`${partTextKey(part())}:workflow-result`} streaming={false} />}
+              </Show>
+            </div>}
           </Show>
         </div>
         <Show when={showCopy()}>

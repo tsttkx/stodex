@@ -23,26 +23,21 @@ function restore(directory: string) {
   const store = createDynamicWorkflowProgressStore(bus)
   const loaded = listPersistedDynamicWorkflowRuns(directory)
     .then((runs) => Promise.all(runs.map(async (run) => {
-      if (run.canvas || !run.workflowName.startsWith("studio-")) return run
+      if (run.canvas?.execution || !run.workflowName.startsWith("studio-")) return run
       const saved = path.join(dynamicWorkflowRunsDirectory(directory), run.runId)
-      const launch = await Bun.file(path.join(saved, "launch.json")).json().catch(() => undefined)
-      if (!Schema.is(Schema.Struct({ visual: Schema.Literal(true) }))(launch)) return run
+      if (!run.canvas) {
+        const launch = await Bun.file(path.join(saved, "launch.json")).json().catch(() => undefined)
+        if (!Schema.is(Schema.Struct({ visual: Schema.Literal(true) }))(launch)) return run
+      }
       const { canvasRunOrigin } = await import("@/workbench/workflow")
-      const source = await Bun.file(path.join(saved, "script.js")).slice(0, 64_000).text().catch(() => "")
-      const canvas = canvasRunOrigin(source)
-      return canvas ? { ...run, canvas } : run
+      const file = Bun.file(path.join(saved, "script.js"))
+      const [header, tail] = await Promise.all([file.slice(0, 64_000).text(), file.slice(-128).text()]).catch(() => ["", ""])
+      const canvas = canvasRunOrigin(header + "\n" + tail)
+      if (!canvas || (run.canvas && (canvas.itemID !== run.canvas.itemID || canvas.revision !== run.canvas.revision))) return run
+      return { ...run, canvas: { ...canvas, ...run.canvas } }
     })))
     .then((runs) => runs.forEach((run) => store.hydrate(
-      run.status === "running"
-        ? {
-            ...run,
-            status: "killed",
-            paused: false,
-            agents: run.agents.map((agent) =>
-              agent.status === "running" ? { ...agent, status: "done", resultKind: "stopped" } : agent,
-            ),
-          }
-        : run,
+      run.status === "running" ? { ...run, status: "killed" } : run,
     )))
     .catch(() => undefined)
   return { bus, store, loaded, listRuns: () => loaded.then(() => store.list()) }

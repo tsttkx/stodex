@@ -25,6 +25,14 @@ export const QuerySignal = Context.Reference<AbortSignal | undefined>("@stodex/v
   defaultValue: () => undefined,
 })
 
+export function withQuerySignal<A, E, R>(effect: Effect.Effect<A, E, R>) {
+  return Effect.acquireUseRelease(
+    Effect.sync(() => new AbortController()),
+    controller => Effect.provideService(effect, QuerySignal, controller.signal),
+    controller => Effect.sync(() => controller.abort()),
+  )
+}
+
 export const emptyLayer = Layer.succeed(Service, Service.of({ list: () => Effect.succeed(new Map()) }))
 
 export const node = makeLocationNode({ service: Service, layer: emptyLayer, deps: [] })

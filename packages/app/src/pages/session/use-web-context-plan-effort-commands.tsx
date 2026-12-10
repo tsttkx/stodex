@@ -1,5 +1,5 @@
 import { useCommand } from "@/context/command"
-import { useSearchParams } from "@solidjs/router"
+import { useLocation, useSearchParams } from "@solidjs/router"
 import { useLocal } from "@/context/local"
 import { useSDK } from "@/context/sdk"
 import { usePermission } from "@/context/permission"
@@ -12,13 +12,15 @@ import { resolveWebEffort } from "@/utils/web-effort-command"
 import { webPlanAction } from "@/utils/web-plan-command"
 import { useSessionLayout } from "./session-layout"
 import { createSessionOwnership } from "./session-ownership"
+import { requestWebComposerSurface, webComposerRoute } from "@/components/prompt-input/web-composer-surface"
 
-export function useWebContextPlanEffortCommands() {
+export function useWebContextPlanEffortCommands(scope: "context-plan" | "effort" = "context-plan") {
   const command = useCommand()
   const local = useLocal()
   const sdk = useSDK()
   const permission = usePermission()
   const platform = usePlatform()
+  const location = useLocation()
   const dialog = useDialog()
   const { params, sessionKey } = useSessionLayout()
   const [search] = useSearchParams<{ draftId?: string }>()
@@ -98,6 +100,7 @@ export function useWebContextPlanEffortCommands() {
       await choose(args)
       return
     }
+    if (requestWebComposerSurface("effort", sessionID, webComposerRoute(location.pathname, location.search))) return
     const { DialogWebEffort } = await import("@/components/dialog-web-effort")
     owner.run(() =>
       dialog.show(() => (
@@ -118,7 +121,7 @@ export function useWebContextPlanEffortCommands() {
       )),
     )
   }
-  command.register("web.context-plan-effort", () =>
+  command.register(`web.${scope}`, () =>
     !isWebInterface(platform)
       ? []
       : [
@@ -130,7 +133,7 @@ export function useWebContextPlanEffortCommands() {
           { name: "context", slash: "ctx_viz", description: "Visualize current context usage" },
           { name: "plan", slash: "plan", description: "Enable plan mode or view the current plan [open|description]" },
           { name: "effort", slash: "effort", description: "Set model effort [low|medium|high|max|auto]" },
-        ].map((item) => ({
+        ].filter((item) => scope === "effort" ? item.name === "effort" : item.name !== "effort").map((item) => ({
           id: `web.${item.slash}`,
           title: item.slash === "ctx_viz" ? "Context usage" : item.name[0]!.toUpperCase() + item.name.slice(1),
           description: item.description,

@@ -85,7 +85,7 @@ export function TextInputV2(props: TextInputV2Props) {
             local.onCopyClick?.(event)
           }}
         >
-          <Icon name={local.showClearButton ? "xmark-small" : "copy"} />
+          <Icon name={local.showClearButton ? "xmark-small" : "outline-copy"} />
         </button>
       </Show>
     </div>

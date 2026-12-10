@@ -1,0 +1,104 @@
+/* Use the same geometry and tokens as settings-v2-server-dialog. */
+[data-component="dialog-v2"] [data-slot="dialog-container"]:has(> .management-dialog-v2) {
+  width: 480px;
+  max-width: calc(100vw - 32px);
+  height: auto;
+  max-height: calc(100dvh - 32px);
+  border-radius: 18px;
+  align-items: stretch;
+}
+
+[data-component="dialog-v2"] [data-slot="dialog-content"].management-dialog-v2 {
+  align-items: stretch;
+  min-height: 0;
+  overflow: hidden;
+  color: var(--v2-text-text-base);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.management-dialog-v2 [data-slot="dialog-header"] {
+  align-items: center !important;
+  gap: 8px !important;
+  padding: 24px 24px 16px !important;
+}
+
+[data-component="dialog-v2"] [data-slot="dialog-container"] [data-slot="dialog-content"].management-dialog-v2 [data-slot="dialog-body"] {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.management-dialog-v2 [data-slot="dialog-footer"] {
+  padding: 16px 24px 24px !important;
+  flex-wrap: wrap;
+}
+
+[data-component="dialog-v2"] [data-slot="dialog-container"] [data-slot="dialog-content"].management-dialog-v2.management-dialog-list [data-slot="dialog-body"] {
+  height: min(440px, calc(100dvh - 160px));
+  overflow: hidden;
+  padding: 0 10px 10px;
+}
+
+.management-dialog-v2 .management-dialog-content {
+  padding: 8px 24px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.management-dialog-v2 .management-dialog-form {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-height: 0;
+}
+
+.management-dialog-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.management-dialog-field > label {
+  font-size: 13px;
+  font-weight: 530;
+  line-height: 16px;
+  color: var(--v2-text-text-base);
+}
+
+.management-dialog-field > :is([data-component="text-input-v2"], [data-component="textarea-v2"]) {
+  width: 100%;
+  min-width: 0;
+}
+
+.management-dialog-field > p,
+.management-dialog-v2 .management-dialog-description {
+  margin: 0;
+  color: var(--v2-text-text-muted);
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.management-dialog-v2 [role="alert"], .management-dialog-field [role="alert"] {
+  color: var(--v2-state-fg-danger);
+  overflow-wrap: anywhere;
+}
+
+.management-dialog-v2 .management-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.management-dialog-v2 .management-dialog-actions [data-component="button-v2"] {
+  height: auto;
+  min-height: 28px;
+  white-space: normal;
+  text-align: left;
+}

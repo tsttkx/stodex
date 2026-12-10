@@ -1,9 +1,11 @@
-import { createSignal } from "solid-js"
-import { Dialog } from "@stodex-ai/ui/dialog"
-import { Button } from "@stodex-ai/ui/button"
+import { For, Show } from "solid-js"
+import { createStore } from "solid-js/store"
+import { DialogV2, DialogHeader, DialogTitle, DialogBody, DialogFooter } from "@stodex-ai/ui/v2/dialog-v2"
+import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { useLanguage } from "@/context/language"
 import { useSettings } from "@/context/settings"
+import "./dialog-release-notes.css"
 
 export type Highlight = {
   title: string
@@ -19,7 +21,9 @@ export function DialogReleaseNotes(props: { highlights: Highlight[] }) {
   const dialog = useDialog()
   const language = useLanguage()
   const settings = useSettings()
-  const [index, setIndex] = createSignal(0)
+  const [state, setState] = createStore({ index: 0 })
+  const index = () => state.index
+  const setIndex = (value: number) => setState("index", value)
 
   const total = () => props.highlights.length
   const last = () => Math.max(0, total() - 1)
@@ -61,84 +65,60 @@ export function DialogReleaseNotes(props: { highlights: Highlight[] }) {
   }
 
   return (
-    <Dialog
-      size="large"
-      fit
-      class="w-[min(calc(100vw-40px),720px)] h-[min(calc(100vh-40px),400px)] -mt-20 min-h-0 overflow-hidden"
-    >
-      <div class="flex flex-1 min-w-0 min-h-0" tabIndex={0} autofocus onKeyDown={handleKeyDown}>
-        {/* Left side - Text content */}
-        <div class="flex flex-col flex-1 min-w-0 p-8">
-          {/* Top section - feature content (fixed position from top) */}
-          <div class="flex flex-col gap-2 pt-22">
-            <div class="flex items-center gap-2">
-              <h1 class="text-16-medium text-text-strong">{feature()?.title ?? ""}</h1>
+    <DialogV2 size="large" class="release-notes-v2">
+      <DialogHeader closeLabel={language.t("common.close")}>
+        <DialogTitle>{language.t("settings.general.row.releaseNotes.title")}</DialogTitle>
+      </DialogHeader>
+      <div class="release-notes-content" tabIndex={0} autofocus onKeyDown={handleKeyDown}>
+        <DialogBody>
+          <div class="release-notes-feature">
+            <div class="release-notes-copy" aria-live="polite">
+              <h2>{feature()?.title ?? ""}</h2>
+              <p>{feature()?.description ?? ""}</p>
             </div>
-            <p class="text-14-regular text-text-base">{feature()?.description ?? ""}</p>
-          </div>
-
-          {/* Spacer to push buttons to bottom */}
-          <div class="flex-1" />
-
-          {/* Bottom section - buttons and indicators (fixed position) */}
-          <div class="flex flex-col gap-12">
-            <div class="flex flex-col items-start gap-3">
-              {isLast() ? (
-                <Button variant="primary" size="large" onClick={handleClose}>
-                  {language.t("dialog.releaseNotes.action.getStarted")}
-                </Button>
-              ) : (
-                <Button variant="secondary" size="large" onClick={handleNext}>
-                  {language.t("dialog.releaseNotes.action.next")}
-                </Button>
-              )}
-
-              <Button variant="ghost" size="small" onClick={handleDisable}>
-                {language.t("dialog.releaseNotes.action.hideFuture")}
-              </Button>
-            </div>
-
-            {paged() && (
-              <div class="flex items-center gap-1.5 -my-2.5">
-                {props.highlights.map((_, i) => (
-                  <button
-                    type="button"
-                    class="h-6 flex items-center cursor-pointer bg-transparent border-none p-0 transition-all duration-200"
-                    classList={{
-                      "w-8": i === index(),
-                      "w-3": i !== index(),
-                    }}
-                    onClick={() => setIndex(i)}
+            <Show when={feature()?.media} keyed>
+              {(media) => (
+                <div class="release-notes-media">
+                  <Show
+                    when={media.type === "image"}
+                    fallback={<video src={media.src} autoplay loop muted playsinline />}
                   >
-                    <div
-                      class="w-full h-0.5 rounded-[1px] transition-colors duration-200"
-                      classList={{
-                        "bg-icon-strong-base": i === index(),
-                        "bg-icon-weak-base": i !== index(),
-                      }}
+                    <img
+                      src={media.src}
+                      alt={media.alt ?? feature()?.title ?? language.t("dialog.releaseNotes.media.alt")}
                     />
-                  </button>
-                ))}
-              </div>
-            )}
+                  </Show>
+                </div>
+              )}
+            </Show>
           </div>
-        </div>
-
-        {/* Right side - Media content (edge to edge) */}
-        {feature()?.media && (
-          <div class="flex-1 min-w-0 bg-surface-base overflow-hidden rounded-r-xl">
-            {feature()!.media!.type === "image" ? (
-              <img
-                src={feature()!.media!.src}
-                alt={feature()!.media!.alt ?? feature()?.title ?? language.t("dialog.releaseNotes.media.alt")}
-                class="w-full h-full object-cover"
-              />
-            ) : (
-              <video src={feature()!.media!.src} autoplay loop muted playsinline class="w-full h-full object-cover" />
-            )}
-          </div>
-        )}
+        </DialogBody>
+        <DialogFooter>
+          <Show when={paged()}>
+            <div class="release-notes-pages" aria-label={language.t("settings.general.row.releaseNotes.title")}>
+              <For each={props.highlights}>
+                {(item, i) => (
+                  <ButtonV2
+                    size="small"
+                    variant={i() === index() ? "neutral" : "ghost"}
+                    aria-label={item.title}
+                    aria-current={i() === index() ? "step" : undefined}
+                    onClick={() => setIndex(i())}
+                  >
+                    {i() + 1}
+                  </ButtonV2>
+                )}
+              </For>
+            </div>
+          </Show>
+          <ButtonV2 variant="ghost" onClick={handleDisable}>
+            {language.t("dialog.releaseNotes.action.hideFuture")}
+          </ButtonV2>
+          <ButtonV2 onClick={isLast() ? handleClose : handleNext}>
+            {language.t(isLast() ? "dialog.releaseNotes.action.getStarted" : "dialog.releaseNotes.action.next")}
+          </ButtonV2>
+        </DialogFooter>
       </div>
-    </Dialog>
+    </DialogV2>
   )
 }

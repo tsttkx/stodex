@@ -1,0 +1,73 @@
+[data-component="dialog-v2"][data-size="large"] [data-slot="dialog-container"]:has(.web-memory-dialog) {
+  width: min(calc(100vw - 32px), 800px);
+  height: min(calc(100dvh - 32px), 600px);
+}
+[data-component="dialog-v2"] [data-slot="dialog-container"] [data-slot="dialog-content"].web-memory-dialog {
+  min-height: 0;
+  overflow: hidden;
+  [data-slot="dialog-body"] {
+    min-height: 0;
+  }
+}
+.web-memory {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 0 20px 20px;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  max-height: 78vh;
+  color: var(--text-base);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.web-memory > * {
+  flex-shrink: 0;
+  min-width: 0;
+}
+.web-memory [role="alert"] {
+  color: var(--text-diff-delete-base);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.web-memory-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+}
+.web-memory > [data-component="button-v2"][data-size],
+.web-memory-list > [data-component="button-v2"][data-size] {
+  height: auto;
+  padding: 8px 12px;
+  text-align: left;
+  justify-content: flex-start;
+  line-height: 1.55;
+  white-space: normal;
+}
+.web-memory [data-component="button-v2"].web-memory-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+  padding: 14px;
+  border-radius: 12px;
+  text-align: start;
+}
+.web-memory-row > span {
+  overflow-wrap: anywhere;
+  color: var(--text-weak);
+}
+.web-memory-editor {
+  height: 60vh;
+  min-height: 240px;
+}
+@media (max-width: 600px) {
+  .web-memory {
+    padding-inline: 14px;
+  }
+}

@@ -15,6 +15,7 @@ export function WebPromptRail(props: {
   active: string[]
   label: (id: string) => string
   excerpt: (id: string) => string
+  loadExcerpt: (id: string, signal: AbortSignal) => Promise<string>
   select: (id: string) => void
 }) {
   const language = useLanguage()
@@ -28,11 +29,26 @@ export function WebPromptRail(props: {
   const [height, setHeight] = createSignal(640)
   const [preview, setPreview] = createSignal<string>()
   const [cardTop, setCardTop] = createSignal(0)
+  const localExcerpt = createMemo(() => preview() ? props.excerpt(preview()!) : "")
+  const [remoteExcerpt, setRemoteExcerpt] = createSignal<{ id: string; text: string }>()
+  createEffect(() => {
+    const id = preview()
+    if (!id || localExcerpt()) return
+    const controller = new AbortController()
+    const timer = setTimeout(() => {
+      void props.loadExcerpt(id, controller.signal).then(text => {
+        if (!controller.signal.aborted) setRemoteExcerpt({ id, text })
+      }).catch(() => {})
+    }, 100)
+    onCleanup(() => { clearTimeout(timer); controller.abort() })
+  })
   const excerpt = createMemo(() => {
     const message = preview()
     if (!message) return ""
     const template = document.createElement("template")
-    template.innerHTML = Parser.parse(Lexer.lex(props.excerpt(message)))
+    const text = localExcerpt() || (remoteExcerpt()?.id === message ? remoteExcerpt()?.text : "")
+    if (!text) return ""
+    template.innerHTML = Parser.parse(Lexer.lex(text))
     // Extract text in an inert fragment. Reply widgets and their SVG controls
     // belong to the transcript and have no place in a three-line excerpt.
     template.content.querySelectorAll("svg, script, style, button, iframe, video, audio, canvas, img, object").forEach(node => node.remove())

@@ -3,6 +3,7 @@ import { SessionV1 } from "@stodex-ai/core/v1/session"
 import { Provider } from "@/provider/provider"
 import { ProviderTransform } from "@/provider/transform"
 import { MCP } from "@/mcp"
+import { MCPTools } from "@stodex-ai/core/mcp-tools"
 import { McpCatalog } from "@/mcp/catalog"
 import { Permission } from "@/permission"
 import { Wildcard } from "@stodex-ai/core/util/wildcard"
@@ -561,14 +562,22 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
     })
   }
 
-  if (flags.experimentalCodeMode) return visibleDynamicWorkflowTools(tools, dynamicWorkflow)
+  if (dynamicWorkflow?.filmDelivery) {
+    // A local plugin with a colliding display name does not become an editor capability.
+    for (const name of Object.keys(tools)) delete tools[name]
+  } else if (flags.experimentalCodeMode) return visibleDynamicWorkflowTools(tools, dynamicWorkflow)
 
-  for (const [key, entry] of Object.entries(yield* mcp.tools())) {
+  const querySignal = yield* MCPTools.QuerySignal
+  for (const [key, entry] of Object.entries(yield* mcp.tools(input.session.id))) {
+    if (dynamicWorkflow?.filmDelivery && (!entry.invoke || entry.server !== "computer-control" ||
+      key !== "computer-control_" + entry.def.name || !dynamicWorkflowToolAllowed(dynamicWorkflow, key))) continue
     const item = McpCatalog.convertTool(
       entry.def,
       entry.client,
       entry.timeout,
-      entry.invoke ? (args, options) => entry.invoke!(args, input.session.id, options) : undefined,
+      entry.invoke ? (args, options) => entry.invoke!(args, dynamicWorkflow?.filmDelivery
+        ? { sessionID: input.session.id, jianyingExport: true, ask: async () => { throw new Error("The Jianying-only tool cannot request additional permissions.") } }
+        : input.session.id, options, entry.server === "computer-control" ? querySignal : undefined) : undefined,
     )
     const execute = item.execute
     if (!execute) continue

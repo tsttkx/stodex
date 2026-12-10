@@ -203,7 +203,7 @@ export interface Interface {
     limit?: number
     order?: "asc" | "desc"
     assistantContent?: "text"
-    boundary?: "prompt"
+    boundary?: "prompt" | "previous-prompt"
     cursor?: {
       id: SessionMessage.ID
       direction: "previous" | "next"
@@ -624,8 +624,7 @@ ${input.question}`,
         // Locate the prompt by sequence before reading payloads. A single tool
         // result in the preceding turn may hold several megabytes of images.
         const candidates =
-          input.boundary &&
-          db
+          input.boundary === "prompt" ? db
             .select({
               seq: SessionMessageTable.seq,
               prompt: sql<number>`case ${SessionMessageTable.type}
@@ -637,7 +636,7 @@ ${input.question}`,
             .where(where)
             .orderBy(sort)
             .limit(input.limit ?? 200)
-            .as("candidates")
+            .as("candidates") : undefined
         const end =
           candidates &&
           db
@@ -654,6 +653,19 @@ ${input.question}`,
         // Prompt navigation reads text excerpts. Discard tool payloads before they
         // cross the database boundary or enter the schema decoder and HTTP encoder.
         const data = SessionMessageTable.data
+        // Find the displayed turn owner by sequence without decoding intervening
+        // tool results. A hidden workflow receipt cannot own a displayed turn.
+        const previousPrompt = input.boundary === "previous-prompt" ? sql`case ${SessionMessageTable.type}
+          when 'shell' then 1
+          when 'synthetic' then json_extract(${data}, '$.metadata.displayRole') = 'user'
+          when 'user' then not (
+            ${SessionMessageTable.id} glob 'msg_workflow_notification_*'
+            and coalesce(json_extract(${data}, '$.metadata.workflowInteractionNotification'), 0) = 1
+            and coalesce(json_extract(${data}, '$.metadata.workflowNotification'), 0) = 1
+            and coalesce(json_extract(${data}, '$.metadata.taskNotification'), 0) = 1
+            and coalesce(json_extract(${data}, '$.metadata.origin.kind'), '') = 'task-notification'
+          )
+          else 0 end` : undefined
         const query = db.select({
           ...getTableColumns(SessionMessageTable),
           data: input.assistantContent === "text"
@@ -663,7 +675,7 @@ ${input.question}`,
                   where json_extract(part.value, '$.type') = 'text'
                 )) else ${data} end`.mapWith(data)
             : data,
-        }).from(SessionMessageTable).where(and(where, withinPrompt)).orderBy(sort)
+        }).from(SessionMessageTable).where(and(where, withinPrompt, previousPrompt)).orderBy(sort)
         const rows = yield* (input.limit === undefined ? query.all() : query.limit(input.limit).all()).pipe(
           Effect.orDie,
         )
@@ -748,7 +760,8 @@ ${input.question}`,
             )
             if (!SessionInput.equivalent(admitted, expected))
               return yield* new PromptConflictError({ sessionID: input.sessionID, messageID })
-            if (input.resume !== false) yield* (execution.wakeUser ?? execution.wake)(admitted.sessionID)
+            if (input.resume !== false && admitted.cancelledSeq === undefined)
+              yield* (execution.wakeUser ?? execution.wake)(admitted.sessionID)
             return admitted
           }),
         ),

@@ -1,4 +1,5 @@
 import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
+import { SelectV2 } from "@stodex-ai/ui/v2/select-v2"
 import { For, Index, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Workbench } from "@stodex-ai/schema/workbench"
@@ -17,6 +18,7 @@ const bodyNames = {
 export function WorkflowHttpConfig(props: {
   config?: Workbench.HttpConfig
   url: string
+  disabled?: boolean
   onURL: (url: string) => void
   onChange: (config: Workbench.HttpConfig) => void
   onImport: (request: { url: string; config: Workbench.HttpConfig }) => void
@@ -61,22 +63,17 @@ export function WorkflowHttpConfig(props: {
           </div>
         </div>
         <div class="wb-http-api">
-          <select aria-label={w("httpMethod")} value={config().method}
-            onChange={(event) => {
-              const method = Workbench.HttpMethod.literals.find((item) => item === event.currentTarget.value)
-              if (method) change({ method })
-            }}>
-            <For each={Workbench.HttpMethod.literals}>{(method) => <option>{method}</option>}</For>
-          </select>
+          <SelectV2 class="wb-node-select" aria-label={w("httpMethod")} disabled={props.disabled} allowDuplicateSelectionEvents={false}
+            options={[...Workbench.HttpMethod.literals]} current={config().method}
+            onSelect={method => { if (method) change({ method }) }} />
           <input aria-label={w("httpURL")} value={props.url} placeholder="https://example.com/v1/items"
             onInput={(event) => props.onURL(event.currentTarget.value)} />
         </div>
         <Show when={local.open === "auth"}><div class="wb-http-expanded">
-          <select aria-label={w("httpAuthorization")} value={authorization().type}
-            onChange={(event) => change({ authorization: { type: event.currentTarget.value as NonNullable<Workbench.HttpConfig["authorization"]>["type"] } })}>
-            <option value="none">{w("httpNone")}</option><option value="basic">Basic</option>
-            <option value="bearer">Bearer</option><option value="custom">API key</option>
-          </select>
+          <SelectV2 class="wb-node-select" aria-label={w("httpAuthorization")} disabled={props.disabled} allowDuplicateSelectionEvents={false}
+            options={["none", "basic", "bearer", "custom"] as const} current={authorization().type}
+            label={value => value === "none" ? w("httpNone") : value === "basic" ? "Basic" : value === "bearer" ? "Bearer" : "API key"}
+            onSelect={type => { if (type) change({ authorization: { type } }) }} />
           <Show when={authorization().type === "basic"}>
             <label>{w("httpUser")}<input value={authorization().username ?? ""} onInput={(event) =>
               change({ authorization: { ...authorization(), username: event.currentTarget.value } })} /></label>

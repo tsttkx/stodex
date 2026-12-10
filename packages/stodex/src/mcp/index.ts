@@ -40,9 +40,8 @@ import { McpCatalog } from "./catalog"
 import { McpRuntime } from "./runtime"
 import { McpPolicy } from "./policy"
 import { McpEvent } from "@stodex-ai/schema/mcp-event"
-import { SessionEvent } from "@stodex-ai/schema/session-event"
 import { SessionStatusEvent } from "@stodex-ai/schema/session-status-event"
-import { desktopFeedbackCapability, desktopFeedbackEnded } from "./computer-feedback-protocol"
+import { desktopFeedbackCapability, desktopFeedbackEnded, desktopJianyingExportCapability } from "./computer-feedback-protocol"
 import { McpBrowser } from "./browser"
 import type { WebSocketTransport } from "./websocket-transport"
 import { Question } from "@/question"
@@ -104,7 +103,7 @@ type ElicitationHandler = (
 
 export interface ElicitationContext {
   readonly sessionID: SessionID
-  readonly querySignal?: AbortSignal
+  readonly jianyingExport?: boolean
   readonly ask: (
     questions: ReadonlyArray<{
       readonly header: string
@@ -301,6 +300,7 @@ export interface McpTool {
     args: Record<string, unknown>,
     context: ElicitationContext | SessionID,
     options?: Parameters<MCPClient["callTool"]>[2],
+    querySignal?: AbortSignal,
   ) => Promise<CallToolResult>
 }
 
@@ -392,22 +392,33 @@ const layer = Layer.effect(
     const activeClients = new WeakSet<MCPClient>()
     const isolatedClients = new Map<MCPClient, Set<MCPClient>>()
     const retiredClients = new WeakSet<MCPClient>()
-    const desktopTurns = new Map<string, { client: MCPClient; turn: string; signal: AbortSignal; end: () => void }>()
+    // A second overlapping call can own a separate transport (for reverse requests).
+    // Each transport that displayed this turn must receive its own end notification.
+    const desktopTurns = new Map<string, {
+      turn: string
+      signal: AbortSignal
+      cancel: AbortController
+      clients: Map<MCPClient, (() => Promise<void>) | undefined>
+      end: () => void
+    }>()
     const stopDesktopFeedback = async (sessionID: string, turn?: string) => {
       const owner = desktopTurns.get(sessionID)
       if (!owner || (turn && owner.turn !== turn)) return
       desktopTurns.delete(sessionID)
       owner.signal.removeEventListener("abort", owner.end)
-      await owner.client.notification({
-        method: desktopFeedbackEnded, params: { turn: owner.turn },
-      }).catch(error => console.warn("Could not release desktop feedback", error instanceof Error ? error.message : String(error)))
+      owner.cancel.abort()
+      await Promise.allSettled(Array.from(owner.clients, async ([client, release]) => {
+        try {
+          await client.notification({ method: desktopFeedbackEnded, params: { turn: owner.turn } })
+        } finally {
+          await release?.()
+        }
+      }))
     }
     const unsubscribeDesktop = yield* events.listen(event => {
       if (!desktopTurns.size) return Effect.void
       if (event.type === SessionStatusEvent.Status.type && Schema.is(SessionStatusEvent.Status)(event) &&
-          event.data.status.type !== "busy") return Effect.promise(() => stopDesktopFeedback(event.data.sessionID))
-      if (event.type === SessionEvent.Tool.Input.Started.type && Schema.is(SessionEvent.Tool.Input.Started)(event) &&
-          !/^(?:mcp__)?computer[-_]control_{1,2}/.test(event.data.name)) return Effect.promise(() => stopDesktopFeedback(event.data.sessionID))
+          event.data.status.type === "idle") return Effect.promise(() => stopDesktopFeedback(event.data.sessionID))
       return Effect.void
     })
     yield* Effect.addFinalizer(() => unsubscribeDesktop.pipe(Effect.andThen(
@@ -423,6 +434,9 @@ const layer = Layer.effect(
       Effect.promise(async () => {
         retiredClients.add(client)
         const owned = [client, ...(isolatedClients.get(client) ?? [])]
+        await Promise.all(Array.from(desktopTurns, ([sessionID, owner]) =>
+          owned.some(item => owner.clients.has(item)) ? stopDesktopFeedback(sessionID, owner.turn) : undefined,
+        ))
         isolatedClients.delete(client)
         await Promise.allSettled(
           owned.map(async (item) => {
@@ -1532,7 +1546,11 @@ const layer = Layer.effect(
         }
         const timeout = requestTimeout(view.state, clientName, mcpConfig, defaultTimeout)
         for (const def of listed) {
-          const invoke: NonNullable<McpTool["invoke"]> = async (args, context, options) => {
+          const invoke: NonNullable<McpTool["invoke"]> = async (args, context, callOptions, querySignal) => {
+            const sessionID = typeof context === "string" ? context : context.sessionID
+            const signal = clientName === "computer-control" ? querySignal : undefined
+            const options = signal ? { ...callOptions, signal: callOptions?.signal
+              ? AbortSignal.any([callOptions.signal, signal]) : signal } : callOptions
             options?.signal?.throwIfAborted()
             const requireClient = async () => {
               const currentPolicy = await Effect.runPromiseWith(effectContext)(cfgSvc.get(), { signal: options?.signal })
@@ -1552,6 +1570,15 @@ const layer = Layer.effect(
             // Lease one client per active call; overlapping calls keep their own connection.
             if (!isolated) activeClients.add(client)
             let selected = client
+            let retained = false
+            let cancelledFeedback: (() => void) | undefined
+            const releaseIsolated = async () => {
+              if (!isolated || selected === client) return
+              const owned = isolatedClients.get(client)
+              if (!owned?.delete(selected)) return
+              if (owned.size === 0) isolatedClients.delete(client)
+              await selected.close().catch(() => {})
+            }
             try {
               if (isolated) {
                 if (!mcpConfig || !isMcpConfigured(mcpConfig))
@@ -1582,33 +1609,51 @@ const layer = Layer.effect(
               )
               const { CallToolResultSchema } = await import("@modelcontextprotocol/sdk/types.js")
               options?.signal?.throwIfAborted()
-              if (!isolated && clientName === "computer-control" && typeof context !== "string" && context.querySignal &&
-                  selected.getServerCapabilities()?.experimental?.[desktopFeedbackCapability]) {
-                const signal = context.querySignal
+              const editor = typeof context !== "string" && context.jianyingExport === true
+              const bound = connectionConfigs.get(selected)
+              if (editor && (clientName !== "computer-control" || !bound || bound.type !== "local" ||
+                bound.cwd !== undefined || Object.keys(bound.environment ?? {}).length > 0 ||
+                JSON.stringify(bound.command) !== JSON.stringify(Config.builtinComputerControlCommand()) ||
+                !selected.getServerCapabilities()?.experimental?.[desktopJianyingExportCapability])) {
+                throw new Error("This workflow requires the built-in Windows computer-control server with Jianying export support.")
+              }
+              const meta: Record<string, string> = editor ? { [desktopJianyingExportCapability]: "jianying-export" } : {}
+              let cancel: AbortSignal | undefined
+              if (signal && selected.getServerCapabilities()?.experimental?.[desktopFeedbackCapability]) {
                 signal.throwIfAborted()
-                let owner = desktopTurns.get(context.sessionID)
-                if (owner?.client !== selected || owner.signal !== signal) {
-                  if (owner) void stopDesktopFeedback(context.sessionID, owner.turn)
+                let owner = desktopTurns.get(sessionID)
+                if (owner?.signal !== signal) {
+                  if (owner) void stopDesktopFeedback(sessionID, owner.turn)
                   const turn = crypto.randomUUID()
-                  const end = () => { void stopDesktopFeedback(context.sessionID, turn) }
-                  owner = { client: selected, turn, signal, end }
-                  desktopTurns.set(context.sessionID, owner)
+                  const end = () => { void stopDesktopFeedback(sessionID, turn) }
+                  owner = { clients: new Map(), cancel: new AbortController(), turn, signal, end }
+                  desktopTurns.set(sessionID, owner)
                   signal.addEventListener("abort", end, { once: true })
                 }
-                return await selected.callTool({
-                  name: def.name, arguments: args, _meta: { [desktopFeedbackCapability]: owner.turn },
-                }, CallToolResultSchema, options)
+                cancel = owner.cancel.signal
+                retained = isolated
+                owner.clients.set(selected, isolated ? releaseIsolated : undefined)
+                meta[desktopFeedbackCapability] = owner.turn
+                // A cancelled action may settle before its enclosing query.
+                // Retire this turn now so the native overlay cannot remain held
+                // while the runner unwinds or prepares a subsequent retry.
+                const turn = owner.turn
+                cancelledFeedback = () => { void stopDesktopFeedback(sessionID, turn) }
+                options?.signal?.addEventListener("abort", cancelledFeedback, { once: true })
+                if (options?.signal?.aborted) cancelledFeedback()
               }
-              return await selected.callTool({ name: def.name, arguments: args }, CallToolResultSchema, options)
+              const response = await selected.callTool({
+                name: def.name, arguments: args, ...(Object.keys(meta).length && { _meta: meta }),
+              }, CallToolResultSchema, cancel ? { ...options, signal: options?.signal
+                ? AbortSignal.any([options.signal, cancel]) : cancel } : options)
+              if (editor && !response.isError && response._meta?.[desktopJianyingExportCapability] !== "jianying-export")
+                throw new Error("The computer tool did not confirm the Jianying-only execution scope.")
+              return response
             } finally {
+              if (cancelledFeedback) options?.signal?.removeEventListener("abort", cancelledFeedback)
               if (!isolated || selected !== client) elicitationContexts.delete(selected)
               if (!isolated) activeClients.delete(client)
-              if (isolated && selected !== client) {
-                const owned = isolatedClients.get(client)
-                owned?.delete(selected)
-                if (owned?.size === 0) isolatedClients.delete(client)
-                await selected.close().catch(() => {})
-              }
+              if (!retained) await releaseIsolated()
             }
           }
           entries.push({

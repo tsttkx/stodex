@@ -23,9 +23,10 @@ export type DynamicWorkflowRunProgress = {
   hostSessionID?: string
   workflowName: string
   canvas?: Workbench.RunOrigin
+  archive?: Workbench.OutputArchive
   status: "running" | "completed" | "failed" | "killed"
   paused?: boolean
-  phases: Array<{ title: string; status: "running" | "done" }>
+  phases: Array<{ title: string; status: "running" | "done" | "killed" }>
   declaredPhases: string[]
   currentPhase: string | null
   agents: DynamicWorkflowAgentProgress[]
@@ -107,7 +108,7 @@ export function createDynamicWorkflowProgressStore(bus: DynamicWorkflowProgressB
   const apply = (event: ProgressEvent) => {
     if (event.type === "log") {
       const run = runs.get(event.runId)
-      if (!run?.workflowName.startsWith("studio-") || !event.message.startsWith("studio-node ")) return
+      if (run?.status !== "running" || !run.workflowName.startsWith("studio-") || !event.message.startsWith("studio-node ")) return
       if (event.message.length > 800_000) return
       const value = Schema.decodeUnknownOption(Schema.UnknownFromJsonString)(event.message.slice(12))
       if (value._tag !== "Some" || !value.value || typeof value.value !== "object") return
@@ -260,13 +261,7 @@ export function createDynamicWorkflowProgressStore(bus: DynamicWorkflowProgressB
     if (event.type === "run_done") {
       run.status = event.status
       run.paused = false
-      if (event.status === "killed" || event.status === "failed") {
-        run.agents.forEach((agent) => {
-          if (agent.status !== "running") return
-          agent.status = "done"
-          agent.resultKind = event.status === "killed" ? "stopped" : "dead"
-        })
-      }
+      if (event.status === "killed" || event.status === "failed") settleInterruptedWork(run)
       if (event.returnValue !== undefined) run.returnValue = serializableResult(event.returnValue)
       if (event.error !== undefined) run.error = event.error
     }
@@ -280,6 +275,7 @@ export function createDynamicWorkflowProgressStore(bus: DynamicWorkflowProgressB
     get: (runId) => runs.get(runId),
     hydrate(run) {
       if (runs.has(run.runId)) return
+      if (run.status === "killed" || run.status === "failed") settleInterruptedWork(run)
       runs.set(run.runId, run)
       notify()
     },
@@ -289,6 +285,22 @@ export function createDynamicWorkflowProgressStore(bus: DynamicWorkflowProgressB
     },
     getSnapshot: () => [...runs.values()].sort((left, right) => right.updatedAt - left.updatedAt),
   }
+}
+
+function settleInterruptedWork(run: DynamicWorkflowRunProgress) {
+  run.paused = false
+  run.currentPhase = null
+  for (const agent of run.agents) {
+    if (agent.status !== "running") continue
+    agent.status = "done"
+    agent.resultKind = run.status === "killed" ? "stopped" : "dead"
+  }
+  for (const phase of run.phases) {
+    if (phase.status === "running") phase.status = "killed"
+  }
+  if (run.nodeTrace) run.nodeTrace = run.nodeTrace.map(step =>
+    step.status === "running" ? { ...step, status: "killed", time: Math.max(step.time, run.updatedAt) } : step,
+  )
 }
 
 function serializableResult(value: unknown) {

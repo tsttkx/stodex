@@ -1,14 +1,17 @@
 import { createEffect, For, lazy, Show, Suspense, type JSX } from "solid-js"
 import { Tabs } from "@stodex-ai/ui/tabs"
 import { IconButton } from "@stodex-ai/ui/icon-button"
+import { getFilename } from "@stodex-ai/core/util/path"
 import { useFile } from "@/context/file"
 import { useLanguage } from "@/context/language"
+import { previewMediaMime } from "@/utils/web-file-link"
 import { WebLoading } from "../web-loading"
 import { WebReviewToolbarButton } from "../web-review-toolbar-icon"
 import { useWebFileActions } from "../web-file-actions"
 import { useWorkbenchText } from "./copy"
 import { libraryFileIcon, WorkbenchIcon } from "./icon"
 import { LibraryPanelResize } from "./library-panel-resize"
+import { createLibraryMediaPreview, LibraryMediaPreview } from "./library-media-preview"
 
 const WebFilePreview = lazy(() => import("../web-file-preview"))
 
@@ -90,7 +93,8 @@ export function LibraryReferenceFile(props: {
   const actions = useWebFileActions(() => props.path)
   const t = useWorkbenchText()
   const language = useLanguage()
-  createEffect(() => void file.preview(props.path))
+  const media = createLibraryMediaPreview(() => props.path)
+  createEffect(() => { if (!previewMediaMime(props.path)) void file.preview(props.path) })
   return (
     <>
       <div class="wb-reference-tools">
@@ -107,8 +111,13 @@ export function LibraryReferenceFile(props: {
         <IconButton icon="open-file" variant="ghost" aria-label={t("libraryOpenInMain")} title={t("libraryOpenInMain")} onClick={props.onOpen} />
       </div>
       <Suspense fallback={<WebLoading fill />}>
-        <WebFilePreview path={props.path} zoom={0} onDownload={() => void actions.download()}
-          onOpen={actions.local() ? () => void actions.open("open") : undefined} />
+        <Show when={previewMediaMime(props.path)} fallback={
+          <WebFilePreview path={props.path} zoom={0} onDownload={() => void actions.download()}
+            onOpen={actions.local() ? () => void actions.open("open") : undefined} />
+        }>
+          <LibraryMediaPreview preview={media} path={props.path} title={getFilename(props.path)}
+            onOpen={actions.local() ? () => void actions.open("open") : undefined} onDownload={() => void actions.download()} />
+        </Show>
       </Suspense>
     </>
   )

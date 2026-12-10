@@ -105,15 +105,17 @@ export const RUN_STATUS_TEXT: Record<DynamicWorkflowRun["status"], string> = {
   killed: "killed",
 }
 
-export type PhaseStatus = "running" | "done" | "pending"
+export type PhaseStatus = "running" | "done" | "pending" | "killed"
 
 export const PHASE_MARK: Record<PhaseStatus, string> = {
+  killed: "■",
   running: "●",
   done: "✓",
   pending: "○",
 }
 
 export const PHASE_COLOR: Record<PhaseStatus, keyof Theme> = {
+  killed: "subtle",
   running: "warning",
   done: "success",
   pending: "subtle",

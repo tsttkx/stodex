@@ -10,6 +10,7 @@ import { Location } from "./location"
 import { LocationMutation } from "./location-mutation"
 import { AgentV2 } from "./agent"
 import { SessionV2 } from "./session"
+import { SessionV1 } from "./v1/session"
 import { SessionPlan } from "./session/plan"
 import { TeamPlan } from "./session/team-plan"
 import { SessionTable } from "./session/sql"
@@ -189,6 +190,7 @@ interface Pending {
   readonly denyAliases?: readonly string[]
   readonly forcePrompt?: boolean
   readonly deferred: Deferred.Deferred<void, DeclinedError | CorrectedError | BlockedError>
+  state: "publishing" | "waiting" | "auto-released"
 }
 
 const layer = Layer.effect(
@@ -680,7 +682,6 @@ const layer = Layer.effect(
         return rule ? [{ resource, effect: rule.effect, origin: rule.origin }] : []
       }) : []
       if (denied(input, rules) || explicit.some((rule) => rule.effect === "deny")) return { effect: "deny" as const, rules }
-      if (automatic && input.action === "workflow.start") return { effect: "allow" as const, rules }
       if (yield* autoDirectoryAccess(input)) return { effect: "allow" as const, rules }
       if (input.source?.type === "tool" && promptToolGrants.has(toolCallKey(input.sessionID, input.source.callID)))
         return { effect: "allow" as const, rules: [] }
@@ -699,10 +700,16 @@ const layer = Layer.effect(
       if (input.metadata?.securityCheck === true) return { effect: "ask" as const, rules }
       if (workflowScope && input.resources.every((resource) => evaluate(input.action, resource, grants).effect === "allow"))
         return { effect: "allow" as const, rules }
+      const autoLaunch = input.action === "workflow.start" && automatic && !ordinaryPlan && !TeamPlan.active(input.sessionID, session?.metadata)
+      if (!autoLaunch && input.action === "workflow.start" && input.metadata?.askOnMissingWorkflowRule === true &&
+          session?.metadata?.permissionMode !== "bypassPermissions")
+        return { effect: "ask" as const, rules }
       const hookDecision =
         input.source?.type === "tool"
           ? toolHookDecisions.get(toolCallKey(input.sessionID, input.source.callID))
           : undefined
+      if (autoLaunch && hookDecision?.behavior !== "ask")
+        return { effect: "allow" as const, rules, automaticWorkflowLaunch: true }
       if (hookDecision) {
         if (input.metadata?.securityCheck === true || hookDecision.behavior === "ask")
           return { effect: "ask" as const, rules }
@@ -756,11 +763,35 @@ const layer = Layer.effect(
       }
     }
 
+    const releaseAutoCanvas = EffectRuntime.fnUntraced(function* (item: Pending) {
+      if (item.state !== "waiting" || item.forcePrompt || item.request.action !== "workflow.start" ||
+        item.request.metadata?.workflowKind !== "canvas" || pending.get(item.request.id) !== item) return
+      const result = yield* evaluateInput({ ...item.request, agent: item.agent, denyAliases: item.denyAliases }).pipe(
+        EffectRuntime.catchTag("Session.NotFoundError", () => EffectRuntime.succeed(undefined)),
+      )
+      if (!result || !("automaticWorkflowLaunch" in result) || pending.get(item.request.id) !== item) return
+      item.state = "auto-released"
+      pending.delete(item.request.id)
+      yield* Deferred.succeed(item.deferred, undefined)
+      yield* events.publish(Event.Replied, {
+        sessionID: item.request.sessionID, requestID: item.request.id, reply: "once",
+      }, { location })
+    })
+
+    const unsubscribe = yield* events.listen((event) => {
+      if (!pending.size || event.type !== SessionV1.Event.Updated.type) return EffectRuntime.void
+      const update = event.data as EventV2.Data<typeof SessionV1.Event.Updated>
+      if (update.info.metadata?.permissionMode !== "auto") return EffectRuntime.void
+      return EffectRuntime.forEach([...pending.values()].filter((item) => item.request.sessionID === update.sessionID),
+        releaseAutoCanvas, { discard: true })
+    })
+    yield* EffectRuntime.addFinalizer(() => unsubscribe)
+
     const create = (request: Request, agent?: AgentV2.ID, denyAliases?: readonly string[], forcePrompt?: boolean) =>
       EffectRuntime.uninterruptible(
         EffectRuntime.gen(function* () {
           const deferred = yield* Deferred.make<void, DeclinedError | CorrectedError | BlockedError>()
-          const item = { request, agent, denyAliases, forcePrompt, deferred }
+          const item: Pending = { request, agent, denyAliases, forcePrompt, deferred, state: "publishing" }
           if (pending.has(request.id)) return yield* EffectRuntime.die(`Duplicate pending permission ID: ${request.id}`)
           pending.set(request.id, item)
           yield* events
@@ -768,6 +799,9 @@ const layer = Layer.effect(
             .pipe(EffectRuntime.onError(() => EffectRuntime.sync(() => {
               if (pending.get(request.id) === item) pending.delete(request.id)
             })))
+          item.state = "waiting"
+          // A mode change can commit between the first policy evaluation and publication of this card.
+          yield* releaseAutoCanvas(item)
           return item
         }),
       )
@@ -791,7 +825,10 @@ const layer = Layer.effect(
         return { id: value.id, effect: "deny" as const }
       if (decision?.behavior === "allow") return { id: value.id, effect: "allow" as const }
       if (decision?.behavior === "deny") return { id: value.id, effect: "deny" as const }
-      if (result.effect === "ask") yield* create(value, input.agent, input.denyAliases)
+      if (result.effect === "ask") {
+        const item = yield* create(value, input.agent, input.denyAliases)
+        if (item.state === "auto-released") return { id: value.id, effect: "allow" as const }
+      }
       return { id: value.id, effect: result.effect }
     })
 

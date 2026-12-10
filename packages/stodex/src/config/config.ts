@@ -212,6 +212,13 @@ export class Service extends Context.Service<Service, Interface>()("@stodex/Conf
 
 export const use = serviceUse(Service)
 
+export function builtinComputerControlCommand() {
+  // Split Bun chunks can retain source URLs even when launched from the compiled CLI.
+  if (typeof STODEX_BUNDLED_CLI !== "undefined" && STODEX_BUNDLED_CLI) return [process.execPath, "mcp", "computer-control"]
+  const cli = typeof STODEX_SOURCE_CLI === "string" ? STODEX_SOURCE_CLI : fileURLToPath(new URL("../index.ts", import.meta.url))
+  return [process.execPath, "run", "--conditions=browser", cli, "mcp", "computer-control"]
+}
+
 export function localConfigFile(directory: string) {
   const candidates = ["stodex.jsonc", "stodex.json"].map((name) => path.join(directory, ".stodex", name))
   return candidates.find((file) => existsSync(file)) ?? candidates[1]!
@@ -937,15 +944,7 @@ const layer = Layer.effect(
         }
         const desktop = result.mcp?.["computer-control"]
         if (["win32", "darwin"].includes(process.platform) && (!desktop || !("type" in desktop))) {
-          const source = typeof STODEX_SOURCE_CLI === "string" ? pathToFileURL(STODEX_SOURCE_CLI) : import.meta.url
-          // A split Bun chunk can have a source URL even inside the executable.
-          const bundled = typeof STODEX_BUNDLED_CLI !== "undefined" && STODEX_BUNDLED_CLI
-          const command = bundled ? [process.execPath] : [
-            process.execPath, "run", "--conditions=browser", fileURLToPath(new URL(
-              typeof STODEX_SOURCE_CLI === "string" ? "./index.ts" : "../index.ts", source,
-            )),
-          ]
-          result.mcp = { ...result.mcp, "computer-control": { type: "local", command: [...command, "mcp", "computer-control"], enabled: desktop?.enabled === true } }
+          result.mcp = { ...result.mcp, "computer-control": { type: "local", command: builtinComputerControlCommand(), enabled: desktop?.enabled === true } }
         }
 
         return {

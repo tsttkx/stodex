@@ -20,6 +20,17 @@ export { Admitted, Delivery }
 const decodePrompt = Schema.decodeUnknownSync(Prompt)
 const encodePrompt = Schema.encodeSync(Prompt)
 
+// A stop can reach the server before the corresponding HTTP prompt. Keep that
+// exact ID cancelled in the durable Session log, rather than waiting for a reply.
+const interrupted = (db: DatabaseService, sessionID: SessionSchema.ID, id: SessionMessage.ID) =>
+  db.select({ seq: EventTable.seq }).from(EventTable).where(and(
+    eq(EventTable.aggregate_id, sessionID),
+    eq(EventTable.type, `${SessionEvent.PromptDecided.type}.${SessionEvent.PromptDecided.durable?.version}`),
+    sql`json_extract(${EventTable.data}, '$.messageID') = ${id}`,
+    sql`json_extract(${EventTable.data}, '$.decision') = 'cancel'`,
+    sql`json_extract(${EventTable.data}, '$.reason') = 'Interrupted by user'`,
+  )).orderBy(asc(EventTable.seq)).limit(1).get().pipe(Effect.orDie)
+
 const fromRow = (row: typeof SessionInputTable.$inferSelect): Admitted =>
   Admitted.make({
     admittedSeq: row.admitted_seq,
@@ -79,21 +90,19 @@ export const admit = Effect.fn("SessionInput.admit")(function* (
       { metadata: input.metadata },
     )
     .pipe(
-      Effect.flatMap((event) =>
-        event.durable === undefined
-          ? Effect.die("Prompt admission event is missing aggregate sequence")
-          : Effect.succeed(
-              Admitted.make({
-                admittedSeq: event.durable.seq,
-                id: input.id,
-                sessionID: input.sessionID,
-                prompt: input.prompt,
-                delivery: input.delivery,
-                timeCreated: timestamp,
-                ...(input.held ? { held: true } : {}),
-              }),
-            ),
-      ),
+      Effect.flatMap((event) => {
+        if (event.durable === undefined) return Effect.die("Prompt admission event is missing aggregate sequence")
+        const receipt = Admitted.make({
+          admittedSeq: event.durable.seq,
+          id: input.id,
+          sessionID: input.sessionID,
+          prompt: input.prompt,
+          delivery: input.delivery,
+          timeCreated: timestamp,
+          ...(input.held ? { held: true } : {}),
+        })
+        return find(db, input.id).pipe(Effect.map(stored => stored ?? receipt))
+      }),
       Effect.catchDefect((defect) =>
         find(db, input.id).pipe(Effect.flatMap((stored) => (stored ? Effect.succeed(stored) : Effect.die(defect)))),
       ),
@@ -120,6 +129,11 @@ export const projectAdmitted = Effect.fn("SessionInput.projectAdmitted")(functio
     .get()
     .pipe(Effect.orDie)
   if (message !== undefined) return yield* Effect.die(new LifecycleConflict({ id: input.id }))
+  // Projection and cancellation publication run under the same database write
+  // transaction. Either arrival order leaves no executable late input behind.
+  const cancellation = input.prompt.execution?.interactive === true && !input.held && !input.agentTaskID
+    ? yield* interrupted(db, input.sessionID, input.id)
+    : undefined
   yield* RevertHistory.freeze(db, input.sessionID)
   const stored = yield* db
     .insert(SessionInputTable)
@@ -132,6 +146,7 @@ export const projectAdmitted = Effect.fn("SessionInput.projectAdmitted")(functio
       time_created: DateTime.toEpochMillis(input.timeCreated),
       agent_task_id: input.agentTaskID,
       held: input.held ?? false,
+      cancelled_seq: cancellation?.seq,
     })
     .onConflictDoNothing()
     .returning({ id: SessionInputTable.id })
@@ -203,9 +218,12 @@ export const projectDecided = Effect.fn("SessionInput.projectDecided")(function*
     readonly messageID: SessionMessage.ID
     readonly decision: "release" | "cancel"
     readonly seq: number
+    readonly reason?: string
   },
 ) {
   const existing = yield* find(db, input.messageID)
+  if ((!existing || existing.sessionID !== input.sessionID) && input.decision === "cancel" &&
+    input.reason === "Interrupted by user") return
   if (!existing || existing.sessionID !== input.sessionID || existing.promotedSeq !== undefined)
     return yield* Effect.die(new LifecycleConflict({ id: input.messageID }))
   if (existing.cancelledSeq !== undefined) {
@@ -257,6 +275,13 @@ export const cancelPendingInteractive = Effect.fn("SessionInput.cancelPendingInt
         SessionEvent.PromptDecided,
         Effect.gen(function* () {
           const current = yield* find(db, id)
+          if (!current && inputIDs) {
+            const session = yield* db.select({ id: SessionTable.id }).from(SessionTable)
+              .where(eq(SessionTable.id, sessionID)).get().pipe(Effect.orDie)
+            if (!session || (yield* interrupted(db, sessionID, id))) return
+            return { sessionID, messageID: id, timestamp: yield* DateTime.now,
+              decision: "cancel" as const, reason: "Interrupted by user" }
+          }
           if (
             !current ||
             current.sessionID !== sessionID ||
@@ -277,6 +302,7 @@ export const cancelPendingInteractive = Effect.fn("SessionInput.cancelPendingInt
         }),
       )
       const current = yield* find(db, id)
+      if (!current && (yield* interrupted(db, sessionID, id))) return id
       return current?.sessionID === sessionID && current.cancelledSeq !== undefined ? id : undefined
     }),
   )

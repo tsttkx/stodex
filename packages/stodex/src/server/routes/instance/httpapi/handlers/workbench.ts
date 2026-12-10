@@ -27,13 +27,14 @@ import {
   readWorkbench,
   saveWorkbench,
   uploadLibraryFile,
+  streamLibraryFile,
   WorkbenchConflict,
 } from "@/workbench/store"
 import { knownWorkbench, registeredWorkbenchDirectories, sharedKind, sharedPath, sharedWorkbench } from "@/workbench/shared"
 import { hasItem } from "@/workbench/tools"
 import { initializePersonalLibrary } from "@/workbench/personal-library"
 import { checkCanvasWorkflow } from "@/workbench/workflow"
-import { importWorkflowMedia, playWorkflowMedia, previewWorkflowMedia } from "@/workbench/media"
+import { importWorkflowMedia, playWorkflowMedia, previewWorkflowMedia, previewLibraryMedia } from "@/workbench/media"
 import { WorkbenchError } from "../groups/workbench"
 import { InstanceHttpApi } from "../runtime-api"
 
@@ -92,7 +93,7 @@ export const workbenchHandlers = HttpApiBuilder.group(InstanceHttpApi, "workbenc
           const instance = yield* InstanceState.context
           const directory = sharedKind(ctx.query.kind) ? yield* knownWorkbench(global.data, instance.directory) : instance.directory
           return yield* Effect.tryPromise({
-            try: () => listWorkbench(directory, ctx.query.cursor, ctx.query.kind, ctx.query.trash === "true"),
+            try: () => listWorkbench(directory, ctx.query.cursor, ctx.query.kind, ctx.query.trash === "true", undefined, ctx.query.query),
             catch: failure,
           })
         }),
@@ -119,7 +120,7 @@ export const workbenchHandlers = HttpApiBuilder.group(InstanceHttpApi, "workbenc
           const directory = sharedKind(ctx.payload.data.kind)
             ? yield* Effect.tryPromise({ try: () => sharedWorkbench(global.data, instance.directory), catch: failure }) : instance.directory
           const item = yield* Effect.tryPromise({
-            try: () => saveWorkbench(directory, ctx.payload),
+            try: () => saveWorkbench(directory, ctx.payload, { preserveLayout: !!ctx.payload.id }),
             catch: writeFailure,
           })
           yield* publishItem(directory, item.id, ctx.payload.id ? "change" : "add")
@@ -179,6 +180,21 @@ export const workbenchHandlers = HttpApiBuilder.group(InstanceHttpApi, "workbenc
           return item
         }),
       )
+      .handleRaw("libraryUploadStream", ({ query, request }) => Effect.gen(function* () {
+        const directory = yield* InstanceState.directory
+        const source = yield* HttpServerRequest.toWeb(request).pipe(Effect.mapError(failure))
+        const item = yield* Effect.tryPromise({
+          try: () => streamLibraryFile(directory, { ...query, referencePhoto: query.referencePhoto === "true" }, source.body,
+            request.headers["content-length"] === undefined ? NaN : Number(request.headers["content-length"])),
+          catch: writeFailure,
+        })
+        yield* publishItem(directory, item.id, query.id ? "change" : "add")
+        return HttpServerResponse.jsonUnsafe(item)
+      }))
+      .handle("libraryPreview", ({ query }) => Effect.gen(function* () {
+        const directory = yield* InstanceState.directory
+        return yield* Effect.tryPromise({ try: () => previewLibraryMedia(directory, query.path, query.name), catch: failure })
+      }))
       .handle("libraryProposal", ({ payload }) =>
         Effect.gen(function* () {
           const request = payload.text.trim()
@@ -289,15 +305,24 @@ export const workbenchHandlers = HttpApiBuilder.group(InstanceHttpApi, "workbenc
           if (!parent || path.relative(parent.location.directory, directory) !== "")
             return yield* new WorkbenchError({ message: "Choose a host conversation in the current project" })
           const { prepareCanvasRun } = yield* Effect.promise(() => import("@/workbench/runs"))
-          const input = yield* Effect.tryPromise({
-            try: async () => prepareCanvasRun(await sharedWorkbench(global.data, directory), ctx.payload),
-            catch: writeFailure,
-          })
+          const shared = yield* Effect.tryPromise({ try: () => sharedWorkbench(global.data, directory), catch: failure })
           const { relaunchDynamicWorkflow } = yield* Effect.promise(() => import("@/dynamic-workflow/relaunch"))
-          return yield* relaunchDynamicWorkflow(sessionID, input, true).pipe(
-            Effect.provide(locations.get(parent.location).pipe(Layer.orDie)),
-            Effect.mapError(failure),
-          )
+          const launch = Effect.gen(function* () {
+            const input = yield* Effect.tryPromise({ try: () => prepareCanvasRun(shared, ctx.payload), catch: writeFailure })
+            return yield* relaunchDynamicWorkflow(sessionID, input, true).pipe(
+              Effect.provide(locations.get(parent.location).pipe(Layer.orDie)), Effect.mapError(failure))
+          })
+          if (!ctx.payload.requestID) return yield* launch
+          const { canvasLaunch } = yield* Effect.promise(() => import("@/workbench/canvas-launch"))
+          const { CanvasLaunchAdmission } = yield* Effect.promise(() => import("@/workbench/launch"))
+          const result = yield* canvasLaunch({
+            directory: shared, sessionID, requestID: ctx.payload.requestID,
+            payload: { id: ctx.payload.id, args: ctx.payload.args, expectedRevision: ctx.payload.expectedRevision,
+              mode: ctx.payload.mode, nodeID: ctx.payload.nodeID },
+            authorize: () => Effect.void,
+            start: (intent) => launch.pipe(Effect.provideService(CanvasLaunchAdmission, intent)),
+          }).pipe(Effect.mapError(error => error instanceof WorkbenchError || error instanceof ConflictError ? error : writeFailure(error)))
+          return { runId: result.runId }
         }),
       )
   }),

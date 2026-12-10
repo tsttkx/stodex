@@ -21,10 +21,11 @@ export type MergedPhase = {
  * `opts.phase` emit no phase events, so those phases still derive from agents.
  */
 function derivePhaseStatus(
-  actual: { status: 'running' | 'done' } | undefined,
+  actual: { status: 'running' | 'done' | 'killed' } | undefined,
   inPhase: AgentProgress[],
 ): PhaseStatus {
   if (actual?.status === 'done') return 'done'
+  if (actual?.status === 'killed') return 'killed'
   if (inPhase.length > 0) {
     if (inPhase.some(a => a.status === 'running')) return 'running'
     if (inPhase.some(a => a.status === 'paused')) return 'paused'

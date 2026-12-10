@@ -25,7 +25,7 @@ import { useSettings } from "@/context/settings"
 import { isWebInterface, usePlatform } from "@/context/platform"
 import { createPromptInputController, createPromptProjectControls } from "@/pages/session/composer"
 import { useSessionKey } from "@/pages/session/session-layout"
-import { useComposerCommands } from "@/pages/session/use-composer-commands"
+import { useComposerCommands, useComposerModelCommands } from "@/pages/session/use-composer-commands"
 import { NEW_SESSION_CONTENT_WIDTH, newSessionCheckout, newSessionProjectRoot, newSessionWorkspace } from "@/pages/session/new-session-layout"
 import { PromptWorkspaceSelector } from "@/components/prompt-workspace-selector"
 import { useTitlebarRightMount } from "@/components/titlebar"
@@ -64,6 +64,10 @@ export default function NewSessionPage() {
   )
   const DirectoryCommands = () => {
     useComposerCommands()
+    return null
+  }
+  const ModelCommands = () => {
+    useComposerModelCommands()
     return null
   }
 
@@ -127,6 +131,9 @@ export default function NewSessionPage() {
 
   return (
     <div data-component="new-session-page" data-web={isWebInterface(platform)} class="relative size-full overflow-hidden flex flex-col">
+      <Show when={isWebInterface(platform) || directoryReady()}>
+        <ModelCommands />
+      </Show>
       <Show when={directoryReady()}>
         <DirectoryCommands />
       </Show>

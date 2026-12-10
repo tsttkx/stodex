@@ -1,13 +1,21 @@
-import { ACCEPTED_FILE_TYPES, ACCEPTED_IMAGE_TYPES } from "@/constants/file-picker"
+import { ACCEPTED_FILE_EXTENSIONS, ACCEPTED_FILE_TYPES, ACCEPTED_IMAGE_TYPES } from "@/constants/file-picker"
 
 export { ACCEPTED_FILE_TYPES }
-export const LIBRARY_OFFICE_FILE_TYPES = [".docx", ".xlsx", ".pptx", ".doc", ".xls", ".ppt", ".ods", ".odp"]
+export const LIBRARY_FILE_TYPES = [
+  ".docx", ".xlsx", ".pptx", ".doc", ".xls", ".ppt", ".ods", ".odp",
+  ".mp4", ".webm", ".mp3", ".wav", ".ogg", ".m4a",
+]
+
+export function libraryAttachment(file: File) {
+  return LIBRARY_FILE_TYPES.some((suffix) => file.name.toLowerCase().endsWith(suffix))
+}
 
 type AttachmentPicker = (
   options: {
     defaultPath?: string
     multiple?: boolean
     accept?: string[]
+      extensions?: string[]
   },
   onFile: (file: File) => Promise<unknown>,
 ) => Promise<void>
@@ -30,6 +38,8 @@ export function pickAttachmentFiles(input: {
         defaultPath: input.directory(),
         multiple: true,
         accept: input.accept ?? ACCEPTED_FILE_TYPES,
+        extensions: [...new Set([...ACCEPTED_FILE_EXTENSIONS, ...(input.accept ?? [])
+          .filter((entry) => /^\.[a-z0-9]+$/i.test(entry)).map((entry) => entry.slice(1))])],
       },
       input.onFile,
     )

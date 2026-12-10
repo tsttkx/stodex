@@ -30,6 +30,7 @@ type AttachmentTarget = { prompt: PromptTarget; cursor: number | undefined }
 
 type PromptAttachmentsCoreInput = {
   capture: () => PromptTarget
+  onFiles?: (files: File[]) => Promise<void>
   editor: () => HTMLDivElement | undefined
   focusEditor?: () => void
   addPart?: (part: ContentPart) => boolean
@@ -40,6 +41,7 @@ type PromptAttachmentsCoreInput = {
 
 type PromptAttachmentsInput = {
   prompt: ReturnType<typeof usePrompt>
+  onFiles?: (files: File[]) => Promise<void>
   editor: () => HTMLDivElement | undefined
   isDialogActive: () => boolean
   setDraggingType: (type: "image" | "@mention" | null) => void
@@ -124,6 +126,7 @@ export function createPromptAttachmentsCore(input: PromptAttachmentsCoreInput) {
     const files = items.length ? items : Array.from(clipboardData.files)
 
     if (files.length > 0) {
+      if (input.onFiles) return input.onFiles(files)
       await addAttachments(files, true, target)
       return
     }
@@ -215,6 +218,7 @@ export function createPromptAttachments(input: PromptAttachmentsInput) {
 
     const dropped = event.dataTransfer?.files
     if (!dropped) return
+    if (input.onFiles) return input.onFiles(Array.from(dropped))
 
     await attachments.addAttachments(Array.from(dropped))
   }

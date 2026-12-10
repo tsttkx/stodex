@@ -71,6 +71,9 @@ export function SelectV2<T>(props: SelectV2Props<T>) {
     "flip",
     "slide",
     "fitViewport",
+    "aria-label",
+    "aria-labelledby",
+    "aria-describedby",
   ])
 
   const inline = () => (local.appearance ?? "base") === "inline"
@@ -159,6 +162,9 @@ export function SelectV2<T>(props: SelectV2Props<T>) {
     >
       <Kobalte.Trigger
         as="div"
+        aria-label={local["aria-label"]}
+        aria-labelledby={local["aria-labelledby"]}
+        aria-describedby={local["aria-describedby"]}
         data-component="select-v2"
         data-appearance={local.appearance ?? "base"}
         data-invalid={local.invalid ? "" : undefined}

@@ -156,16 +156,14 @@ export function ResourceLibrary(props: {
         id: name,
         name,
         status: data.status,
-        description:
-          "error" in data
-            ? data.error
-            : {
-                connected: l("MCP 服务器已连接，可供会话使用。", "Connected and available to chats."),
-                disabled: l("已停用", "Disabled"),
-                needs_auth: l("需要授权", "Authorization required"),
-                failed: l("连接失败", "Connection failed"),
-                needs_client_registration: l("需要客户端注册", "Client registration required"),
-              }[data.status],
+        detail: "error" in data ? data.error : undefined,
+        description: {
+          connected: l("MCP 服务器已连接，可供会话使用。", "Connected and available to chats."),
+          disabled: l("已停用", "Disabled"),
+          needs_auth: l("需要授权", "Authorization required"),
+          failed: l("连接失败", "Connection failed"),
+          needs_client_registration: l("需要客户端注册", "Client registration required"),
+        }[data.status],
         ...source(name),
       }))
     },

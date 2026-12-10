@@ -2,14 +2,16 @@ import { WebLoading } from "@/components/web-loading"
 import { createEffect, createMemo, For, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useDialogContext } from "@kobalte/core/dialog"
-import { Dialog } from "@stodex-ai/ui/dialog"
+import { DialogV2, DialogHeader, DialogTitle, DialogBody } from "@stodex-ai/ui/v2/dialog-v2"
+import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
+import { CheckboxV2 } from "@stodex-ai/ui/v2/checkbox-v2"
 import type { Config } from "@stodex-ai/sdk/v2/client"
 import type { WebMemory } from "@stodex-ai/schema/web-memory"
 import type { DirectorySDK } from "@/context/sdk"
 import { useLanguage } from "@/context/language"
 import { formatServerError } from "@/utils/server-errors"
 import WebFileEditor, { type WebEditorFile } from "./web-file-editor"
-import "./dialog-web-workflows.css"
+import "./dialog-web-memory.css"
 
 type MemoryDraft = { path: string; exists: boolean; content: string; draft?: string; saving: boolean; error: string }
 const drafts = new Map<string, ReturnType<typeof memoryDraft>>()
@@ -196,151 +198,153 @@ export function DialogWebMemory(props: { sdk: DirectorySDK; current: () => boole
     }
   })
   return (
-    <Dialog title={language.t("web.memory.title")} size={state.selected ? "x-large" : "large"}>
-      <div
-        class="web-workflows"
-        data-component="web-memory"
-        data-kb-top-layer
-        onKeyDown={(event) => {
-          if (
-            event.key !== "Escape" ||
-            event.isComposing ||
-            event.defaultPrevented ||
-            (!state.selected && !state.folders.length)
-          )
-            return
-          event.preventDefault()
-          event.stopPropagation()
-          back()
-        }}
-      >
-        <Show when={state.error}>
-          <p role="alert">{state.error}</p>
-          <button
-            onClick={() => {
-              if (state.retry.kind === "open") return void open(state.retry.path)
-              if (state.retry.kind === "browse") return void browse(state.retry.path, state.retry.back)
-              void read()
-            }}
-          >
-            {language.t("web.settings.retry")}
-          </button>
-        </Show>
-        <Show when={state.loading}>
-          <p>
-            <WebLoading fill />
-          </p>
-        </Show>
-        <Show
-          when={state.selected && active()}
-          fallback={
-            <Show
-              when={state.listing}
-              fallback={
-                <Show when={state.panel}>
-                  {(panel) => (
-                    <>
-                      <For each={["autoMemoryEnabled", "autoDreamEnabled"] as const}>
-                        {(name) => (
-                          <label class="flex items-center gap-2">
-                            <input
-                              type="checkbox"
+    <DialogV2 class="web-memory-dialog" size={state.selected ? "x-large" : "large"}>
+      <DialogHeader closeLabel={language.t("common.close")}>
+        <DialogTitle>{language.t("web.memory.title")}</DialogTitle>
+      </DialogHeader>
+      <DialogBody>
+        <div
+          class="web-memory"
+          data-component="web-memory"
+          data-kb-top-layer
+          onKeyDown={(event) => {
+            if (
+              event.key !== "Escape" ||
+              event.isComposing ||
+              event.defaultPrevented ||
+              (!state.selected && !state.folders.length)
+            )
+              return
+            event.preventDefault()
+            event.stopPropagation()
+            back()
+          }}
+        >
+          <Show when={state.error}>
+            <p role="alert">{state.error}</p>
+            <ButtonV2
+              variant="outline"
+              onClick={() => {
+                if (state.retry.kind === "open") return void open(state.retry.path)
+                if (state.retry.kind === "browse") return void browse(state.retry.path, state.retry.back)
+                void read()
+              }}
+            >
+              {language.t("web.settings.retry")}
+            </ButtonV2>
+          </Show>
+          <Show when={state.loading}>
+            <p>
+              <WebLoading fill />
+            </p>
+          </Show>
+          <Show
+            when={state.selected && active()}
+            fallback={
+              <Show
+                when={state.listing}
+                fallback={
+                  <Show when={state.panel}>
+                    {(panel) => (
+                      <>
+                        <For each={["autoMemoryEnabled", "autoDreamEnabled"] as const}>
+                          {(name) => (
+                            <CheckboxV2
+                              label={language.t(`web.memory.${name}`)}
                               checked={panel()[name]}
                               disabled={state.busy || (name === "autoMemoryEnabled" && panel().autoMemoryLocked)}
-                              onChange={(event) => {
-                                const next = event.currentTarget.checked
-                                event.currentTarget.checked = panel()[name]
-                                void update(name, next)
-                              }}
+                              onChange={(next) => void update(name, next)}
                             />
-                            {language.t(`web.memory.${name}`)}
-                          </label>
-                        )}
-                      </For>
-                      <Show when={panel().autoMemoryLocked}>
-                        <p class="text-text-weak">{language.t("web.memory.locked")}</p>
-                      </Show>
-                      <Show when={panel().dreamRunning}>
-                        <p role="status">{language.t("web.memory.organizing")}</p>
-                      </Show>
-                      <Show when={panel().lastDreamAt > 0}>
-                        <p class="text-text-weak">
-                          {language.t("web.memory.lastOrganized")}: {new Date(panel().lastDreamAt).toLocaleString()}
-                        </p>
-                      </Show>
-                      <div class="web-workflow-list">
-                        <For each={panel().files}>
-                          {(file) => (
-                            <button
-                              class="web-workflow-row"
-                              disabled={state.loading}
-                              onClick={() => void open(file.path)}
-                            >
-                              <strong>
-                                {file.type}
-                                {file.exists ? "" : ` · ${language.t("web.memory.new")}`}
-                              </strong>
-                              <span class="break-all">{file.path}</span>
-                              <span>{file.description}</span>
-                            </button>
                           )}
                         </For>
-                      </div>
-                      <For each={panel().folders}>
-                        {(folder) => (
-                          <button
-                            class="web-workflow-row"
-                            disabled={state.loading}
-                            onClick={() => void browse(folder.path)}
-                          >
-                            <strong>{folder.label}</strong>
-                            <span class="break-all">{folder.path}</span>
-                          </button>
-                        )}
-                      </For>
-                    </>
-                  )}
-                </Show>
-              }
-            >
-              {(listing) => (
-                <>
-                  <p class="break-all text-text-weak">{listing().path}</p>
-                  <Show when={!listing().entries.length}>
-                    <p>{language.t("web.memory.empty")}</p>
-                  </Show>
-                  <For each={listing().entries}>
-                    {(entry) => (
-                      <button
-                        class="web-workflow-row"
-                        disabled={state.loading}
-                        onClick={() => void (entry.type === "directory" ? browse(entry.path) : open(entry.path))}
-                      >
-                        <span>
-                          {entry.name}
-                          {entry.type === "directory" ? "/" : ""}
-                        </span>
-                      </button>
+                        <Show when={panel().autoMemoryLocked}>
+                          <p class="text-text-weak">{language.t("web.memory.locked")}</p>
+                        </Show>
+                        <Show when={panel().dreamRunning}>
+                          <p role="status">{language.t("web.memory.organizing")}</p>
+                        </Show>
+                        <Show when={panel().lastDreamAt > 0}>
+                          <p class="text-text-weak">
+                            {language.t("web.memory.lastOrganized")}: {new Date(panel().lastDreamAt).toLocaleString()}
+                          </p>
+                        </Show>
+                        <div class="web-memory-list">
+                          <For each={panel().files}>
+                            {(file) => (
+                              <ButtonV2
+                                variant="outline"
+                                class="web-memory-row"
+                                disabled={state.loading}
+                                onClick={() => void open(file.path)}
+                              >
+                                <strong>
+                                  {file.type}
+                                  {file.exists ? "" : ` · ${language.t("web.memory.new")}`}
+                                </strong>
+                                <span class="break-all">{file.path}</span>
+                                <span>{file.description}</span>
+                              </ButtonV2>
+                            )}
+                          </For>
+                        </div>
+                        <For each={panel().folders}>
+                          {(folder) => (
+                            <ButtonV2
+                              variant="outline"
+                              class="web-memory-row"
+                              disabled={state.loading}
+                              onClick={() => void browse(folder.path)}
+                            >
+                              <strong>{folder.label}</strong>
+                              <span class="break-all">{folder.path}</span>
+                            </ButtonV2>
+                          )}
+                        </For>
+                      </>
                     )}
-                  </For>
-                </>
+                  </Show>
+                }
+              >
+                {(listing) => (
+                  <>
+                    <p class="break-all text-text-weak">{listing().path}</p>
+                    <Show when={!listing().entries.length}>
+                      <p>{language.t("web.memory.empty")}</p>
+                    </Show>
+                    <For each={listing().entries}>
+                      {(entry) => (
+                        <ButtonV2
+                          variant="outline"
+                          class="web-memory-row"
+                          disabled={state.loading}
+                          onClick={() => void (entry.type === "directory" ? browse(entry.path) : open(entry.path))}
+                        >
+                          <span>
+                            {entry.name}
+                            {entry.type === "directory" ? "/" : ""}
+                          </span>
+                        </ButtonV2>
+                      )}
+                    </For>
+                  </>
+                )}
+              </Show>
+            }
+          >
+            <p class="break-all text-text-weak">{state.selected}</p>
+            <Show when={state.selected} keyed>
+              {(path) => (
+                <div class="web-memory-editor">
+                  <WebFileEditor path={path} active={current()} file={editor} readOnly={!current()} />
+                </div>
               )}
             </Show>
-          }
-        >
-          <p class="break-all text-text-weak">{state.selected}</p>
-          <Show when={state.selected} keyed>
-            {(path) => (
-              <div class="h-[60vh]">
-                <WebFileEditor path={path} active={current()} file={editor} readOnly={!current()} />
-              </div>
-            )}
           </Show>
-        </Show>
-        <button data-action="memory-back" onClick={back}>
-          {language.t("common.goBack")}
-        </button>
-      </div>
-    </Dialog>
+          <ButtonV2 variant="outline" data-action="memory-back" onClick={back}>
+            {language.t("common.goBack")}
+          </ButtonV2>
+        </div>
+      </DialogBody>
+    </DialogV2>
   )
 }

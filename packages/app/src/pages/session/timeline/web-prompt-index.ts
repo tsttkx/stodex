@@ -15,26 +15,46 @@ export function firstReplyText(parts: Part[]) {
   }
 }
 
-export async function readOlderPrompts(input: {
+export type WebPromptIndex = {
+  prompts: Map<string, { id: string; created: number; label: string }>
+  excerpts: Map<string, string>
+  remote: boolean
+}
+
+export function promptIndexVersion(session?: Session) {
+  if (!session) return
+  const revert = session.revert
+  return JSON.stringify([session.time.updated, revert?.revision, revert?.messageID, revert?.partID, revert?.boundary, revert?.messageIDs, revert?.partIDs])
+}
+
+export async function readRemotePromptIndex(client: StodexClient, sessionID: string, signal: AbortSignal): Promise<WebPromptIndex | null> {
+  if (typeof client.session.promptIndex !== "function") return null
+  const response = await client.session.promptIndex({ sessionID }, { signal, throwOnError: false })
+  signal.throwIfAborted()
+  if (Array.isArray(response.data?.prompts)) return {
+    prompts: new Map(response.data.prompts.map(prompt => [prompt.id, prompt])),
+    excerpts: new Map(),
+    remote: true,
+  }
+  if (response.response?.status === 404 || response.response?.status === 405 || response.response?.headers.get("content-type")?.includes("text/html")) return null
+  throw response.error ?? new Error("Invalid session prompt index")
+}
+
+export async function readLegacyPromptIndex(input: {
   client: StodexClient
   session: Session
   before: string
   label: (id: string, parts: Part[]) => string
   signal: AbortSignal
-  busy?: () => boolean
-}) {
+}): Promise<WebPromptIndex> {
+  // Older servers expose only the two paginated message stores.
   const prompts = new Map<string, { id: string; created: number; label: string }>()
   const replies = new Map<string, { parent: string; created: number; text: string }>()
   const projected = new Set<string>()
   const seen = new Set<string>()
   let cursor: string | undefined = input.before
   while (cursor) {
-    // Indexing every page is background work. Give the scroll-triggered read
-    // the connection and the main thread before requesting the next page.
-    while (input.busy?.()) {
-      input.signal.throwIfAborted()
-      await new Promise((resolve) => setTimeout(resolve, 160))
-    }
+    input.signal.throwIfAborted()
     if (seen.has(cursor)) throw new Error("Session history cursor did not advance.")
     seen.add(cursor)
     const before: string = cursor
@@ -66,5 +86,5 @@ export async function readOlderPrompts(input: {
   for (const reply of [...replies.values()].sort((a, b) => a.created - b.created)) {
     if (!excerpts.has(reply.parent)) excerpts.set(reply.parent, reply.text)
   }
-  return { prompts, excerpts }
+  return { prompts: new Map([...prompts].sort(([, a], [, b]) => a.created - b.created || a.id.localeCompare(b.id))), excerpts, remote: false }
 }

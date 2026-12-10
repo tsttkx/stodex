@@ -14,6 +14,7 @@ export type LibraryCatalogEntry = {
   directory?: string
   revision?: string
   description?: string
+  searchMatch?: Workbench.Summary["searchMatch"]
   local?: boolean
   favorite?: boolean
   source?: string
@@ -76,7 +77,7 @@ export default function LibraryCatalogItems<Entry extends LibraryCatalogEntry>(p
             <span class="wb-catalog-card-icon"><WorkbenchIcon name={icon(item)} size={25} /></span>
             <span class="wb-catalog-card-body">
               <span class="wb-catalog-name"><span class="wb-catalog-title">{item.title}</span>{favorite(item)}</span>
-              <Show when={item.description}><span class="wb-catalog-metadata">{item.description}</span></Show>
+              <Show when={item.searchMatch?.snippet || item.description}>{snippet => <span class="wb-catalog-metadata wb-catalog-match">{snippet()}</span>}</Show>
               <span class="wb-catalog-card-meta">
                 {time(item)}
                 <Show when={slides() && item.size !== undefined}><span>{size(item.size)}</span></Show>
@@ -106,6 +107,7 @@ export default function LibraryCatalogItems<Entry extends LibraryCatalogEntry>(p
                     <span class="wb-catalog-title">{item.title}</span>
                     {favorite(item)}
                   </button>
+                  <Show when={item.searchMatch?.field === "content"}><span class="wb-catalog-match">{item.searchMatch?.snippet}</span></Show>
                 </td>
                 <Show when={slides()} fallback={
                   <>

@@ -25,14 +25,23 @@ export async function prepareCanvasRun(directory: string, input: {
     if (!saved) throw new Error("Publish the workflow before running the published version")
     if (input.expectedRevision && saved.publication.revision !== input.expectedRevision)
       throw new WorkbenchConflict("The published version changed. Refresh the publication and retry.")
+    await checkFilmDependency(canvasRunGraph(saved.source))
     return { script: setCanvasRunMode(saved.source, input.mode), args: input.args, maxConcurrency: saved.maxConcurrency }
   }
   if (item.revision !== input.expectedRevision) throw new WorkbenchConflict("The draft changed. Save it and retry.")
+  const compiled = await checkCanvasWorkflow(item, input.nodeID)
+  await checkFilmDependency(input.nodeID ? canvasRunGraph(compiled.source) : item.data)
   return {
-    script: setCanvasRunMode((await checkCanvasWorkflow(item, input.nodeID)).source, input.mode),
+    script: setCanvasRunMode(compiled.source, input.mode),
     args: input.args,
     maxConcurrency: item.data.settings?.maxConcurrency,
   }
+}
+
+async function checkFilmDependency(graph: Workbench.Workflow | undefined) {
+  if (!graph || ![graph, ...Object.values(graph.scopes ?? {})].some(scope => scope.nodes.some(node => node.config?.filmDelivery))) return
+  const { workflowFilmProbe } = await import("./film-delivery")
+  await workflowFilmProbe()
 }
 
 type CanvasQuery = { id?: string; runId?: string; snapshot?: "true" }
@@ -90,7 +99,7 @@ export async function listCanvasRuns(
   }
 }
 
-async function readCanvasRunGraph(directory: string, run: DynamicWorkflowRunProgress) {
+export async function readCanvasRunGraph(directory: string, run: DynamicWorkflowRunProgress) {
   const root = await realpath(directory)
   const file = path.join(dynamicWorkflowRunsDirectory(root), requireWorkflowRunId(run.runId), "script.js")
   const actual = await realpath(file).catch(() => undefined)

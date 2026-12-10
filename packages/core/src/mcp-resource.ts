@@ -18,6 +18,9 @@ export type Content =
 export type ReadResult = { readonly contents: ReadonlyArray<Content> }
 
 export interface Interface {
+  /** Connection inventory is distinct from resource inventory. Tools-only
+   * servers and servers with an empty catalog still exist. */
+  readonly servers?: (sessionID?: SessionSchema.ID) => Effect.Effect<ReadonlyArray<string>>
   readonly list: (sessionID?: SessionSchema.ID) => Effect.Effect<ReadonlyArray<Resource>>
   readonly read: (server: string, uri: string, sessionID?: SessionSchema.ID) => Effect.Effect<ReadResult | undefined>
 }
@@ -27,6 +30,7 @@ export class Service extends Context.Service<Service, Interface>()("@stodex/v2/M
 export const emptyLayer = Layer.succeed(
   Service,
   Service.of({
+    servers: () => Effect.succeed([]),
     list: () => Effect.succeed([]),
     read: () => Effect.succeed(undefined),
   }),

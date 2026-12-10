@@ -78,7 +78,8 @@ export function webToolAttachments(part: ToolPart) {
     const value = file as Record<string, unknown>
     if (typeof value.url !== "string" || typeof value.mime !== "string" || seen.has(value.url)) return []
     const image = /^image\/(png|jpeg|gif|webp)$/.test(value.mime)
-    if (!/^https?:\/\//i.test(value.url) && !(image && /^data:image\/(png|jpeg|gif|webp);base64,/i.test(value.url)))
+    const pdf = value.mime === "application/pdf" && /^data:application\/pdf;base64,/i.test(value.url)
+    if (!/^https?:\/\//i.test(value.url) && !(image && /^data:image\/(png|jpeg|gif|webp);base64,/i.test(value.url)) && !pdf)
       return []
     seen.add(value.url)
     return [
@@ -86,10 +87,39 @@ export function webToolAttachments(part: ToolPart) {
         url: value.url,
         mime: value.mime,
         image,
+        ...(/^video\//i.test(value.mime) ? { media: "video" as const } : /^audio\//i.test(value.mime) ? { media: "audio" as const } : {}),
         name: typeof value.filename === "string" ? value.filename : value.mime,
       },
     ]
   })
+}
+
+/** Omit duplicated PDF bytes from the view only; copying still uses state.output. */
+export function webToolAttachmentOutput(part: ToolPart, files: ReturnType<typeof webToolAttachments>) {
+  if (part.state.status !== "completed" || !files.some(file => file.mime === "application/pdf" && file.url.startsWith("data:"))) return
+  const output = part.state.output
+  let value: unknown
+  try {
+    value = JSON.parse(output)
+  } catch {
+    return
+  }
+  // Only transform the exact structured JSON emitted by our adapter. Arbitrary
+  // provider text, duplicate keys, large numeric literals and escapes stay raw.
+  if (JSON.stringify(value, null, 2) !== output || !value || typeof value !== "object" || Array.isArray(value)
+    || !("content" in value) || !Array.isArray(value.content)) return
+  let changed = false
+  const content = value.content.map(item => {
+    if (!item || typeof item !== "object" || item.type !== "resource" || !item.resource || typeof item.resource !== "object") return item
+    const resource = item.resource
+    if (resource.mimeType !== "application/pdf" || typeof resource.blob !== "string"
+      || !files.some(file => file.mime === resource.mimeType && file.url === `data:${resource.mimeType};base64,${resource.blob}`)) return item
+    const result = { ...resource }
+    delete result.blob
+    changed = true
+    return { ...item, resource: result }
+  })
+  return changed ? JSON.stringify({ ...value, content }, null, 2) : undefined
 }
 
 export function webToolFiles(part: ToolPart) {

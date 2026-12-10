@@ -1,8 +1,10 @@
 import { usePlatform } from "@/context/platform"
-import { Button } from "@stodex-ai/ui/button"
+import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
-import { Dialog } from "@stodex-ai/ui/dialog"
+import { Dialog, DialogFooter, DialogHeader, DialogTitleGroup } from "@stodex-ai/ui/v2/dialog-v2"
+import { useLanguage } from "@/context/language"
 import { JSX } from "solid-js"
+import "./management-dialog.css"
 
 export type DialogGoUpsellProps = {
   title: string
@@ -15,6 +17,7 @@ export type DialogGoUpsellProps = {
 export function DialogUsageExceeded(props: DialogGoUpsellProps) {
   const dialog = useDialog()
   const platform = usePlatform()
+  const language = useLanguage()
 
   const runAction = () => {
     if (props.link) platform.openLink(props.link)
@@ -28,17 +31,18 @@ export function DialogUsageExceeded(props: DialogGoUpsellProps) {
   }
 
   return (
-    <Dialog title={props.title} description={props.description} fit>
-      <div class="flex flex-col gap-4 pl-6 pr-2.5 pb-3">
-        <div class="flex justify-end gap-2">
-          <Button variant="ghost" size="large" onClick={dismiss}>
-            Don't show again
-          </Button>
-          <Button variant="primary" size="large" onClick={runAction}>
+    <Dialog fit class="management-dialog-v2">
+      <DialogHeader closeLabel={language.t("common.close")}>
+        <DialogTitleGroup title={props.title} description={props.description} />
+      </DialogHeader>
+        <DialogFooter>
+          <ButtonV2 variant="neutral" onClick={dismiss}>
+            {language.locale().startsWith("zh") ? "不再显示" : "Don't show again"}
+          </ButtonV2>
+          <ButtonV2 variant="contrast" onClick={runAction}>
             {props.actionLabel}
-          </Button>
-        </div>
-      </div>
+          </ButtonV2>
+        </DialogFooter>
     </Dialog>
   )
 }

@@ -5,6 +5,7 @@ import type { DesktopMenuAction } from "../desktop-menu"
 import { ServerConnection } from "./server"
 import type { WslServersPlatform } from "../wsl/types"
 import type { UpdaterPlatform } from "../updater"
+import type { StorageManagement } from "../storage-management"
 
 type PickerPaths = string | string[] | null
 type OpenDirectoryPickerOptions = { title?: string; multiple?: boolean }
@@ -28,6 +29,8 @@ export type FatalRendererErrorLog = {
 }
 
 type PlatformBase = {
+  storageManagement?: StorageManagement
+  downloadLibraryMedia?(url: string): Promise<void>
   materialsStorage?(action: "status" | "choose" | "cancel", title?: string): Promise<{ directory: string; pending?: string; error?: string }>
   /** Reuse the current Web interface while retaining native desktop capabilities. */
   interface?: "web"

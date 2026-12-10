@@ -1,6 +1,8 @@
 import * as InstanceState from "@/effect/instance-state"
 import { FileSystem } from "@stodex-ai/core/filesystem"
 import { LocationServiceMap } from "@stodex-ai/core/location-service-map"
+import { AppNodeBuilder } from "@stodex-ai/core/effect/app-node-builder"
+import { LayerNode } from "@stodex-ai/core/effect/layer-node"
 import { Ripgrep } from "@stodex-ai/core/ripgrep"
 import { FSUtil } from "@stodex-ai/core/fs-util"
 import { KeyedMutex } from "@stodex-ai/core/effect/keyed-mutex"
@@ -13,6 +15,7 @@ import path from "path"
 import fuzzysort from "fuzzysort"
 import { HttpApiBuilder, HttpApiError } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../runtime-api"
+import { PersonalLibraryPreview } from "../middleware/instance-context"
 
 const saves = KeyedMutex.makeUnsafe<string>()
 
@@ -22,10 +25,24 @@ export const fileHandlers = HttpApiBuilder.group(InstanceHttpApi, "file", (handl
     const locations = yield* LocationServiceMap.Service
 
     const filesystem = Effect.fnUntraced(function* <A, E, R>(effect: Effect.Effect<A, E, R>) {
+      const ctx = yield* InstanceState.context
+      if ((yield* PersonalLibraryPreview) && ctx.resolved) {
+        // Previews need the same realpath checks as project files, without building
+        // agents, tools and provider services just to display a library attachment.
+        const location = Location.Service.of({
+          directory: AbsolutePath.make(ctx.directory),
+          project: { id: ctx.resolved.id, directory: ctx.resolved.directory },
+          vcs: ctx.resolved.vcs,
+        })
+        return yield* effect.pipe(Effect.provide(AppNodeBuilder.build(
+          LayerNode.group([FileSystem.node, Location.node, FSUtil.node]),
+          [[Location.node, Layer.succeed(Location.Service, location)]],
+        ).pipe(Layer.orDie)))
+      }
       return yield* effect.pipe(
         Effect.provide(
           locations
-            .get(Location.Ref.make({ directory: AbsolutePath.make((yield* InstanceState.context).directory) }))
+            .get(Location.Ref.make({ directory: AbsolutePath.make(ctx.directory) }))
             .pipe(Layer.orDie),
         ),
       )

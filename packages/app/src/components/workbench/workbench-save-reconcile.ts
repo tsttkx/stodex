@@ -1,5 +1,6 @@
 import type { Workbench } from "@stodex-ai/schema/workbench"
 import type { WorkbenchSave } from "@stodex-ai/sdk/v2"
+import { formatServerError, isConflictError } from "../../utils/server-errors"
 
 export type PendingDraftSave = {
   id: string
@@ -17,26 +18,69 @@ export function pendingSnapshotsOf(pending?: PendingDraftSave): WorkbenchSave[] 
 
 export function appendPendingSnapshot(pending: PendingDraftSave | undefined, id: string, snapshot: WorkbenchSave): PendingDraftSave {
   const existing = pending?.id === id ? pendingSnapshotsOf(pending) : []
-  const next = existing.some((item) => sameJsonValue(item, snapshot))
-    ? existing
-    : [...existing.slice(-7), snapshot]
-  return { id, snapshot, snapshots: next }
+  const earlier = existing.filter(item => !sameJsonValue(item, snapshot))
+  return { id, snapshot, snapshots: earlier }
+}
+
+export async function submitWorkbenchDraft(input: {
+  id: string
+  value: WorkbenchSave
+  pending?: PendingDraftSave
+  read: () => Promise<Workbench.Item>
+  write: (body: WorkbenchSave) => Promise<Workbench.Item>
+  record: (pending: PendingDraftSave) => void | Promise<void>
+  conflict: () => Error
+}) {
+  const history = pendingSnapshotsOf(input.pending)
+  const read = () => input.read().catch((error: unknown) => {
+    if (isMissingWorkbenchItemError(error)) return undefined
+    throw error
+  })
+  let body: WorkbenchSave = { ...input.value, id: input.id }
+  let pending = input.pending
+  if (history.length) {
+    const remote = await read()
+    if (remote) {
+      const status = matchRemoteSavedItem(remote, body, history)
+      if (status === "matched") return remote
+      if (status === "conflict") throw input.conflict()
+      body = { ...body, expectedRevision: remote.revision }
+      // A confirmed revision supersedes all older unacknowledged writes.
+      pending = undefined
+    } else {
+      body = { ...body, expectedRevision: undefined }
+    }
+  }
+  const record = (request: WorkbenchSave) => {
+    pending = appendPendingSnapshot(pending, input.id, request)
+    return input.record(pending)
+  }
+  await record(body)
+  try {
+    return await input.write(body)
+  } catch (error) {
+    const remote = await read().catch(() => { throw error })
+    if (!remote) {
+      if (!body.expectedRevision || !isConflictError(error)) throw error
+      body = { ...body, expectedRevision: undefined }
+    } else {
+      const status = matchRemoteSavedItem(remote, body, history)
+      if (status === "matched") return remote
+      if (status === "conflict") throw input.conflict()
+      if (status !== "previous") throw error
+      body = { ...body, expectedRevision: remote.revision }
+    }
+    await record(body)
+    return input.write(body)
+  }
 }
 
 export function isMissingWorkbenchItemError(error: unknown): boolean {
-  const message = error instanceof Error
-    ? error.message
-    : typeof error === "string"
-      ? error
-      : typeof error === "object" && error !== null
-        ? String(
-            ("message" in error && typeof error.message === "string" ? error.message : "") ||
-            ("data" in error && typeof error.data === "object" && error.data !== null && "message" in error.data && typeof error.data.message === "string"
-              ? error.data.message
-              : ""),
-          )
-        : ""
-  return /not found|ENOENT/i.test(message)
+  const body = error instanceof Error && error.cause && typeof error.cause === "object" && "body" in error.cause
+    ? error.cause.body : error
+  const message = formatServerError(body)
+  return /^Workspace item (?:was )?not found[.!]?$/i.test(message)
+    || /\bENOENT\b.*[\\/]workspace[\\/]items[\\/]wsi_[\da-f]{12}_[\da-f-]{36}\.json\b/i.test(message)
 }
 
 export function createWorkbenchItemID() {
@@ -78,5 +122,6 @@ export function matchRemoteSavedItem(
   if (isSameSavedContent(submitted, remote)) return "matched"
   const history = Array.isArray(previous) ? previous : previous ? [previous] : []
   if (history.some((item) => isSameSavedContent(item, remote))) return "previous"
+  if (history.some(item => item.expectedRevision === remote.revision)) return "unchanged"
   return "conflict"
 }

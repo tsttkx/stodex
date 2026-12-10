@@ -8,7 +8,8 @@ import { useDialog } from "@stodex-ai/ui/context/dialog"
 import type { FilePart } from "@stodex-ai/sdk/v2"
 import type { DirectorySDK } from "@/context/sdk"
 import { useSDK } from "@/context/sdk"
-import { previewImageSource } from "@/utils/web-file-link"
+import { personalLibraryLocation, previewImageSource } from "@/utils/web-file-link"
+import { useSearchParams } from "@solidjs/router"
 import { decodeFilePath } from "@/context/file/path"
 import type { ServerSync } from "@/context/server-sync"
 import { useLanguage } from "@/context/language"
@@ -63,6 +64,8 @@ export function createWebSources(props: SourceContext, all: () => boolean, visib
 }
 
 export function WebSourceRow(props: { item: Source; detailed?: boolean; onOpenFile: (path: string) => void }) {
+  const [, setSearchParams] = useSearchParams()
+  const library = () => props.item.mime === "application/x-stodex-library" && personalLibraryLocation(props.item.url)
   const language = useLanguage()
   const dialog = useDialog()
   const path = () => {
@@ -113,7 +116,7 @@ export function WebSourceRow(props: { item: Source; detailed?: boolean; onOpenFi
   const cls = () => (props.detailed ? "web-source-list-row" : "web-session-card-row web-source-preview-row")
   return (
     <Show
-      when={image() || (props.item.url.startsWith("file://") && path())}
+      when={library() || image() || (props.item.url.startsWith("file://") && path())}
       fallback={
         <a
           class={cls()}
@@ -131,9 +134,12 @@ export function WebSourceRow(props: { item: Source; detailed?: boolean; onOpenFi
         class={cls()}
         aria-label={name()}
         title={path() || name()}
-        onClick={() =>
-          image() ? dialog.push(() => <ImagePreview src={props.item.url} alt={name()} />) : props.onOpenFile(path()!)
-        }
+        onClick={() => {
+          const query = library()
+          if (query) return setSearchParams(query, { scroll: false })
+          if (image()) return dialog.push(() => <ImagePreview src={props.item.url} alt={name()} />)
+          props.onOpenFile(path()!)
+        }}
       >
         {content()}
       </button>

@@ -33,7 +33,7 @@ import "./page.css"
 type Plugins = NonNullable<Awaited<ReturnType<ServerSDK["client"]["plugin"]["list"]>>["data"]>
 type Listing = { spec: string; name: string; description: string }
 type InstallReceipt = { id: string; files: string[] }
-type Sheet = "import" | "add-market" | "settings" | "preview" | "submission"
+type Sheet = "import" | "install" | "add-market" | "settings" | "preview" | "submission"
 
 export default function PluginMarket(props: { connection?: ServerConnection.Any; directory?: string }) {
   const language = useLanguage()
@@ -80,7 +80,7 @@ export default function PluginMarket(props: { connection?: ServerConnection.Any;
     error: "", skillError: "", actionError: "", pending: "", receipt: undefined as InstallReceipt | undefined, notice: "", tab: "public" as "public" | "community" | "personal", query: "",
     expanded: {} as Partial<Record<MarketGroup, boolean>>, sheet: undefined as Sheet | undefined,
     name: "", spec: "", description: "", formError: "", previewActive: true, acknowledged: false, custom: [] as MarketDefinition[],
-    desktopStatus: undefined as string | undefined, manageQuery: "",
+    desktopStatus: undefined as string | undefined, manageQuery: "", force: false, installScope: "global" as "global" | "project",
   })
   let dialog!: HTMLDialogElement
   let search!: HTMLInputElement
@@ -272,7 +272,7 @@ export default function PluginMarket(props: { connection?: ServerConnection.Any;
       label("帮我创建一个个人插件，功能是", "Create a personal plugin that "), { fresh: true })
   }
   const open = (sheet: Sheet) => {
-    set({ sheet, name: "", spec: "", description: "", formError: "", actionError: "", previewActive: true, acknowledged: false })
+    set({ sheet, name: "", spec: "", description: "", formError: "", actionError: "", previewActive: true, acknowledged: false, force: false, installScope: scope() })
     if (!dialog.open) dialog.showModal()
   }
   const showDetail = (id: string, trigger: HTMLElement) => {
@@ -408,6 +408,50 @@ export default function PluginMarket(props: { connection?: ServerConnection.Any;
       if (!target.signal.aborted) set("pending", "")
     }
   }
+  const installPackage = async (event: SubmitEvent) => {
+    event.preventDefault()
+    const target = desktop() ?? owner()
+    if (!target || !ready() || !state.spec.trim()) return
+    const input = { spec: state.spec.trim(), scope: state.installScope, force: state.force }
+    set({ pending: "install", actionError: "", notice: "" })
+    try {
+      await target.client.plugin.install(input, { signal: target.signal, throwOnError: true })
+      if (target.signal.aborted) return
+      dialog.close()
+      browse(true)
+      if (scope() === input.scope) refresh()
+      else preferences()?.[1]("scope", input.scope)
+      set("notice", label("已安装", "Installed"))
+    } catch (error) {
+      if (!target.signal.aborted) set("actionError", message(error))
+    } finally {
+      if (!target.signal.aborted) set("pending", "")
+    }
+  }
+  const reloadPlugins = async () => {
+    const target = desktop() ?? owner()
+    if (!target || !ready()) return
+    set({ pending: "reload", actionError: "", notice: "" })
+    const options = { signal: target.signal, throwOnError: true as const }
+    try {
+      await target.client.config.reloadPlugins({}, options)
+      if (target.signal.aborted) return
+      const [commands, agents] = await Promise.all([
+        target.client.command.list({}, options),
+        target.client.app.agents({}, options),
+      ])
+      if (target.signal.aborted) return
+      const [, setDirectory] = target.ctx.sync.child(target.directory)
+      setDirectory("command", reconcile(commands.data))
+      setDirectory("agent", reconcile(agents.data))
+      refresh()
+      set("notice", label("已重新加载插件", "Plugins reloaded"))
+    } catch (error) {
+      if (!target.signal.aborted) set("actionError", message(error))
+    } finally {
+      if (!target.signal.aborted) set("pending", "")
+    }
+  }
   const removeListing = async () => {
     const target = owner()
     if (!target || !ready()) return
@@ -499,7 +543,8 @@ export default function PluginMarket(props: { connection?: ServerConnection.Any;
   }
   const inScopeInstalled = createMemo(() => installed().filter(inScope))
   const managed = createMemo(() => inScopeInstalled().filter(item =>
-    [item.name, item.description].some(text => text.toLowerCase().includes(state.manageQuery.trim().toLowerCase()))))
+    [item.name, item.description, ...(origins().get(item.id)?.filter(row => row.scope === scope()).map(row => row.source) ?? [])]
+      .some(text => text.toLowerCase().includes(state.manageQuery.trim().toLowerCase()))))
   type Origin = Plugins["entries"][number]
   const enabled = (item: MarketItem, entry?: Origin) => {
     if (entry) return entry.enabled !== false
@@ -569,6 +614,7 @@ export default function PluginMarket(props: { connection?: ServerConnection.Any;
     <MenuV2.Trigger class={managing() ? "market-primary" : "market-secondary"}>{label("添加", "Add")}<InterfaceIcon name="chevron-down" /></MenuV2.Trigger>
     <MenuV2.Portal><MenuV2.Content class="web-workbench-menu">
       <MenuV2.Item disabled={!chatDirectory()} onSelect={authorInChat}><InterfaceIcon name="sparkles" />{label("创建插件", "Create plugin")}</MenuV2.Item>
+      <MenuV2.Item disabled={!ready()} onSelect={() => open("install")}><InterfaceIcon name="download" />{language.t("web.plugins.install")}</MenuV2.Item>
       <MenuV2.Item disabled={!owner()} onSelect={() => open("add-market")}><InterfaceIcon name="plus" />{label("添加本地市场", "Add local marketplace")}</MenuV2.Item>
     </MenuV2.Content></MenuV2.Portal>
   </MenuV2>
@@ -638,6 +684,14 @@ export default function PluginMarket(props: { connection?: ServerConnection.Any;
           value={state.manageQuery} onInput={e => set("manageQuery", e.currentTarget.value)} /></label>
       </div>
       <Show when={state.error || state.skillError || !state.sheet && state.actionError}><p class="market-error" role="alert">{state.error || state.skillError || state.actionError}</p></Show>
+      <div class="market-manager-tools">
+        <button class="market-secondary" onClick={() => open("settings")}><InterfaceIcon name="store" />{label("市场源与加载问题", "Market sources and load errors")}
+          <Show when={state.data?.errors.length}> ({state.data?.errors.length})</Show>
+        </button>
+        <button class="market-secondary" disabled={!ready()} aria-busy={state.pending === "reload"} onClick={() => void reloadPlugins()}>
+          <InterfaceIcon name="refresh-cw" />{language.t("web.plugins.reload")}
+        </button>
+      </div>
       <For each={[false,true]}>{builtin => {
         const rows = () => managed().filter(item => !!item.builtin === builtin)
         return <section class="market-managed-group" data-built-in={builtin}>
@@ -718,7 +772,9 @@ export default function PluginMarket(props: { connection?: ServerConnection.Any;
               <div><strong>{label("已写入配置", "Configuration saved")}</strong><For each={receipt().files}>{(file) => <p>{file}</p>}</For></div>
             </div>}</Show>
             <For each={origins().get(item().id)}>{(entry) => <div class="market-origin">
-              <div><strong>{language.t(`web.plugins.${entry.scope}`)} · {entry.kind}</strong><p>{entry.source}</p></div>
+              <div><strong>{language.t(`web.plugins.${entry.scope}`)} · {entry.kind}</strong><p>{entry.source}</p>
+                <Show when={entry.options}><pre class="market-origin-options">{JSON.stringify(entry.options, null, 2)}</pre></Show>
+              </div>
               <Show when={entry.editable} fallback={<span class="market-muted">{label("只读", "Read only")}</span>}><button class="market-secondary" disabled={!ready()} onClick={() => void change(item(), entry)}>{label("移除", "Remove")}</button></Show>
             </div>}</For>
           </section></Show>
@@ -732,9 +788,22 @@ export default function PluginMarket(props: { connection?: ServerConnection.Any;
     <dialog ref={dialog} class="market-dialog" data-preview={state.sheet === "preview"} aria-labelledby="market-sheet-title" onClose={() => { if (!dialog.open) set("sheet", undefined) }}
       onClick={(e) => { if (e.target === dialog) dialog.close() }}>
       <div class="market-dialog-body">
-        <header><h2 id="market-sheet-title">{state.sheet === "preview" ? label("电脑操控预览", "Computer control preview") : state.sheet === "import" ? label("导入已有插件", "Import existing plugin")
+        <header><h2 id="market-sheet-title">{state.sheet === "preview" ? label("电脑操控预览", "Computer control preview") : state.sheet === "install" ? language.t("web.plugins.install") : state.sheet === "import" ? label("导入已有插件", "Import existing plugin")
           : state.sheet === "add-market" ? label("添加本地市场", "Add local marketplace") : state.sheet === "submission" ? label("投稿到 Stodex 市场", "Submit to the Stodex market") : label("市场源", "Market sources")}</h2>
           <button class="market-close" aria-label={language.t("common.close")} onClick={() => dialog.close()}><InterfaceIcon name="x" /></button></header>
+        <Show when={state.sheet === "install"}><form onSubmit={installPackage}>
+          <label>{language.t("web.plugins.spec")}<input autofocus required disabled={!!state.pending} value={state.spec}
+            onInput={event => set("spec", event.currentTarget.value)} /></label>
+          <fieldset class="market-scope"><legend>{language.t("web.plugins.scope")}</legend>
+            <For each={["global", "project"] as const}>{value => <label><input type="radio" name="install-scope" value={value}
+              checked={state.installScope === value} disabled={!!state.pending || value === "project" && !props.directory}
+              onChange={() => set("installScope", value)} />{language.t(`web.plugins.${value}`)}</label>}</For>
+          </fieldset>
+          <label class="market-ack"><input type="checkbox" checked={state.force} disabled={!!state.pending}
+            onChange={event => set("force", event.currentTarget.checked)} />{language.t("web.plugins.force")}</label>
+          <footer><button type="button" class="market-secondary" disabled={!!state.pending} onClick={() => dialog.close()}>{label("取消", "Cancel")}</button>
+            <button class="market-primary" disabled={!ready() || !state.spec.trim()}>{language.t("web.plugins.install")}</button></footer>
+        </form></Show>
         <Show when={state.sheet === "import"}><form onSubmit={saveListing}>
           <label>{label("名称", "Name")}<input autofocus required value={state.name} onInput={(e) => set("name", e.currentTarget.value)}/></label>
           <label>{language.t("web.plugins.spec")}<input required placeholder={label("npm 包名或插件的绝对路径", "npm package name or absolute plugin path")} value={state.spec} onInput={(e) => set("spec", e.currentTarget.value)}/></label>
@@ -777,7 +846,10 @@ export default function PluginMarket(props: { connection?: ServerConnection.Any;
               onChange={() => preferences()?.[1]("scope", value)} />{value === "global" ? label("所有项目", "All projects") : label("当前项目", "Current project")}</label>}</For>
           </fieldset>
           <Show when={scope() === "project"}><p class="market-path">{props.directory}</p></Show>
-          <For each={state.data?.errors}>{(error) => <p class="market-error">{error}</p>}</For>
+          <section class="market-load-errors" aria-label={language.t("web.plugins.errors")}>
+            <h3>{language.t("web.plugins.errors")}</h3>
+            <For each={state.data?.errors} fallback={<p class="market-muted">{language.t("web.plugins.noErrors")}</p>}>{error => <p class="market-error">{error}</p>}</For>
+          </section>
         </Show>
         <Show when={state.sheet === "add-market"}><form class="market-add-source" onSubmit={addMarket}
           onDragOver={e => e.preventDefault()} onDrop={e => {

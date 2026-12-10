@@ -2,8 +2,8 @@ import { WebLoading } from "@/components/web-loading"
 import { createEffect, onCleanup, Show } from "solid-js"
 import { useDialogContext } from "@kobalte/core/dialog"
 import { createStore } from "solid-js/store"
-import { Dialog } from "@stodex-ai/ui/dialog"
-import { Button } from "@stodex-ai/ui/button"
+import { WebCommandDialog } from "./web-command-dialog"
+import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import type { DirectorySDK } from "@/context/sdk"
 import type { ServerSDK } from "@/context/server-sdk"
@@ -113,15 +113,15 @@ export function DialogWebAddDirectory(props: {
       })
   }
   return (
-    <Dialog title={language.t("web.addDirectory.title")}>
-      <div data-component="web-add-directory" class="flex flex-col gap-4 px-5 pb-5">
+    <WebCommandDialog title={language.t("web.addDirectory.title")}>
+      <div data-component="web-add-directory" class="flex flex-col gap-4">
         <p>{language.t("web.addDirectory.description")}</p>
         <Show when={state.directory}>
           <p class="break-all rounded-md bg-surface-inset-base p-3">{state.directory}</p>
         </Show>
-        <Button variant="secondary" disabled={state.busy} onClick={() => void choose()}>
+        <ButtonV2 variant="outline" disabled={state.busy} onClick={() => void choose()}>
           {language.t("web.addDirectory.choose")}
-        </Button>
+        </ButtonV2>
         <label class="flex items-center gap-2">
           <input
             type="checkbox"
@@ -138,14 +138,14 @@ export function DialogWebAddDirectory(props: {
           <p role="alert">{state.error}</p>
         </Show>
         <div class="flex gap-2">
-          <Button disabled={state.busy || !state.directory} onClick={() => void save()}>
+          <ButtonV2 disabled={state.busy || !state.directory} onClick={() => void save()}>
             {state.busy ? <WebLoading /> : language.t("web.addDirectory.allow")}
-          </Button>
-          <Button variant="ghost" disabled={state.busy} onClick={() => modal.close()}>
+          </ButtonV2>
+          <ButtonV2 variant="ghost" disabled={state.busy} onClick={() => modal.close()}>
             {language.t("common.cancel")}
-          </Button>
+          </ButtonV2>
         </div>
       </div>
-    </Dialog>
+    </WebCommandDialog>
   )
 }

@@ -9,6 +9,7 @@ import { WebSessionCardIcon } from "../web-session-card-icon"
 import { WorkbenchIcon } from "./icon"
 import { useWorkbenchText } from "./copy"
 import { ongoing, type CanvasActivity } from "./canvas-data"
+import { WorkflowRunControls, type WorkflowRunAction } from "./workflow-run-controls"
 import "../web-subagents.css"
 import "./canvas-activity.css"
 
@@ -164,13 +165,24 @@ export function CanvasWorkflowPanel(props: {
     setError("")
     props.selectRun(run.runId)
   }
-  const stop = async (run: Run) => {
-    if (busy()) return
+  const control = async (run: Run, action: WorkflowRunAction) => {
+    if (busy() || !run.hostSessionID) return
     setBusy(true)
     setError("")
     try {
-      const { data } = await props.activity.sdk.client.workbench.stop({ runId: run.runId }, { throwOnError: true })
-      if (!data.ok) throw new Error(data.reason || t("canvasLoadError"))
+      const api = props.activity.sdk.client.experimental.dynamicWorkflow
+      if (action === "recover" || action === "rerun") {
+        const { data } = await api.relaunch({ dynamicWorkflowRelaunchPayload: {
+          runId: run.runId, sessionID: run.hostSessionID, mode: action === "recover" ? "resume" : "rerun",
+        } }, { throwOnError: true })
+        if (!data.ok || !data.runId) throw new Error(data.reason || t("canvasLoadError"))
+        props.selectRun(data.runId)
+      } else {
+        const { data } = await api.control({ dynamicWorkflowControlPayload: {
+          runId: run.runId, sessionID: run.hostSessionID, action: action === "stop" ? "kill" : action,
+        } }, { throwOnError: true })
+        if (!data.ok) throw new Error(data.reason || t("canvasLoadError"))
+      }
       props.activity.refresh()
     } catch (failure) {
       setError(formatServerError(failure, language.t))
@@ -186,7 +198,7 @@ export function CanvasWorkflowPanel(props: {
             <LogDetail summary={selected()!} onSnapshot={(run) => {
               if (run.runId === runID) props.activity.markRun(run)
             }} stamp={stamp} close={() => props.selectRun()} openChat={props.openChat}
-              stop={() => void stop(selected()!)} busy={busy()}>
+              controls={<WorkflowRunControls run={selected()!} busy={busy()} onAction={action => void control(selected()!, action)} />} busy={busy()}>
               <Show when={error()}><p class="canvas-empty" role="alert">{error()}</p></Show>
             </LogDetail>
           </Suspense>

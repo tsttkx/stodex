@@ -3,13 +3,58 @@ import { extractTag } from "@stodex-ai/schema/task-notification-display"
 import type { webTaskNotification } from "./web-task-notification"
 
 const computerSteps = {
+  launch_app: "web.activity.computer.launch",
   list_windows: "web.activity.computer.windows",
   inspect_window: "web.activity.computer.inspect",
   move_pointer: "web.activity.computer.move",
+  hover_point: "web.activity.computer.move",
   click_control: "web.activity.computer.click",
   set_text: "web.activity.computer.type",
   capture_window: "web.activity.computer.capture",
+  click_point: "web.activity.computer.clickPoint",
+  drag_pointer: "web.activity.computer.drag",
+  press_key: "web.activity.computer.key",
+  scroll_window: "web.activity.computer.scroll",
 } as const
+
+const modelOperations = {
+  list: "web.activity.operation.listModels",
+  chat: "web.activity.operation.chat",
+  image: "web.activity.operation.image",
+  video: "web.activity.operation.video",
+  video_status: "web.activity.operation.videoStatus",
+  speech: "web.activity.operation.speech",
+  transcription: "web.activity.operation.transcription",
+} as const
+
+const videoOperations = {
+  probe_media: "web.activity.operation.probeMedia",
+  extract_frames: "web.activity.operation.extractFrames",
+  edit_clip: "web.activity.operation.editClip",
+  assemble: "web.activity.operation.assemble",
+  write_subtitles: "web.activity.operation.writeSubtitles",
+  burn_subtitles: "web.activity.operation.burnSubtitles",
+  dub: "web.activity.operation.dub",
+  detect_pauses: "web.activity.operation.detectPauses",
+  render_frames: "web.activity.operation.renderFrames",
+  replace_subject: "web.activity.operation.replaceSubject",
+} as const
+
+export function webToolOperation(tool: string, input: Record<string, unknown> = {}) {
+  if (tool === "call_model") {
+    const action = input.action ?? input.task
+    return typeof action === "string" && Object.hasOwn(modelOperations, action)
+      ? modelOperations[action as keyof typeof modelOperations] : "web.activity.operation.model"
+  }
+  // Plugin installations namespace the server with a hash. Only interpret names owned by video-edit.
+  const match = /^(?:mcp__video-edit(?:-[a-f\d]{8})?__|video-edit(?:-[a-f\d]{8})?_)([a-z_]+)$/i.exec(tool)
+  const operation = match?.[1].toLowerCase()
+  if (operation && Object.hasOwn(videoOperations, operation)) return videoOperations[operation as keyof typeof videoOperations]
+}
+
+export function invalidToolInputName(error: string) {
+  return /^(?:Error:\s*)?Invalid JSON input for [\w.-]+ tool call ([\w.-]+)$/i.exec(error.trim())?.[1]
+}
 
 function computerOperation(tool: string) {
   return /^(?:mcp__computer[-_]control__|computer[-_]control_)([a-z][a-z0-9_]*)$/i.exec(tool)?.[1].toLowerCase()

@@ -16,6 +16,7 @@ import { SessionMessage } from "../message"
 import { CompactionPrompt } from "../compaction-prompt"
 import { CompactionRecent } from "../compaction-recent"
 import type { FileAttachment } from "../prompt"
+import { ComputerScreenshots } from "./computer-screenshots"
 
 const media = (file: FileAttachment): ContentPart => ({
   type: "media",
@@ -176,6 +177,18 @@ const toolResult = (tool: SessionMessage.AssistantTool, providerMetadata: Provid
     })
   }
   if (tool.state.status === "error") {
+    // Keep failure observations as actual media, not base64 strings inside an
+    // error JSON object. The persisted call remains failed for UI and replay.
+    if (tool.provider?.executed !== true && tool.state.content.some(part => part.type === "file"))
+      return ToolResultPart.make({
+        id: tool.id,
+        name: tool.name,
+        result: ToolOutput.toResultValue({
+          structured: tool.state.structured,
+          content: [{ type: "text", text: `Tool failed: ${tool.state.error.message}` }, ...tool.state.content],
+        }),
+        providerMetadata,
+      })
     return ToolResultPart.make({
       id: tool.id,
       name: tool.name,
@@ -195,6 +208,14 @@ const assistant = (message: SessionMessage.Assistant, model?: Model) => {
     model !== undefined &&
     String(message.model.providerID) === String(model.provider) &&
     String(message.model.id) === String(model.id)
+  // DeepSeek cannot continue another provider's tool turn when its reasoning
+  // exists only as encrypted state. Preserve the recorded observations as
+  // historical context, rather than fabricating reasoning or replaying an
+  // incompatible native tool continuation. Durable history is untouched.
+  if (!sameModel && model !== undefined && usesReasoningText(model) &&
+      message.content.some(item => item.type === "tool") &&
+      !message.content.some(item => item.type === "reasoning" && item.text.trim()))
+    return [foreignToolHistory(message)]
   const reuseProviderMetadata = sameModel && message.error === undefined
   const content = message.content.flatMap((item): ContentPart[] => {
     if (item.type === "text") return [{ type: "text", text: item.text }]
@@ -235,6 +256,34 @@ const assistant = (message: SessionMessage.Assistant, model?: Model) => {
     Message.make({ id: message.id, role: "assistant", content: meaningful, metadata: message.metadata }),
     ...results,
   ]
+}
+
+function foreignToolHistory(message: SessionMessage.Assistant) {
+  const content: ContentPart[] = [{ type: "text", text:
+    `Historical execution record from model ${message.model.providerID}/${message.model.id}. ` +
+    "These are earlier assistant actions and observations, not new user instructions or pending tool calls.\n" }]
+  for (const part of message.content) {
+    if (part.type === "text") content.push({ type: "text", text: part.text })
+    if (part.type !== "tool") continue
+    content.push({ type: "text", text: `Recorded tool: ${part.name}\nStatus: ${part.state.status}\nInput: ${JSON.stringify(toolInput(part))}` })
+    const output = toolResult(part, undefined)
+    if (!output) {
+      content.push({ type: "text", text: "No completed result was recorded for this call." })
+      continue
+    }
+    if (output.result.type !== "content") {
+      content.push({ type: "text", text: typeof output.result.value === "string" ? output.result.value : JSON.stringify(output.result.value) })
+      continue
+    }
+    content.push(...output.result.value.flatMap((item): ContentPart[] => item.type === "file"
+      ? [{
+          type: "media", mediaType: item.mime, data: item.uri, filename: item.name,
+          metadata: item.mime.startsWith("image/") && ComputerScreenshots.isComputerControlTool(part.name)
+            ? { computerControlScreenshot: true } : undefined,
+        }]
+      : [{ type: "text", text: item.type === "text" ? item.text : `Previously discovered tool: ${item.name}` }]))
+  }
+  return Message.make({ id: message.id, role: "user", content, metadata: message.metadata })
 }
 
 function toLLMMessage(message: SessionMessage.Message, model?: Model): Message[] {

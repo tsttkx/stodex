@@ -220,6 +220,7 @@ public static class StodexDesktopFeedback {
             Action begin=()=>{
                 active=true;
                 if (borders.Count==0) {
+                    if(!hasPointer) { at=Cursor.Position; hasPointer=true; }
                     foreach (var screen in Screen.AllScreens) {
                         var b=screen.Bounds;
                         float scale=StodexFeedbackSurface.ScaleAt(b.Location);
@@ -237,8 +238,16 @@ public static class StodexDesktopFeedback {
                 string line;
                 while ((line=Console.ReadLine())!=null) {
                     if (line=="+") dispatch.BeginInvoke(begin);
-                    if (line==">") dispatch.BeginInvoke((Action)(()=>{ tracking=true; hasPointer=true; tick(); }));
-                    if (line=="<") dispatch.BeginInvoke((Action)(()=>{ at=Cursor.Position; tracking=false; tick(); }));
+                    if (line==">") dispatch.BeginInvoke((Action)(()=>{ if(!active) return; tracking=true; hasPointer=true; tick(); }));
+                    if (line=="<") dispatch.BeginInvoke((Action)(()=>{ if(!active) return; at=Cursor.Position; tracking=false; tick(); }));
+                    if (line.StartsWith("@")) {
+                        var xy=line.Substring(1).Split(':'); int x,y;
+                        if(xy.Length==2 && int.TryParse(xy[0],out x) && int.TryParse(xy[1],out y)) {
+                            var target=new Point(x,y);
+                            dispatch.BeginInvoke((Action)(()=>{ if(!active) return; tracking=false; hasPointer=true; at=target; tick(); }));
+                        }
+                    }
+                    if (line==".") dispatch.BeginInvoke((Action)(()=>{ active=false; hide(); }));
                     if (line=="-") dispatch.BeginInvoke((Action)(()=>{ active=false; released=clock.ElapsedMilliseconds; }));
                     if (line.StartsWith("=")) {
                         var held=line.Substring(1).Split(':');

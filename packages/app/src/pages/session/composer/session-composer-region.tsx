@@ -14,6 +14,7 @@ import type { SessionComposerRegionController } from "./session-composer-region-
 export function SessionComposerRegion(props: {
   controller: SessionComposerRegionController
   promptInput: JSX.Element
+  promptHeader?: JSX.Element
 }) {
   const language = useLanguage()
   const controller = props.controller
@@ -67,7 +68,8 @@ export function SessionComposerRegion(props: {
         </Show>
 
         <Show when={isWebInterface(platform) && controller.state.blocked()}>
-          <WebRequestStop />
+          <WebRequestStop workflowRequest={controller.state.permissionRequest()?.permission === "workflow.start"
+            ? controller.state.permissionRequest()?.sessionID : undefined} />
         </Show>
 
         <Show when={controller.showComposer()}>
@@ -142,6 +144,7 @@ export function SessionComposerRegion(props: {
                 "margin-top": `${-controller.lift()}px`,
               }}
             >
+              {props.promptHeader}
               <Show when={controller.followup()?.items.length}>
                 <SessionFollowupDock
                   items={controller.followup()!.items}

@@ -4,7 +4,7 @@ import { ModelV2 } from "@stodex-ai/core/model"
 import { ProviderV2 } from "@stodex-ai/core/provider"
 import { Workbench } from "@stodex-ai/schema/workbench"
 import { ConflictError } from "@stodex-ai/protocol/errors"
-import { optional } from "@stodex-ai/schema/schema"
+import { optional, NonNegativeInt } from "@stodex-ai/schema/schema"
 import { DynamicWorkflowControlOutcome, DynamicWorkflowRunProgress } from "./dynamic-workflow"
 import { Authorization } from "../middleware/authorization"
 import { InstanceContextMiddleware } from "../middleware/instance-context"
@@ -39,6 +39,7 @@ export const WorkbenchApi = HttpApi.make("workbench").add(
           cursor: optional(Workbench.ID),
           kind: optional(Workbench.Kind),
           trash: optional(Schema.Literal("true")),
+          query: optional(Schema.String.check(Schema.isMaxLength(200))),
         }),
         success: Workbench.Listing,
         error: WorkbenchError,
@@ -109,6 +110,18 @@ export const WorkbenchApi = HttpApi.make("workbench").add(
           summary: "Upload a library file or save a new revision of an existing file",
         }),
       ),
+      HttpApiEndpoint.post("libraryUploadStream", "/web/workbench/library/stream", {
+        query: Schema.Struct({ ...WorkspaceRoutingQueryFields,
+          filename: Schema.String.check(Schema.isMaxLength(200)), parentID: optional(Workbench.ID),
+          id: optional(Workbench.ID), expectedRevision: optional(Schema.String), referencePhoto: optional(Schema.Literal("true")),
+        }),
+        payload: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+        success: Workbench.Item, error: [WorkbenchError, ConflictError],
+      }).annotateMerge(OpenApi.annotations({ identifier: "workbench.libraryUploadStream", summary: "Stream a library file without Base64 encoding" })),
+      HttpApiEndpoint.post("libraryPreview", "/web/workbench/library/preview", {
+        query: Schema.Struct({ ...WorkspaceRoutingQueryFields, path: Schema.String, name: optional(Schema.String) }),
+        success: Schema.Struct({ url: Schema.String, bytes: NonNegativeInt }), error: WorkbenchError,
+      }).annotateMerge(OpenApi.annotations({ identifier: "workbench.libraryPreview", summary: "Preview a library video or audio file using byte ranges" })),
       HttpApiEndpoint.post("libraryProposal", "/web/workbench/library/proposal", {
         query: WorkspaceRoutingQuery,
         payload: Schema.Struct({
@@ -160,6 +173,7 @@ export const WorkbenchApi = HttpApi.make("workbench").add(
           sessionID: Schema.String,
           args: Schema.Json,
           mode: Schema.Literals(["draft", "published"]),
+          requestID: optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))),
           nodeID: optional(Workbench.NodeID),
           expectedRevision: optional(Schema.String),
         }),

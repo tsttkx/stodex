@@ -53,7 +53,6 @@ import { useLocation, useNavigate, useParams, useSearchParams } from "@solidjs/r
 import { NewSessionView, SessionHeader } from "@/components/session"
 import { WebWorkbenchHeader } from "@/components/session/web-workbench-header"
 import { createWebSessionChanges } from "./session/web-session-changes"
-import type { SummaryDiff } from "@/pages/session/timeline/rows"
 import { mergeWebDiffs, webTurnDiffs } from "@/pages/session/timeline/web-turn-diffs"
 import { useWebSessionTransport, WebSessionConnectionNotice } from "@/components/web-session-transport"
 import { WebSessionSources } from "@/components/web-session-sources"
@@ -99,6 +98,7 @@ import {
 import { MessageTimeline, type TimelineControls } from "@/pages/session/timeline/message-timeline"
 import { historyLoadDistance, historyPrefetchDistance, scrollHistoryPageSize } from "@/pages/session/message-gesture"
 import { createTimelineModel } from "@/pages/session/timeline/model"
+import { promptIndexVersion, readRemotePromptIndex } from "@/pages/session/timeline/web-prompt-index"
 import { type DiffStyle, SessionReviewTab, type SessionReviewTabProps } from "@/pages/session/review-tab"
 import { useSessionLayout } from "@/pages/session/session-layout"
 import { syncSessionModel } from "@/pages/session/session-model-helpers"
@@ -116,7 +116,7 @@ import { createReviewPanelV2State } from "@/pages/session/v2/review-panel-v2-sta
 import { reviewDiffDirectory, reviewDiffNeedsLoad, reviewRootDirectory } from "@/pages/session/v2/review-diff-kinds"
 import { TerminalPanel } from "@/pages/session/terminal-panel"
 import { TerminalPanelV2 } from "@/pages/session/terminal-panel-v2"
-import { useComposerCommands } from "@/pages/session/use-composer-commands"
+import { useComposerCommands, useComposerModelCommands } from "@/pages/session/use-composer-commands"
 import { useSessionCommands } from "@/pages/session/use-session-commands"
 import { useSessionHashScroll } from "@/pages/session/use-session-hash-scroll"
 import { Identifier } from "@/utils/id"
@@ -141,7 +141,7 @@ import { webSessionRuntime } from "@/utils/web-session-runtime"
 import { permissionModeSystemPrompt } from "@/utils/web-permission-prompts"
 import { nextRevertedUser, revertedMessageIDs } from "@/utils/session-revert"
 
-type FollowupItem = FollowupDraft & { id: string }
+type FollowupItem = FollowupDraft & { id: string; sentAfter?: number }
 type FollowupEdit = Pick<FollowupItem, "id" | "prompt" | "context">
 const emptyFollowups: FollowupItem[] = []
 
@@ -812,6 +812,30 @@ export default function Page() {
   }
 
   const info = createMemo(() => (params.id ? sync().session.get(params.id) : undefined))
+  const promptIndex = createQuery(() => {
+    const id = params.id
+    const source = sdk()
+    const sessions = sync().session
+    return {
+      queryKey: [source.scope, "promptIndex", id] as const,
+      enabled: !!id && isWebInterface(platform) && settings.general.newLayoutDesigns(),
+      staleTime: Infinity,
+      retry: false,
+      queryFn: async ({ signal }: { signal: AbortSignal }) => {
+        const version = promptIndexVersion(sessions.get(id!))
+        return { version, index: await readRemotePromptIndex(source.client, id!, signal) }
+      },
+    }
+  }, () => serverSync().promptIndexClient)
+  // The session listing can supply newer metadata before this page receives an event.
+  createEffect(on([sessionKey, () => promptIndexVersion(info()), () => promptIndex.dataUpdatedAt], ([, version]) => {
+    const id = params.id
+    if (!id || !version) return
+    const key = [sdk().scope, "promptIndex", id] as const
+    const client = serverSync().promptIndexClient
+    const cached = client.getQueryData<{ version?: string }>(key)
+    if (cached && cached.version !== version) void client.invalidateQueries({ queryKey: key, exact: true })
+  }))
   const isChildSession = createMemo(() => !!info()?.parentID)
   const diffs = createMemo(() => (params.id ? list(sync().data.session_diff[params.id]) : []))
   const canReview = createMemo(() => (isWebInterface(platform) ? reviewDirectoryReady() : !!sync().project))
@@ -930,7 +954,7 @@ export default function Page() {
     deferRender: false,
   })
 
-  const [followup, setFollowup] = persisted(
+  const [followup, setFollowup, , followupReady] = persisted(
     Persist.serverWorkspace(serverSDK().scope, sdk().directory, "followup", ["followup.v1"]),
     createStore<{
       items: Record<string, FollowupItem[] | undefined>
@@ -976,10 +1000,11 @@ export default function Page() {
     return open
   }, desktopReviewOpen())
 
-  const [reviewTurn, setReviewTurn] = createSignal<{ sessionID: string; messageID: string; diffs: SummaryDiff[] }>()
-  const selectedReviewTurn = () => (reviewTurn()?.sessionID === params.id ? reviewTurn() : undefined)
+  const [reviewTurn, setReviewTurn] = createSignal<{ owner: string; messageID: string; diffs: ReturnType<typeof turnDiffs> }>()
+  const selectedReviewTurn = () => (reviewTurn()?.owner === sessionKey() ? reviewTurn() : undefined)
   const selectReviewMode = (mode: ChangeMode) => {
-    setReviewTurn(undefined)
+    const turn = isWebInterface(platform) && mode === "turn" ? latestTurn()[0] : undefined
+    setReviewTurn(turn ? { owner: sessionKey(), messageID: turn.id, diffs: turnDiffs() } : undefined)
     view().review.setMode(mode)
   }
   const latestTurn = createMemo<UserMessage[]>(() => {
@@ -1002,6 +1027,26 @@ export default function Page() {
       user.summary?.diffs?.length ? user.summary.diffs : webTurnDiffs(parts.get(user.id) ?? []),
     ), sdk().directory)
   })
+  const selectedTurnDiffs = createMemo(() => {
+    const selected = selectedReviewTurn()
+    if (!selected || selected.messageID === latestTurn()[0]?.id) return turnDiffs()
+    const users = timeline.visibleUserMessages()
+    const start = users.findIndex(user => user.id === selected.messageID)
+    if (start < 0) return selected.diffs
+    const end = users.findIndex((user, index) => index > start && !webTaskNotification(user, sync().session.parts(user.id)))
+    const turn = users.slice(start, end < 0 ? undefined : end)
+    const parts = new Map(turn.filter(user => !user.summary?.diffs?.length).map(user => [user.id, [] as Part[]]))
+    if (parts.size) {
+      for (const reply of messages()) {
+        if (reply.role === "assistant" && parts.has(reply.parentID))
+          parts.get(reply.parentID)!.push(...sync().session.parts(reply.id))
+      }
+    }
+    return mergeWebDiffs(turn.flatMap(user =>
+      user.summary?.diffs?.length ? user.summary.diffs : webTurnDiffs(parts.get(user.id) ?? []),
+    ), sdk().directory)
+  })
+  const historicalReviewTurn = () => !!selectedReviewTurn() && selectedReviewTurn()?.messageID !== latestTurn()[0]?.id
   const nogit = createMemo(() => {
     const project = sync().project
     if (isWebInterface(platform)) {
@@ -1016,7 +1061,7 @@ export default function Page() {
     const saved = view().review.mode()
     if (!isWebInterface(platform) || !nogit()) return saved ?? "git"
     if (saved === "session" || saved === "turn") return saved
-    return turnDiffs().length ? "turn" : "session"
+    return selectedReviewTurn() || turnDiffs().length ? "turn" : "session"
   }
   const changesOptions = createMemo<ChangeMode[]>(() => {
     if (isWebInterface(platform)) return nogit() ? ["turn", "session"] : ["turn", "session", "git", "branch"]
@@ -1038,6 +1083,14 @@ export default function Page() {
         ? desktopFileTreeOpen() || (desktopReviewOpen() && activeTab() === "review")
         : store.mobileTab === "changes"),
   )
+  createComputed(() => {
+    if (!isWebInterface(platform) || !directoryReady() || reviewMode() !== "turn" || selectedReviewTurn()) return
+    if (isDesktop() ? !desktopReviewOpen() || activeTab() !== "review" : !mobileChanges()) return
+    const turn = latestTurn()[0]
+    if (!turn) return
+    // A promoted steer is a new user turn, not a request to replace the diff being read.
+    setReviewTurn({ owner: sessionKey(), messageID: turn.id, diffs: turnDiffs() })
+  })
   const vcsMode = createMemo<VcsMode | undefined>(() => {
     const mode = reviewMode()
     if (mode === "git" || mode === "branch") return mode
@@ -1102,7 +1155,7 @@ export default function Page() {
     if (reviewMode() === "git" || reviewMode() === "branch")
       // avoids suspense
       return vcsQuery.isFetched ? (vcsQuery.data ?? []) : []
-    return reviewMode() === "session" ? sessionChanges.files() : (selectedReviewTurn()?.diffs ?? turnDiffs())
+    return reviewMode() === "session" ? sessionChanges.files() : selectedTurnDiffs()
   }
   const activeReviewFile = () => {
     const diffs = reviewDiffs()
@@ -1131,10 +1184,11 @@ export default function Page() {
       if (reviewDiffNeedsLoad(diff)) return
       return diff
     }
-    const request = (scope: string, context?: number) =>
-      queryClient
+    const request = (scope: string, context?: number) => {
+      const queryKey = [serverSDK().scope, ...vcsKey(), mode, "directory", scope, context, version] as const
+      return queryClient
         .fetchQuery({
-          queryKey: [serverSDK().scope, ...vcsKey(), mode, "directory", scope, context, version] as const,
+          queryKey,
           staleTime: Number.POSITIVE_INFINITY,
           retry: 2,
           queryFn: () =>
@@ -1142,18 +1196,25 @@ export default function Page() {
               .client.vcs.diff({ mode, directory: scope, context })
               .then((result) => result.data ?? []),
         })
-        .then((diffs) => diffs.find((diff) => diff.file === file))
+        .then((diffs) => {
+          const diff = valid(diffs.find((diff) => diff.file === file))
+          // An incomplete read is not a permanent result for this revision.
+          // Otherwise Retry would keep returning the same cached empty patch.
+          if (!diff) queryClient.removeQueries({ queryKey, exact: true })
+          return diff
+        })
+    }
 
     if (directory !== root) {
       try {
-        const scoped = valid(await request(directory))
+        const scoped = await request(directory)
         if (scoped) return scoped
       } catch (error) {
         console.debug("[session-review] failed to load scoped vcs diff", { mode, file, directory, error })
       }
     }
     try {
-      const bounded = valid(await request(root, 3))
+      const bounded = await request(root, 3)
       if (bounded) return bounded
     } catch (error) {
       console.debug("[session-review] failed to load bounded vcs diff", { mode, file, root, error })
@@ -1539,6 +1600,10 @@ export default function Page() {
     })
     return null
   }
+  const ModelCommands = () => {
+    useComposerModelCommands()
+    return null
+  }
   useSessionCommands({
     navigateMessageByOffset,
     setActiveMessage,
@@ -1560,7 +1625,7 @@ export default function Page() {
     if (option === "session") return language.t("web.review.mode.session")
     if (option === "git") return language.t("ui.sessionReview.title.git")
     if (option === "branch") return language.t("ui.sessionReview.title.branch")
-    return selectedReviewTurn()
+    return historicalReviewTurn()
       ? language.t("web.review.mode.selectedTurn")
       : language.t("ui.sessionReview.title.lastTurn")
   }
@@ -1725,7 +1790,7 @@ export default function Page() {
       return reviewMode()
     },
     get selectedTurn() {
-      return !!selectedReviewTurn()
+      return historicalReviewTurn()
     },
     onModeChange: selectReviewMode,
     onRefresh: () => {
@@ -2084,6 +2149,7 @@ export default function Page() {
 
   const historyRequests = new Set<string>()
   let historyContinuationFrame: number | undefined
+  let tailAttempt: { session: string; cursor?: string } | undefined
   const loadOlder = async (count?: HistoryPageSize) => {
     const owner = sessionOwnership.capture()
     const id = params.id
@@ -2140,6 +2206,17 @@ export default function Page() {
       const height = viewport?.height ?? el.clientHeight
       if (!height) return
       const web = isWebInterface(platform)
+      if (sync().session.history.partialTurn(params.id) && historyMore()) {
+        // Hydrate the skipped provider steps through the same anchored path as
+        // wheel pagination, even when the recent answer already fills the view.
+        const session = sessionOwnership.key()
+        const cursor = sync().session.history.cursor(params.id)
+        if (tailAttempt?.session === session && tailAttempt.cursor === cursor) return
+        tailAttempt = { session, cursor }
+        void loadOlder("previous-turn").catch(() => {})
+        return
+      }
+      tailAttempt = undefined
       // A complete last reply can fill the screen while leaving the first
       // upward wheel step at an unloaded boundary. Warm one screen above it.
       const contentHeight = viewport?.contentHeight ?? el.scrollHeight - Number(el.closest<HTMLElement>("[data-history-space]")?.dataset.historySpace ?? 0)
@@ -2240,7 +2317,7 @@ export default function Page() {
       if (!chatReady()) return
       const owner = sessionOwnership.capture()
       const item = (followup.items[input.sessionID] ?? []).find((entry) => entry.id === input.id)
-      if (!item) return
+      if (!item || item.sentAfter !== undefined) return
 
       if (isWebInterface(platform)) {
         const saved = await permission.waitForMode(item.sessionID, item.sessionDirectory).then(
@@ -2270,6 +2347,13 @@ export default function Page() {
             }
           : undefined,
         optimisticBusy: item.sessionDirectory === sdk().directory && !busy(input.sessionID),
+        onAdmitted: input.manual && isWebInterface(platform) ? receipt => {
+          setFollowup("items", input.sessionID, items => items?.flatMap(entry => {
+            if (entry.id !== input.id) return [entry]
+            if (receipt.cancelledSeq !== undefined) return []
+            return [{ ...entry, sentAfter: receipt.admittedSeq ?? 0 }]
+          }))
+        } : undefined,
       }).catch((err) => {
         setFollowup("failed", input.sessionID, input.id)
         fail(err)
@@ -2277,7 +2361,13 @@ export default function Page() {
       })
       if (!ok) return
 
-      setFollowup("items", input.sessionID, (items) => (items ?? []).filter((entry) => entry.id !== input.id))
+      // Keep a visible receipt until promotion, rather than making a steer
+      // disappear during a long provider/tool step. This is not a new turn.
+      setFollowup("items", input.sessionID, items => (items ?? []).flatMap(entry => {
+        if (entry.id !== input.id) return [entry]
+        if (input.manual && isWebInterface(platform)) return [{ ...entry, sentAfter: entry.sentAfter ?? 0 }]
+        return []
+      }))
       if (input.manual) setFollowup("paused", input.sessionID, undefined)
     },
   }))
@@ -2331,6 +2421,7 @@ export default function Page() {
         id: item.id,
         text: followupText(item),
         thumbnail: image?.dataUrl.startsWith("data:image/") ? image.dataUrl : undefined,
+        get sent() { return item.sentAfter !== undefined },
       }
     }),
   )
@@ -2338,7 +2429,7 @@ export default function Page() {
   const sendFollowup = (sessionID: string, id: string, opts?: { manual?: boolean }) => {
     if (sync().session.get(sessionID)?.parentID) return Promise.resolve()
     const item = (followup.items[sessionID] ?? []).find((entry) => entry.id === id)
-    if (!item) return Promise.resolve()
+    if (!item || item.sentAfter !== undefined) return Promise.resolve()
     if (followupBusy(sessionID)) return Promise.resolve()
 
     setSendingRow(sessionID, id)
@@ -2353,7 +2444,7 @@ export default function Page() {
     if (followupBusy(sessionID)) return
 
     const item = queuedFollowups().find((entry) => entry.id === id)
-    if (!item) return
+    if (!item || item.sentAfter !== undefined) return
 
     setFollowup("items", sessionID, (items) => (items ?? []).filter((entry) => entry.id !== id))
     setFollowup("failed", sessionID, (value) => (value === id ? undefined : value))
@@ -2480,7 +2571,7 @@ export default function Page() {
     const sessionID = params.id
     if (!sessionID) return
 
-    const item = queuedFollowups()[0]
+    const item = queuedFollowups().find(entry => entry.sentAfter === undefined)
     if (!item) return
     if (followupBusy(sessionID)) return
     if (followup.failed[sessionID] === item.id) return
@@ -2492,6 +2583,57 @@ export default function Page() {
     void sendFollowup(sessionID, item.id)
   })
 
+  createEffect(() => {
+    const sessionID = params.id
+    if (!sessionID) return
+    const visible = new Set(userMessages()
+      .filter(message => !serverSync().session.optimistic.has(sessionID, message.id))
+      .map(message => message.id))
+    if (!queuedFollowups().some(item => item.sentAfter !== undefined && visible.has(item.id))) return
+    setFollowup("items", sessionID, items => items?.filter(item => !visible.has(item.id)))
+  })
+
+  createEffect(() => {
+    const context = sdk()
+    const stop = context.event.listen(({ details: event }) => {
+      if (event.type !== "session.next.prompt.decided" || event.properties.decision !== "cancel") return
+      setFollowup("items", event.properties.sessionID, items => items?.filter(item => item.id !== event.properties.messageID))
+    })
+    onCleanup(stop)
+  })
+
+  // A reload can miss both promotion and cancellation. Recover receipts from
+  // durable events without resubmitting the message or waking another run.
+  createEffect(on([sessionKey, () => transport.ready(), followupReady, messagesReady], () => {
+    const sessionID = params.id
+    if (!sessionID || !transport.ready() || !followupReady() || !messagesReady()) return
+    const receipts = untrack(() => queuedFollowups().filter(item => item.sentAfter !== undefined))
+    if (!receipts.length) return
+    const context = sdk()
+    const target = serverSync().session
+    let active = true
+    onCleanup(() => { active = false })
+    void (async () => {
+      let after = Math.min(...receipts.map(item => item.sentAfter!))
+      const pending = new Set(receipts.map(item => item.id))
+      while (active && pending.size) {
+        const previous = after
+        const result = await context.client.v2.session.history({ sessionID, after, limit: 200 }, { throwOnError: true })
+        if (!active) return
+        for (const event of result.data.data) {
+          after = Math.max(after, event.durable?.seq ?? after)
+          if (event.type !== "session.next.prompted" &&
+              !(event.type === "session.next.prompt.decided" && event.data.decision === "cancel")) continue
+          if (!pending.delete(event.data.messageID)) continue
+          if (event.type === "session.next.prompted") target.apply({ id: event.id, type: event.type, properties: event.data })
+          if (event.type === "session.next.prompt.decided")
+            setFollowup("items", sessionID, items => items?.filter(item => item.id !== event.data.messageID))
+        }
+        if (!result.data.hasMore || after <= previous) return
+      }
+    })().catch(error => { if (active) fail(error) })
+  }))
+
   createResizeObserver(
     () => promptDock,
     ({ height }) => {
@@ -2500,14 +2642,8 @@ export default function Page() {
       if (next === dockHeight) return
 
       const el = scroller
-      const delta = next - dockHeight
-      const stick = el
-        ? !autoScroll.userScrolled() || el.scrollHeight - el.clientHeight - el.scrollTop < 10 + Math.max(0, delta)
-        : false
-
       dockHeight = next
-
-      if (stick) scrollToEnd()
+      if (el && !autoScroll.userScrolled() && !location.hash && !store.messageId && !ui.pendingMessage) scrollToEnd()
 
       if (el) scheduleScrollState(el)
       fill()
@@ -2611,7 +2747,7 @@ export default function Page() {
               onRemove: (id) => {
                 const sessionID = params.id
                 if (!sessionID || followupBusy(sessionID)) return
-                setFollowup("items", sessionID, (items) => items?.filter((entry) => entry.id !== id))
+                setFollowup("items", sessionID, (items) => items?.filter((entry) => entry.id !== id || entry.sentAfter !== undefined))
                 setFollowup("failed", sessionID, (failed) => (failed === id ? undefined : failed))
               },
             }
@@ -2647,6 +2783,30 @@ export default function Page() {
     return (
       <SessionComposerRegion
         controller={controller}
+        promptHeader={
+          <Show when={showComposerChanges() && (!directoryUnavailable() || directoryStatus() === "missing") && !composer.blocked() && !isChildSession()}>
+            <div class="web-composer-changes-slot" data-floating={floatingComposerChanges() || undefined} inert={!prompt.ready()}>
+              <button
+                type="button"
+                class="web-composer-changes"
+                title={language.t("session.tab.changes")}
+                onClick={() =>
+                  batch(() => {
+                    setUi({ webReviewOwner: workspaceKey(), webReviewMode: undefined, webReviewCommit: "" })
+                    reviewV2State.setFilter("")
+                    selectReviewMode("turn")
+                    tabs().setActive("review")
+                    if (!isDesktop()) setStore("mobileTab", "changes")
+                    openReviewPanel()
+                  })
+                }
+              >
+                <span>{language.plural("session.review.filesChanged", turnDiffs().length)}</span>
+                <DiffChanges changes={turnDiffs()} />
+              </button>
+            </div>
+          </Show>
+        }
         promptInput={
           <Show
             when={
@@ -2666,28 +2826,6 @@ export default function Page() {
               inert={isWebInterface(platform) && !prompt.ready()}
               aria-busy={!chatReady() || !prompt.ready()}
             >
-              <Show when={showComposerChanges()}>
-                <div class="web-composer-changes-slot" data-floating={floatingComposerChanges() || undefined}>
-                  <button
-                    type="button"
-                    class="web-composer-changes"
-                    title={language.t("session.tab.changes")}
-                    onClick={() =>
-                      batch(() => {
-                        setUi({ webReviewOwner: workspaceKey(), webReviewMode: undefined, webReviewCommit: "" })
-                        reviewV2State.setFilter("")
-                        selectReviewMode("turn")
-                        tabs().setActive("review")
-                        if (!isDesktop()) setStore("mobileTab", "changes")
-                        openReviewPanel()
-                      })
-                    }
-                  >
-                    <span>{language.plural("session.review.filesChanged", turnDiffs().length)}</span>
-                    <DiffChanges changes={turnDiffs()} />
-                  </button>
-                </div>
-              </Show>
               <PromptInput
                 disabled={isWebInterface(platform) && (!chatReady() || !prompt.ready())}
                 controls={inputController()}
@@ -2704,6 +2842,9 @@ export default function Page() {
                 onEditLoaded={clearFollowupEdit}
                 shouldQueue={queueEnabled}
                 onQueue={queueFollowup}
+                onSteer={draft => setFollowup("items", draft.sessionID, items => [
+                  ...(items ?? []).filter(item => item.id !== draft.id), draft,
+                ])}
                 onAbort={() => {
                   const id = params.id
                   if (!id) return
@@ -2853,9 +2994,7 @@ export default function Page() {
                       batch(() => {
                         setUi({ webReviewOwner: workspaceKey(), webReviewMode: undefined, webReviewCommit: "" })
                         reviewV2State.setFilter("")
-                        setReviewTurn(
-                          turn.messageID === latestTurn()[0]?.id ? undefined : { ...turn, sessionID: params.id! },
-                        )
+                        setReviewTurn({ ...turn, owner: sessionKey() })
                         view().review.setMode("turn")
                         tabs().setActive("review")
                         if (!isDesktop()) setStore("mobileTab", "changes")
@@ -2897,6 +3036,9 @@ export default function Page() {
                   centered={centered()}
                   userMessages={visibleUserMessages()}
                   promptLabel={line}
+                  remotePromptIndex={promptIndex.isPending ? undefined : promptIndex.data?.index}
+                  promptIndexUpdated={promptIndex.dataUpdatedAt}
+                  promptIndexFailed={promptIndex.isError}
                   onSelectPrompt={(id) => {
                     autoScroll.pause(true)
                     selectPrompt(id)
@@ -2991,6 +3133,9 @@ export default function Page() {
             expand={() => setUi("workbenchExpanded", (value) => !value)}
             close={closeWorkbench}
           />
+        </Show>
+        <Show when={isWebInterface(platform) || directoryReady()}>
+          <ModelCommands />
         </Show>
         <Show when={directoryReady()}>
           <DirectoryCommands />

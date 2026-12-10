@@ -11,11 +11,10 @@ export type MergedPhase = {
 }
 
 function derivePhaseStatus(
-  actual: { status: "running" | "done" } | undefined,
+  actual: { status: PhaseStatus } | undefined,
   agents: DynamicWorkflowAgent[],
 ): PhaseStatus {
-  if (actual?.status === "done") return "done"
-  if (actual?.status === "running") return "running"
+  if (actual) return actual.status
   if (agents.length > 0) return agents.every((agent) => agent.status === "done") ? "done" : "running"
   return "pending"
 }

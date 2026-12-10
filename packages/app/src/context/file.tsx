@@ -11,7 +11,8 @@ import { useSync } from "./sync"
 import { useLanguage } from "@/context/language"
 import { isWebInterface, usePlatform } from "@/context/platform"
 import { useLayout } from "@/context/layout"
-import { createPathHelpers } from "./file/path"
+import { createPathHelpers, isLibraryUploadPath } from "./file/path"
+import { readLibraryUpload } from "./file/library-read"
 import {
   approxBytes,
   evictContentLru,
@@ -122,8 +123,13 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
       })
     }
 
+    // Child previews can start before the provider's first effect. Reset only
+    // on a real directory switch, never discard the first in-flight read.
+    let activeDirectory = scope()
     createEffect(() => {
-      scope()
+      const next = scope()
+      if (activeDirectory === next) return
+      activeDirectory = next
       searches.cancel()
       inflight.clear()
       resetFileContentLru()
@@ -200,8 +206,22 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
       setLoading(file)
 
       const client = sdk().client
+      const server = serverSDK()
+      const managed = isLibraryUploadPath(file)
+      const read = async () => {
+        const parent = file.slice(0, file.lastIndexOf("/"))
+        const result = await client.file.list({ path: parent })
+        const name = getFilename(file)
+        const windows = /^[a-z]:/i.test(directory)
+        if (!result.data?.some(node => node.type === "file" &&
+          (windows ? node.name.toLowerCase() === name.toLowerCase() : node.name === name)))
+          throw new Error(language.t("web.fileCard.unavailable"))
+        return client.file.read({ path: file }, { throwOnError: true })
+      }
       const promise = Promise.resolve()
         .then(async () => {
+          if (managed && (store.file[file]?.preview || view().preview(file)))
+            return options?.force ? read() : readLibraryUpload(server, key, read)
           // The legacy content endpoint returns empty text for a missing file. Preview must distinguish that from an empty document.
           if (store.file[file]?.preview || view().preview(file)) {
             const parent = file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : "."

@@ -5,6 +5,7 @@ import { Schema, type Types } from "effect"
 import { Workbench } from "@stodex-ai/schema/workbench"
 import { Flock } from "@stodex-ai/core/util/flock"
 import { arrangeDraftNodes, checkCanvasWorkflow } from "./workflow"
+import { searchLibraryItem } from "./search"
 
 export class WorkbenchConflict extends Error {}
 const missing = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT"
@@ -23,6 +24,7 @@ export async function listWorkbench(
   kind?: Workbench.Kind,
   trash = false,
   match?: (item: Workbench.Item) => boolean,
+  query?: string,
 ): Promise<Workbench.Listing> {
   const root = await projectRoot(directory)
   const folder = path.join(root, ".stodex", "workspace", "items")
@@ -39,8 +41,11 @@ export async function listWorkbench(
     .filter((id) => !cursor || id < cursor)
     .toSorted()
     .reverse()
-  const ids = match ? ordered : ordered.slice(0, pageSize + 1)
-  const scanEnd = match ? ids.length : Math.min(ids.length, pageSize)
+  const searching = !!query?.trim()
+  const filtered = !!match || searching
+  const ids = filtered ? ordered : ordered.slice(0, pageSize + 1)
+  const scanEnd = filtered ? ids.length : Math.min(ids.length, pageSize)
+  const matches = new Map<string, NonNullable<Workbench.Summary["searchMatch"]>>()
   const items: Workbench.Summary[] = []
   const publications = kind === "workflow" && ids.length ? await publicationFiles(root) : []
   for (let offset = 0; offset < scanEnd; offset += 8) {
@@ -50,8 +55,13 @@ export async function listWorkbench(
         throw error
       })
       if (!item || (kind && item.data.kind !== kind) || (match && !match(item))) return
-      if (trash) return isLibraryItem(item.data.kind) && item.deletedAt !== undefined ? item : undefined
-      if (!(await inTrash(root, item))) return item
+      if (trash ? !isLibraryItem(item.data.kind) || item.deletedAt === undefined : await inTrash(root, item)) return
+      if (searching) {
+        const hit = await searchLibraryItem(root, item, query!)
+        if (!hit) return
+        matches.set(item.id, hit)
+      }
+      return item
     }))
     const matched = batch.filter((item) => item !== undefined)
     const room = pageSize - items.length
@@ -70,18 +80,19 @@ export async function listWorkbench(
         ...(item.data.kind === "experience" ? { status: item.data.status } : {}),
         ...(item.data.kind === "file" ? { path: item.data.path } : {}),
         ...(item.image ? { image: item.image } : {}),
+        ...(matches.has(item.id) ? { searchMatch: matches.get(item.id) } : {}),
         ...(item.data.kind === "workflow" ? {
           nodes: item.data.nodes.length,
           ...(publications.length ? { publishedRevision: (await readPublished(root, item.id, publications, false))?.publication.revision } : {}),
         } : {}),
       }))),
     )
-    if (match && items.length === pageSize) {
+    if (filtered && items.length === pageSize) {
       const more = matched.length > room || offset + batch.length < scanEnd
       return { items, ...(more ? { cursor: items[pageSize - 1].id } : {}) }
     }
   }
-  return { items, ...(!match && ids.length > pageSize ? { cursor: ids[pageSize - 1] } : {}) }
+  return { items, ...(!filtered && ids.length > pageSize ? { cursor: ids[pageSize - 1] } : {}) }
 }
 
 export async function readWorkbench(directory: string, id: string): Promise<Workbench.Item> {
@@ -99,13 +110,15 @@ async function readStoredWorkbench(root: string, id: string) {
 }
 
 async function readItemDocument(root: string, file: string) {
-  await checkPath(root, file)
-  const info = await lstat(file).catch((error: unknown) => {
-    if (missing(error)) throw new Error("Workspace item was not found")
+  try {
+    await checkPath(root, file)
+    const info = await lstat(file)
+    if (!info.isFile() || info.size > 1_000_000) throw new Error("Workspace item is not a supported document")
+    return Schema.decodeUnknownSync(Workbench.Item)(await Bun.file(file).json())
+  } catch (error) {
+    if (missing(error)) throw Object.assign(new Error("Workspace item was not found"), { code: "ENOENT" })
     throw error
-  })
-  if (!info.isFile() || info.size > 1_000_000) throw new Error("Workspace item is not a supported document")
-  return Schema.decodeUnknownSync(Workbench.Item)(await Bun.file(file).json())
+  }
 }
 
 async function inTrash(root: string, item: Workbench.Item) {
@@ -141,6 +154,8 @@ export type WorkbenchDelivery = { id: string; sourceRun: NonNullable<Workbench.I
 export async function saveWorkbench(directory: string, payload: Workbench.Save, options?: {
   delivery?: WorkbenchDelivery
   image?: Workbench.Image
+  creationRevision?: string
+  preserveLayout?: boolean
 }) {
   const root = await projectRoot(directory)
   const input = Schema.decodeUnknownSync(Schema.toType(Workbench.Save))(payload)
@@ -171,7 +186,7 @@ export async function saveWorkbench(directory: string, payload: Workbench.Save, 
     const data = await validateData(root, input.data)
     const sourceRun = previous?.sourceRun ?? delivery?.sourceRun
     const image = previous ? previous.image : options?.image
-    const revision = crypto.randomUUID()
+    const revision = (!previous && options?.creationRevision) || crypto.randomUUID()
     const versionPath = data.kind === "file"
       ? previous?.data.kind === "file" && previous.data.path === data.path && previous.versionPath
         ? previous.versionPath
@@ -186,7 +201,7 @@ export async function saveWorkbench(directory: string, payload: Workbench.Save, 
       ...((previous?.sourceSessionID ?? input.sourceSessionID)
         ? { sourceSessionID: previous?.sourceSessionID ?? input.sourceSessionID }
         : {}),
-      data: !previous && input.sourceSessionID && data.kind === "workflow" ? arrangeDraftNodes(data) : data,
+      data: !previous && !options?.preserveLayout && input.sourceSessionID && data.kind === "workflow" ? arrangeDraftNodes(data) : data,
       ...(parentID ? { parentID } : {}),
       ...(versionPath ? { versionPath } : {}),
       revision,
@@ -442,26 +457,77 @@ async function copyLibraryFile(root: string, source: string, storage: string[]) 
   return path.relative(root, saved).split(path.sep).join("/")
 }
 
-export const libraryFileByteLimit = 20 * 1024 * 1024
+export function libraryFileByteLimit(filename: string) {
+  return Workbench.LibraryMediaTypes[path.extname(filename).slice(1).toLowerCase()] ? Workbench.LibraryMediaMaxBytes : Workbench.LibraryDocumentMaxBytes
+}
+
+export function checkLibrarySize(filename: string, size: number) {
+  const limit = libraryFileByteLimit(filename)
+  if (size > limit) throw new Error(`Choose a file no larger than ${limit / 1024 / 1024} MB`)
+}
+
+// The upload endpoint already holds a JSON string. Keep decoding and canonical
+// validation bounded instead of allocating two more movie-sized copies.
+async function* libraryChunks(encoded: string) {
+  const size = 1024 * 1024
+  for (let start = 0; start < encoded.length; start += size) {
+    const chunk = encoded.slice(start, start + size)
+    const bytes = Buffer.from(chunk, "base64")
+    if ((start + size < encoded.length && chunk.includes("=")) || bytes.toString("base64") !== chunk)
+      throw new Error("Invalid library file data")
+    yield bytes
+  }
+}
 
 export async function uploadLibraryFile(directory: string, input: Workbench.LibraryUpload) {
-  if (input.base64.length > Math.ceil(libraryFileByteLimit / 3) * 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(input.base64))
-    throw new Error("Choose a file no larger than 20 MB")
-  const data = Buffer.from(input.base64, "base64")
-  if (data.toString("base64") !== input.base64) throw new Error("Invalid library file data")
+  if (input.base64.length % 4) throw new Error("Invalid library file data")
+  const padding = input.base64.endsWith("==") ? 2 : input.base64.endsWith("=") ? 1 : 0
+  checkLibrarySize(input.filename, input.base64.length / 4 * 3 - padding)
   const isNewImage = !input.id && /\.(png|jpe?g|webp|gif|svg|avif)$/i.test(input.filename)
   if (input.referencePhoto && !isNewImage) throw new Error("Choose a new supported image to use as a reference photo")
-  return saveLibraryBytes(directory, { ...input, bytes: data }, isNewImage
+  return saveLibraryBytes(directory, { ...input, bytes: libraryChunks(input.base64) }, isNewImage
     ? { source: "uploaded", ...(input.referencePhoto ? { reference: true } : {}) }
     : undefined)
 }
 
+export async function streamLibraryFile(directory: string, input: Omit<Workbench.LibraryUpload, "base64">,
+  body: ReadableStream<Uint8Array> | null, length: number) {
+  if (!body) throw new Error("Missing file contents")
+  if (Number.isFinite(length) && length >= 0) checkLibrarySize(input.filename, length)
+  const isNewImage = !input.id && /\.(png|jpe?g|webp|gif|svg|avif)$/i.test(input.filename)
+  if (input.referencePhoto && !isNewImage) throw new Error("Choose a new supported reference image")
+  async function* bytes() {
+    const reader = body!.getReader()
+    let total = 0
+    try {
+      while (true) {
+        const chunk = await reader.read()
+        if (chunk.done) break
+        total += chunk.value.byteLength
+        yield chunk.value
+      }
+      if (Number.isFinite(length) && length >= 0 && total !== length) throw new Error("File upload was interrupted")
+    } finally {
+      await reader.cancel().catch(() => undefined)
+      reader.releaseLock()
+    }
+  }
+  return saveLibraryBytes(directory, { ...input, bytes: bytes() }, isNewImage ? { source: "uploaded", ...(input.referencePhoto ? { reference: true } : {}) } : undefined)
+}
+
 export async function saveLibraryBytes(
   directory: string,
-  input: Omit<Workbench.LibraryUpload, "base64" | "referencePhoto"> & { bytes: Uint8Array; title?: string; description?: string },
+  input: Omit<Workbench.LibraryUpload, "base64" | "referencePhoto"> & { bytes: AsyncIterable<Uint8Array>; title?: string; description?: string },
   image?: Workbench.Image,
+  delivery?: WorkbenchDelivery,
 ) {
   const root = await projectRoot(directory)
+  if (delivery && await Bun.file(itemFile(root, delivery.id)).exists()) {
+    const previous = await readWorkbench(root, delivery.id)
+    if (previous.sourceRun?.runId !== delivery.sourceRun.runId || previous.sourceRun.itemID !== delivery.sourceRun.itemID || previous.data.kind !== "file")
+      throw new WorkbenchConflict("The delivery ID is already in use")
+    return previous
+  }
   if (!!input.id !== !!input.expectedRevision) throw new Error("Choose a library item and its current revision")
   const previous = input.id ? await readWorkbench(root, input.id) : undefined
   if (previous) {
@@ -473,13 +539,20 @@ export async function saveLibraryBytes(
   if (!input.filename.trim() || input.filename.length > 200 || /[\x00-\x1f<>:"/\\|?*]|[. ]$/.test(input.filename) ||
     /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(input.filename))
     throw new Error("Choose a file with a valid filename")
-  if (input.bytes.byteLength > libraryFileByteLimit) throw new Error("Choose a file no larger than 20 MB")
   const file = path.join(root, ".stodex", "workspace", "assets", crypto.randomUUID(), input.filename)
   await checkPath(root, file)
   await mkdir(path.dirname(file), { recursive: true })
   await checkPath(root, file)
   const handle = await open(file, "wx", 0o600)
-  return handle.writeFile(input.bytes).finally(() => handle.close()).then(() => saveWorkbench(root, {
+  const write = async () => {
+    let total = 0
+    for await (const chunk of input.bytes) {
+      total += chunk.byteLength
+      checkLibrarySize(input.filename, total)
+      await handle.writeFile(chunk)
+    }
+  }
+  return write().finally(() => handle.close()).then(() => saveWorkbench(root, {
     id: previous?.id,
     expectedRevision: input.expectedRevision,
     title: previous?.title ?? input.title ?? input.filename,
@@ -487,7 +560,7 @@ export async function saveLibraryBytes(
     sourceSessionID: input.sourceSessionID,
     parentID: previous ? undefined : input.parentID,
     data: { kind: "file", path: path.relative(root, file).split(path.sep).join("/") },
-  }, { image })).catch(async (error: unknown) => {
+  }, { image, delivery })).catch(async (error: unknown) => {
     await unlink(file).catch(() => undefined)
     throw error
   })
@@ -613,7 +686,7 @@ export async function checkPath(root: string, target: string) {
   }
 }
 
-async function writeText(root: string, file: string, content: string) {
+export async function writeText(root: string, file: string, content: string) {
   const temporary = `${file}.${crypto.randomUUID()}.tmp`
   await checkPath(root, file)
   await open(temporary, "wx", 0o600)

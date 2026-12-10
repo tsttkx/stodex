@@ -1,3 +1,9 @@
+// Managed uploads have one generated directory per file. The parent listing
+// distinguishes an empty file from a deleted one without scanning every asset.
+export function isLibraryUploadPath(path: string) {
+  return /^\.stodex\/workspace\/assets\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\/(?!\.{1,2}$)[^/\\]+$/i.test(path)
+}
+
 export function stripFileProtocol(input: string) {
   if (!input.startsWith("file://")) return input
   return input.slice("file://".length)

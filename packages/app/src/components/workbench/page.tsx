@@ -1,7 +1,7 @@
 import { libraryAutosave, type LibraryAutosave } from "./library-autosave"
 import { WebApplicationLoading } from "../web-application-loading"
 import { batch, createEffect, createMemo, createSignal, createUniqueId, For, lazy, on, onCleanup, onMount, Show, Suspense, untrack, useContext } from "solid-js"
-import { WorkbenchContentReady, WorkbenchPresentation, type WorkbenchPage } from "./presentation"
+import { libraryEntryPending, requestedWorkbenchItem, WorkbenchContentReady, WorkbenchPresentation, type WorkbenchPage } from "./presentation"
 import { createStore, unwrap } from "solid-js/store"
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/solid-query"
 import { useBeforeLeave, useParams, useNavigate, useSearchParams } from "@solidjs/router"
@@ -32,7 +32,7 @@ import { filePreviewBlob } from "../web-file-card"
 import { libraryFileIcon, WorkbenchIcon } from "./icon"
 import { LibraryMenu, type LibraryAction } from "./library-menu"
 import { LibraryHistory, LibraryHistoryPreview } from "./library-history"
-import { personalLibraryQuery, readLibraryUploadBytes } from "./personal-library"
+import { exceedsLibraryLimit, libraryMediaType, libraryUploadLimit, personalLibraryQuery, uploadLibraryBlob } from "./personal-library"
 import { PersonalLibraryPicker, type LibraryReference } from "./personal-library-picker"
 import { LibraryReferenceFile, LibraryReferencePane, type LibraryReferenceTab } from "./library-reference-pane"
 import type { PageProposalRequest } from "./library-editor"
@@ -43,7 +43,7 @@ import LibraryCatalogItems from "./library-catalog-items"
 import LibraryImageGallery from "./library-image-gallery"
 import LibraryTemplates from "./library-templates"
 import { historyDirectoryKey } from "../web-session-history"
-import { appendPendingSnapshot, createWorkbenchItemID, isMissingWorkbenchItemError, isSameSavedContent, matchRemoteSavedItem, pendingSnapshotsOf, type PendingDraftSave } from "./workbench-save-reconcile"
+import { createWorkbenchItemID, isMissingWorkbenchItemError, isSameSavedContent, pendingSnapshotsOf, submitWorkbenchDraft, type PendingDraftSave } from "./workbench-save-reconcile"
 import "./workbench.css"
 import "./library-appearance.css"
 import "./library-markdown.css"
@@ -59,7 +59,8 @@ type LibraryCatalog = "all" | "page" | "slides" | "images"
 const spaceTypes = [
   ["all", "all"], ["page", "pages"], ["slides", "slides"], ["sheets", "librarySpaceSpreadsheet"],
   ["images", "images"], ["markdown", "libraryMarkdown"], ["word", "libraryWordFiles"],
-  ["pdf", "libraryPdfFiles"], ["other", "libraryOtherFiles"],
+  ["pdf", "libraryPdfFiles"], ["video", "libraryVideo"], ["audio", "libraryAudio"], ["subtitles", "librarySubtitles"],
+  ["other", "libraryOtherFiles"],
 ] as const
 
 function libraryContentType(item: { kind: string; path?: string }) {
@@ -70,9 +71,10 @@ function libraryContentType(item: { kind: string; path?: string }) {
   if (/\.pdf$/i.test(path)) return "pdf"
   const icon = libraryFileIcon(path)
   if (icon === "image") return "images"
+  if (icon === "video") return "video"
   if (icon === "sheet") return "sheets"
   if (icon === "slides") return "slides"
-  return "other"
+  return libraryMediaType(path) ?? "other"
 }
 
 type HistoryTarget = { id: string; title: string; area: "main" | "reference"; trigger?: HTMLElement }
@@ -128,7 +130,10 @@ export default function WorkbenchPage(props: { page: WorkbenchPage; active?: boo
   const pendingProjects: string[] = []
   let migrating = false
   const [migration, setMigration] = createStore<Record<string, "pending" | "done" | "failed">>({})
-  const legacyDirectory = () => projects().find((entry) => base64Encode(historyDirectoryKey(entry)) === query.workbenchDirectory)
+  const legacyDirectory = createMemo(() => {
+    const directory = query.workbenchDirectory
+    return directory ? projects().find((entry) => base64Encode(historyDirectoryKey(entry)) === directory) : undefined
+  })
   const migrate = async (sdk: ReturnType<typeof server>, directory: string) => {
     if (migrating) return
     migrating = true
@@ -256,6 +261,7 @@ function WorkbenchContent(props: {
   const [state, set] = createStore({
     selected: "",
     query: "",
+    searchQuery: "",
     category: "all",
     busy: false,
     saving: false,
@@ -322,6 +328,21 @@ function WorkbenchContent(props: {
     staleTime: 30_000,
     retry: false,
   }))
+  createEffect(() => {
+    const query = props.page === "library" ? state.query.trim().slice(0, 200) : ""
+    const timer = setTimeout(() => set("searchQuery", query), 250)
+    onCleanup(() => clearTimeout(timer))
+  })
+  const search = useInfiniteQuery(() => ({
+    queryKey: [...workbenchListKey, "search", state.searchQuery],
+    enabled: props.active !== false && props.page === "library" && !!state.searchQuery,
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ pageParam, signal }) => (await sdk.client.workbench.list({ cursor: pageParam, query: state.searchQuery }, { signal, throwOnError: true })).data,
+    getNextPageParam: page => page.cursor,
+    staleTime: 0, retry: false,
+  }))
+  const searching = () => props.page === "library" && !!state.query.trim() && state.category !== "trash"
+  const visibleList = () => searching() ? search : list
   const spaceListing = useQuery(() => ({
     queryKey: [sdk.scope, sdk.directory, "web-library-spaces"],
     enabled: props.active !== false && props.page === "library",
@@ -390,10 +411,11 @@ function WorkbenchContent(props: {
       return
     }
     if (props.page === "library") void spaceListing.refetch()
+    if (searching()) void search.refetch()
     return list.refetch()
   }
-  const listPending = () => props.page === "workflows" ? workflows.isPending : list.isLoading
-  const listError = () => props.page === "workflows" ? workflows.error : list.error
+  const listPending = () => props.page === "workflows" ? workflows.isPending : visibleList().isLoading
+  const listError = () => props.page === "workflows" ? workflows.error : visibleList().error
   const stored = () => props.page === "workflows"
     ? (workflows.isSuccess ? workflows.data : []).map(item => ({ ...item, directory: sdk.directory })).sort((a, b) => b.updatedAt - a.updatedAt)
     : (list.isSuccess ? list.data.pages.flatMap((page) => page.items) : []).map((item) => ({ ...item, directory: sdk.directory }))
@@ -415,13 +437,15 @@ function WorkbenchContent(props: {
   }
   const [catalogTab, setCatalogTab] = createStore({
     current: "all" as "all" | "favorite" | "owned" | "shared" | "uploaded",
-    ownedType: "all" as "all" | "page" | "slides" | "sheets" | "images" | "markdown" | "favorite",
+    ownedType: "all" as (typeof spaceTypes)[number][0] | "favorite",
     sort: "recent" as "recent" | "title",
     hideTemplates: false,
   })
   const isFavorite = (id: string | undefined) => !!id && (drafts.favorites ?? []).includes(id)
   const items = createMemo(() => {
-    const saved = stored()
+    const saved = searching()
+      ? (search.isSuccess && state.searchQuery === state.query.trim().slice(0, 200) ? search.data.pages.flatMap(page => page.items).map(item => ({ ...item, directory: sdk.directory })) : [])
+      : stored()
     const local = Object.entries(drafts.items).flatMap(([key, item]) =>
       item && belongs(item.value.data.kind) && JSON.stringify(item.value) !== item.base
         ? [
@@ -430,6 +454,8 @@ function WorkbenchContent(props: {
               kind: item.value.data.kind,
               title: item.value.title,
               description: item.value.description,
+              ...(state.query.trim() && item.value.data.kind === "page" && item.value.data.content.toLocaleLowerCase().includes(state.query.trim().toLocaleLowerCase())
+                ? { searchMatch: { field: "content" as const, snippet: item.value.data.content.slice(0, 260) } } : {}),
               revision: "",
               updatedAt: Date.now(),
               local: true,
@@ -461,6 +487,7 @@ function WorkbenchContent(props: {
         .map((item) => ({ ...item, local: false })),
     ]
       .filter((item) =>
+        ("searchMatch" in item && !!item.searchMatch) ||
         `${item.title} ${item.description} ${"path" in item ? item.path : ""}`
           .toLocaleLowerCase()
           .includes(state.query.trim().toLocaleLowerCase()),
@@ -608,12 +635,15 @@ function WorkbenchContent(props: {
       ([loaded]) => {
         if (!navigationCurrent(request)) return
         const next = editable(loaded)
-        if (!belongs(next.data.kind)) return
+        if (!belongs(next.data.kind)) {
+          if (props.page === "library") set("error", t("libraryReferenceUnavailable"))
+          return
+        }
         if (props.page === "library" && isContainer(next.data.kind)) {
           showLibraryContainer(loaded.id)
           return
         }
-        write("items", cachedKey ?? item.id, { value: next, base: JSON.stringify(next), updatedAt: loaded.updatedAt, sourceRun: loaded.sourceRun })
+        write("items", cachedKey ?? item.id, { value: next, base: JSON.stringify(next), updatedAt: loaded.updatedAt, sourceRun: loaded.sourceRun, pending: undefined })
         set("selected", cachedKey ?? item.id)
         selectRoute()
         if (props.page === "library") {
@@ -713,42 +743,14 @@ function WorkbenchContent(props: {
     const snapshot = JSON.stringify(input)
     const writing = snapshot !== draft.base
     const previousPending = draft.pending ? JSON.parse(JSON.stringify(unwrap(draft.pending))) as PendingDraftSave : undefined
-    const previousSnapshots = pendingSnapshotsOf(previousPending)
-    const targetID = input.id ?? (writing ? (previousPending?.id ?? createWorkbenchItemID()) : undefined)
-    if (writing && targetID) {
-      // Persist the idempotent ID and append submitted snapshot history before sending
-      // so timeouts, mid-flight disconnects, subsequent edits, or reloads never lose history.
-      write("items", key, "pending", appendPendingSnapshot(previousPending, targetID, input))
-    }
-    const payload: WorkbenchSave = !input.id && targetID ? { ...input, id: targetID } : input
-    const saveTimeout = new AbortController()
-    const timer = setTimeout(() => saveTimeout.abort(new Error("Save request timed out")), 20_000)
-    const signal = typeof AbortSignal !== "undefined" && "any" in AbortSignal
-      ? AbortSignal.any([controller.signal, saveTimeout.signal])
-      : saveTimeout.signal
-    const options = { signal, throwOnError: true as const }
-    const reconcileServerItem = async (
-      expected: WorkbenchSave,
-    ): Promise<{ item: Workbench.Item; status: "matched" | "previous" } | { status: "missing" } | undefined> => {
-      if (!targetID || !current()) return undefined
-      const checkTimeout = new AbortController()
-      const checkTimer = setTimeout(() => checkTimeout.abort(), 8_000)
-      const checkSignal = typeof AbortSignal !== "undefined" && "any" in AbortSignal
-        ? AbortSignal.any([controller.signal, checkTimeout.signal])
-        : checkTimeout.signal
-      try {
-        const { data } = await sdk.client.workbench.read({ id: targetID }, { signal: checkSignal, throwOnError: true })
-        if (!current()) return undefined
-        const remote = decodeItem(data)
-        const status = matchRemoteSavedItem(remote, expected, previousSnapshots)
-        if (status === "matched" || status === "previous") return { item: remote, status }
-        return undefined
-      } catch (readError: unknown) {
-        if (isMissingWorkbenchItemError(readError)) return { status: "missing" }
-        return undefined
-      } finally {
-        clearTimeout(checkTimer)
-      }
+    const targetID = input.id ?? previousPending?.id ?? createWorkbenchItemID()
+    const read = async () => {
+      const response = await sdk.client.workbench.read({ id: targetID }, {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(writing ? 8_000 : 20_000)]),
+        throwOnError: true,
+      })
+      controller.signal.throwIfAborted()
+      return decodeItem(response.data)
     }
     const applySavedItem = (item: Workbench.Item) => {
       const next = editable(item)
@@ -773,80 +775,33 @@ function WorkbenchContent(props: {
       if (writing) refreshList()
       return item
     }
-    const sendWithTimeout = async (body: WorkbenchSave) => {
-      const attemptTimeout = new AbortController()
-      const attemptTimer = setTimeout(() => attemptTimeout.abort(new Error("Save request timed out")), 20_000)
-      const attemptSignal = typeof AbortSignal !== "undefined" && "any" in AbortSignal
-        ? AbortSignal.any([controller.signal, attemptTimeout.signal])
-        : attemptTimeout.signal
+    const execute = async () => {
       try {
-        return await sdk.client.workbench.save({ workbenchSave: body }, { signal: attemptSignal, throwOnError: true })
-      } finally {
-        clearTimeout(attemptTimer)
-      }
-    }
-    const execute = async (): Promise<Workbench.Item | undefined> => {
-      let currentPayload: WorkbenchSave = payload
-      if (writing && previousSnapshots.length > 0) {
-        const recovered = await reconcileServerItem(input)
-        if (recovered?.status === "matched") return applySavedItem(recovered.item)
-        if (recovered?.status === "previous") {
-          currentPayload = { ...input, id: recovered.item.id, expectedRevision: recovered.item.revision }
-        }
-        if (recovered?.status === "missing" && currentPayload.expectedRevision) {
-          currentPayload = { ...currentPayload, expectedRevision: undefined }
-        }
-      }
-      try {
-        const { data } = input.id && !writing
-          ? await sdk.client.workbench.read({ id: input.id }, options)
-          : await sdk.client.workbench.save({ workbenchSave: currentPayload }, options)
-        if (!current()) return undefined
-        return applySavedItem(decodeItem(data))
-      } catch (error: unknown) {
-        if (!current()) return undefined
-        if (writing) {
-          const recovered = await reconcileServerItem(input)
-          if (recovered?.status === "matched") return applySavedItem(recovered.item)
-          if (recovered?.status === "previous") {
-            try {
-              const { data } = await sendWithTimeout({
-                ...input,
-                id: recovered.item.id,
-                expectedRevision: recovered.item.revision,
-              })
-              if (!current()) return undefined
-              return applySavedItem(decodeItem(data))
-            } catch (retryError: unknown) {
-              if (!current()) return undefined
-              reportDraftError(key, isConflictError(retryError) ? t("remoteChange") : formatServerError(retryError, language.t))
-              return undefined
-            }
-          }
-          if (recovered?.status === "missing" && isConflictError(error) && targetID) {
-            // Local draft holds an orphaned id/expectedRevision whose server file was deleted;
-            // recreate cleanly under the same ID instead of trapping the user in 409/ENOENT.
-            try {
-              const { data } = await sendWithTimeout({
-                ...input,
-                id: targetID,
-                expectedRevision: undefined,
-              })
-              if (!current()) return undefined
-              return applySavedItem(decodeItem(data))
-            } catch (retryError: unknown) {
-              if (!current()) return undefined
-              reportDraftError(key, isConflictError(retryError) ? t("remoteChange") : formatServerError(retryError, language.t))
-              return undefined
-            }
-          }
-        }
-        reportDraftError(key, isConflictError(error) ? t("remoteChange") : formatServerError(error, language.t))
-        return undefined
+        const item = writing ? await submitWorkbenchDraft({
+          id: targetID,
+          value: input,
+          pending: previousPending,
+          read,
+          record: (pending) => {
+            controller.signal.throwIfAborted()
+            write("items", key, "pending", () => pending)
+            return ready.flush()
+          },
+          write: async (body) => {
+            const response = await sdk.client.workbench.save({ workbenchSave: body }, {
+              signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]),
+              throwOnError: true,
+            })
+            return decodeItem(response.data)
+          },
+          conflict: () => new Error(t("remoteChange")),
+        }) : await read()
+        if (current()) return applySavedItem(item)
+      } catch (error) {
+        if (current()) reportDraftError(key, isConflictError(error) ? t("remoteChange") : formatServerError(error, language.t))
       }
     }
     const saving = execute().finally(() => {
-      clearTimeout(timer)
       draftSaves.delete(key)
       if (!current()) return
       setSavingDrafts(key, false)
@@ -857,10 +812,12 @@ function WorkbenchContent(props: {
   }
   const saveLatest = async (key = state.selected) => {
     const primary = key === state.selected
-    const saved = await save(key)
-    if (!saved || !current() || (primary ? key !== state.selected : !references.tabs.some((tab) => tab.key === key))) return
-    const draft = drafts.items[key]
-    return draft && JSON.stringify(draft.value) !== draft.base ? save(key) : saved
+    while (current() && (primary ? key === state.selected : references.tabs.some((tab) => tab.key === key))) {
+      const saved = await save(key)
+      if (!saved || !current() || (primary ? key !== state.selected : !references.tabs.some((tab) => tab.key === key))) return
+      const draft = drafts.items[key]
+      if (!draft || JSON.stringify(draft.value) === draft.base) return saved
+    }
   }
   // Auto-save workflow edits after a 5s idle interval instead of firing immediately on every tweak.
   createEffect(() => {
@@ -933,7 +890,7 @@ function WorkbenchContent(props: {
       if (current() && target.intent === lifetime.chat) set("busy", false)
       if (!result || !target.current()) return
       return newChat(target,
-        `用 canvas_workflow_run 运行已发布的画布工作流「${saved.title}」（id：${saved.id}，expectedRevision：${result.revision ?? saved.revision}，mode：published）。本次任务作为 args：\n${task}\n用 canvas_workflow_status 查询进度，结束后用 canvas_workflow_result 读取结果。若任务要求共享交付或记录经验，用 canvas_workflow_save_result 保存，并把返回的项目条目 ID 交给协作者。`,
+        `用 canvas_workflow_run 运行已发布的画布工作流「${saved.title}」（id：${saved.id}，expectedRevision：${result.revision ?? saved.revision}，mode：published，requestID：${crypto.randomUUID()}，重试时复用此 ID）。本次任务作为 args：\n${task}\n用 canvas_workflow_status 查询进度，结束后用 canvas_workflow_result 读取结果。若任务要求共享交付或记录经验，用 canvas_workflow_save_result 保存，并把返回的项目条目 ID 交给协作者。`,
       )
     }
     const text = language.locale().startsWith("zh")
@@ -952,7 +909,7 @@ function WorkbenchContent(props: {
       void newChat(target, `根据真实会话内容提炼一条有来源的工作经验，先保存为 draft。\n${instructions}\n${saved ? `先用 workspace_read 读取共享项目 ID ${saved.id}。` : ""}通过 workspace_write 保存；更新前读取最新版本。保留适用场景、具体做法、例外和真实来源。\n${recentConversation()}`)
       return
     }
-    void newChat(target, `请协作制作可以跨项目复用的画布工作流。\n${instructions}\n${saved ? `用 canvas_workflow_get 读取 ${saved.id}，修改后用 canvas_workflow_update 传入最新 expectedRevision。` : "用 canvas_workflow_create 保存新的工作流。"}保存前用 canvas_workflow_validate 检查。可将画布或资料 ID 交给协作智能体复核。节点可用 workspace_read 读取项目资料与经验。完成后报告画布 ID 和实际改动。`)
+    void newChat(target, `请协作制作可以跨项目复用的画布工作流。\n${instructions}\n${saved ? `用 canvas_workflow_get 读取 ${saved.id}，修改后用 canvas_workflow_update 传入最新 expectedRevision。` : "若用户要求创建并执行，直接用 canvas_workflow_run 同时传 create、args 和本次唯一 requestID，重试复用该 ID；只要求制作模板时用 canvas_workflow_create 保存。"}保存前用 canvas_workflow_validate 检查。可将画布或资料 ID 交给协作智能体复核。节点可用 workspace_read 读取项目资料与经验。完成后报告画布 ID 和实际改动。`)
   }
   const recentConversation = () => {
     const id = hostSession()
@@ -1489,19 +1446,18 @@ function WorkbenchContent(props: {
       return
     }
   }
+  const uploadLimitError = (name: string) => `${name} · ${t("uploadTooLarge").replace("{size}", String(libraryUploadLimit(name)))}`
   const uploadPageFile = async (file: File, key = state.selected, signal?: AbortSignal): Promise<LibraryReference | undefined> => {
     if (signal?.aborted) return
     const parent = await saveLatest(key)
     if (!parent || !current() || signal?.aborted || parent.data.kind !== "page") return
-    if (file.size > 20 * 1024 * 1024) {
-      reportDraftError(key, `${file.name} · ${t("uploadTooLarge")}`)
+    if (exceedsLibraryLimit(file.name, file.size)) {
+      reportDraftError(key, uploadLimitError(file.name))
       return
     }
-    const base64 = await readLibraryUploadBytes(file)
     if (!current() || signal?.aborted) return
-    return sdk.client.workbench.libraryUpload({ workbenchLibraryUpload: {
-      filename: file.name, parentID: parent.id, base64,
-    } }, signal ? { ...requestOptions, signal: AbortSignal.any([requestOptions.signal, signal]) } : requestOptions).then(({ data }) => {
+    return uploadLibraryBlob(server.http, sdk.directory, file, { filename: file.name, parentID: parent.id },
+      signal ? AbortSignal.any([requestOptions.signal, signal]) : requestOptions.signal).then(({ data }) => {
       if (!current() || signal?.aborted) return
       const item = decodeItem(data)
       if (item.data.kind !== "file") return
@@ -1556,16 +1512,14 @@ function WorkbenchContent(props: {
     const parentID = state.folder || undefined
     let regularImageUploaded = false
     const batch = Array.from(files)
-    const limit = 20 * 1024 * 1024
-    const errors = batch.filter((file) => file.size > limit).map((file) => `${file.name} · ${t("uploadTooLarge")}`)
+    const errors = batch.filter((file) => exceedsLibraryLimit(file.name, file.size)).map((file) => uploadLimitError(file.name))
     set({ uploading: true, error: errors.join("\n") })
     try {
-      for (const file of batch.filter((file) => file.size <= limit)) {
+      for (const file of batch.filter((file) => !exceedsLibraryLimit(file.name, file.size))) {
         if (!current()) return
-        await readLibraryUploadBytes(file).then(async (base64) => {
-          const { data } = await sdk.client.workbench.libraryUpload({ workbenchLibraryUpload: {
-            filename: file.name, base64, parentID, ...(referencePhoto ? { referencePhoto } : {}),
-          } }, requestOptions)
+        await uploadLibraryBlob(server.http, sdk.directory, file, {
+          filename: file.name, parentID, ...(referencePhoto ? { referencePhoto } : {}),
+        }, requestOptions.signal).then(({ data }) => {
           if (!current()) return
           const item = decodeItem(data)
           if (item.image?.source === "uploaded" && !item.image.reference) regularImageUploaded = true
@@ -1590,16 +1544,16 @@ function WorkbenchContent(props: {
     const target = create ? undefined : value()
     if (target?.data.kind === "file" && target.data.path !== path) return false
     const parentID = state.folder || undefined
-    if (blob.size > 20 * 1024 * 1024) {
-      set("error", `${getFilename(path)} · ${t("uploadTooLarge")}`)
+    if (exceedsLibraryLimit(getFilename(path), blob.size)) {
+      set("error", uploadLimitError(getFilename(path)))
       return false
     }
     const request = lifetime.request
     set({ saving: true, error: "" })
-    const result = await readLibraryUploadBytes(blob).then((base64) => sdk.client.workbench.libraryUpload({ workbenchLibraryUpload: {
-      filename: getFilename(path), base64, parentID,
+    const result = await uploadLibraryBlob(server.http, sdk.directory, blob, {
+      filename: getFilename(path), parentID,
       id: target?.id, expectedRevision: target?.expectedRevision,
-    } }, requestOptions)).then(({ data }) => {
+    }, requestOptions.signal).then(({ data }) => {
       if (!current()) return false
       const saved = decodeItem(data)
       const pending = target?.id === saved.id ? drafts.items[key] : undefined
@@ -1754,14 +1708,23 @@ function WorkbenchContent(props: {
     lifetime.alive = false
     controller.abort()
   })
-  createEffect(() => {
-    props.page
+  createEffect(on(() => props.page, () => {
     set({ selected: "", query: "", category: "all", importing: "", error: "", using: false, preview: undefined, folder: "" })
     closeLibraryDialog()
-  })
+  }, { defer: true }))
+  const contentReady = () => {
+    if (props.page === "workflows") return ready() || (workflows.isSuccess && workflows.data.length > 0)
+    if (!ready()) return false
+    if (props.page !== "library") return !state.loading
+    return props.active === false || !libraryEntryPending({
+      requested: query.workbenchItem, selected: state.selected, folder: state.folder, preview: !!state.preview, error: state.error,
+    })
+  }
+  const requestedItem = createMemo(() => props.active === false || !ready() ? undefined :
+    requestedWorkbenchItem(query.workbenchItem, props.legacyPending))
   createEffect(() => {
-    if (props.active === false || !ready() || props.legacyPending() || !query.workbenchItem || !/^wsi_[a-f0-9]{12}_[a-f0-9-]{36}$/.test(query.workbenchItem)) return
-    const id = query.workbenchItem
+    const id = requestedItem()
+    if (!id) return
     untrack(() => {
       if (props.page === "library") {
         if (value()?.id !== id && (state.folder !== id || value() || state.preview)) void open({ id })
@@ -1809,6 +1772,11 @@ function WorkbenchContent(props: {
             set("error", "")
             if (value()) {
               void save()
+              return
+            }
+            const id = requestedItem()
+            if (props.page === "library" && id && !state.folder && !state.preview) {
+              void open({ id }, true)
               return
             }
             refreshList()
@@ -2135,7 +2103,7 @@ function WorkbenchContent(props: {
         </Show>
         {spaceToolbar()}
         <Show when={state.error && (value() || state.preview)}>{errorNotice(false)}</Show>
-        <Show when={props.page === "workflows" ? ready() || (workflows.isSuccess && workflows.data.length > 0) : ready() && (!state.loading || props.page === "library")} fallback={<WebLoading fill />}>
+        <Show when={contentReady()} fallback={<WebLoading fill />}>
           <WorkbenchContentReady page={props.page} />
           <Show when={libraryFile()} fallback={
           <Show
@@ -2211,10 +2179,7 @@ function WorkbenchContent(props: {
                     </div>
                     }>
                       <div class="wb-catalog-tabs" role="tablist" aria-label={t("libraryCatalogOwned")}>
-                        <For each={[
-                          ["all", "all"], ["page", "pages"], ["slides", "slides"],
-                          ["sheets", "librarySpaceSpreadsheet"], ["images", "images"], ["markdown", "libraryMarkdown"], ["favorite", "favorites"],
-                        ] as const}>{(tab) => (
+                        <For each={[...spaceTypes, ["favorite", "favorites"]] as const}>{(tab) => (
                           <button type="button" role="tab" aria-selected={catalogTab.ownedType === tab[0]}
                             onClick={() => setCatalogTab("ownedType", tab[0])}>{t(tab[1])}</button>
                         )}</For>
@@ -2407,7 +2372,7 @@ function WorkbenchContent(props: {
                     fallback={
                       <Show when={props.page !== "library"} fallback={
                         <Show when={!listError() && !(catalog() === "images" && state.query.trim() && referencePhotos().length)}>
-                          <Show when={!list.isFetchingNextPage} fallback={<WebLoading />}>
+                          <Show when={!visibleList().isFetchingNextPage} fallback={<WebLoading />}>
                             <div class="wb-empty wb-library-empty" role="status">
                               <WorkbenchIcon name={state.query.trim() ? "search" : state.category === "favorites" || catalogTab.current === "favorite" ? "star" : catalog() === "images" ? "image" : "library"} />
                               <h2>{emptyLibraryTitle()}</h2>
@@ -2553,13 +2518,13 @@ function WorkbenchContent(props: {
                     </Show>
                   </Show>
                 </Show>
-                <Show when={list.hasNextPage && (!catalog() || catalogTab.current !== "shared")}>
+                <Show when={visibleList().hasNextPage && (!catalog() || catalogTab.current !== "shared")}>
                   <button
                     class="wb-secondary wb-more"
-                    disabled={list.isFetchingNextPage}
-                    onClick={() => void list.fetchNextPage()}
+                    disabled={visibleList().isFetchingNextPage}
+                    onClick={() => void visibleList().fetchNextPage()}
                   >
-                    {list.isFetchingNextPage ? t("loading") : t("more")}
+                    {visibleList().isFetchingNextPage ? t("loading") : t("more")}
                   </button>
                 </Show>
                 </Show>

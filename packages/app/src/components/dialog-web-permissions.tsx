@@ -3,7 +3,9 @@ import { createEffect, createMemo, For, onCleanup, onMount, Show } from "solid-j
 import { createStore, reconcile } from "solid-js/store"
 import type { ConfigPermissionSourceGetResponse, PermissionActionConfig, PermissionSavedInfo } from "@stodex-ai/sdk/v2"
 import { useDialogContext } from "@kobalte/core/dialog"
-import { Dialog } from "@stodex-ai/ui/dialog"
+import { DialogV2, DialogHeader, DialogTitle, DialogBody } from "@stodex-ai/ui/v2/dialog-v2"
+import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
+import { TextInputV2 } from "@stodex-ai/ui/v2/text-input-v2"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import type { DirectorySDK } from "@/context/sdk"
 import type { ServerSDK } from "@/context/server-sdk"
@@ -224,7 +226,11 @@ export function DialogWebPermissions(props: { sdk: DirectorySDK; server: ServerS
     go("source")
   }
   return (
-    <Dialog title={language.t("web.permissions.title")}>
+    <DialogV2 class="web-permissions-dialog">
+      <DialogHeader closeLabel={language.t("common.close")}>
+        <DialogTitle>{language.t("web.permissions.title")}</DialogTitle>
+      </DialogHeader>
+      <DialogBody>
       <div
         ref={content}
         tabindex={-1}
@@ -274,25 +280,25 @@ export function DialogWebPermissions(props: { sdk: DirectorySDK; server: ServerS
           </p>
         </Show>
         <Show when={!state.loading && !state.data}>
-          <button onClick={() => void reload()}>{language.t("common.refresh")}</button>
+          <ButtonV2 variant="ghost" onClick={() => void reload()}>{language.t("common.refresh")}</ButtonV2>
         </Show>
         <Show when={state.data && !state.loading}>
           <Show when={state.page === "list"}>
             <div class="web-permissions-tabs" role="tablist">
               <For each={["allow", "ask", "deny", "workspace"] as const}>
                 {(tab) => (
-                  <button
+                  <ButtonV2 variant="ghost"
                     role="tab"
                     aria-selected={state.tab === tab}
                     onClick={() => setState({ tab, query: "", error: "" })}
                   >
                     {language.t(`web.permissions.${tab}`)}
-                  </button>
+                  </ButtonV2>
                 )}
               </For>
             </div>
             <p>{language.t(`web.permissions.description.${state.tab}`)}</p>
-            <input
+            <TextInputV2 appearance="large"
               aria-label={language.t("web.permissions.search")}
               placeholder={language.t("web.permissions.search")}
               value={state.query}
@@ -307,7 +313,7 @@ export function DialogWebPermissions(props: { sdk: DirectorySDK; server: ServerS
                   </p>
                 }
               >
-                <button
+                <ButtonV2 variant="ghost"
                   data-action="permission-add"
                   onClick={() => {
                     setState("input", "")
@@ -315,11 +321,11 @@ export function DialogWebPermissions(props: { sdk: DirectorySDK; server: ServerS
                   }}
                 >
                   {language.t("web.permissions.add")}
-                </button>
+                </ButtonV2>
               </Show>
               <For each={displayed()}>
                 {(rule) => (
-                  <button
+                  <ButtonV2 variant="ghost"
                     data-permission-source={rule.source}
                     data-permission-tool={rule.tool}
                     data-permission-pattern={rule.pattern}
@@ -332,16 +338,16 @@ export function DialogWebPermissions(props: { sdk: DirectorySDK; server: ServerS
                       {state.tab === "workspace" ? rule.pattern.replace(/([\\/])\*$/, "$1") : webPermissionText(rule)}
                     </span>
                     <span class="web-permissions-source">{sourceLabel(rule.source)}</span>
-                  </button>
+                  </ButtonV2>
                 )}
               </For>
               <Show when={!displayed().length}>
                 <p>{language.t("web.permissions.empty")}</p>
               </Show>
               <Show when={state.tab === "workspace"}>
-                <button disabled={state.picking} onClick={() => void chooseDirectory()}>
+                <ButtonV2 variant="ghost" disabled={state.picking} onClick={() => void chooseDirectory()}>
                   {language.t("web.permissions.addDirectory")}
-                </button>
+                </ButtonV2>
               </Show>
             </div>
           </Show>
@@ -354,13 +360,13 @@ export function DialogWebPermissions(props: { sdk: DirectorySDK; server: ServerS
             >
               <label for="web-permission-input">{language.t("web.permissions.rule")}</label>
               <p>{language.t("web.permissions.syntax")}</p>
-              <input
+              <TextInputV2 appearance="large"
                 id="web-permission-input"
                 value={state.input}
                 onInput={(event) => setState("input", event.currentTarget.value)}
                 placeholder="Bash(git:*)"
               />
-              <button type="submit">{language.t("web.permissions.continue")}</button>
+              <ButtonV2 variant="ghost" type="submit">{language.t("web.permissions.continue")}</ButtonV2>
             </form>
           </Show>
           <Show when={state.page === "source" && state.draft}>
@@ -372,9 +378,9 @@ export function DialogWebPermissions(props: { sdk: DirectorySDK; server: ServerS
                 <p>{language.t("web.permissions.saveWhere")}</p>
                 <For each={permissionSources}>
                   {(source) => (
-                    <button data-save-source={source} disabled={state.saving} onClick={() => void save(source)}>
+                    <ButtonV2 variant="ghost" data-save-source={source} disabled={state.saving} onClick={() => void save(source)}>
                       {sourceLabel(source)}
-                    </button>
+                    </ButtonV2>
                   )}
                 </For>
               </>
@@ -388,12 +394,12 @@ export function DialogWebPermissions(props: { sdk: DirectorySDK; server: ServerS
                 </p>
                 <p>{sourceLabel(rule().source)}</p>
                 <p>{language.t("web.permissions.confirmDelete")}</p>
-                <button data-action="permission-delete-confirm" disabled={state.saving} onClick={() => void remove()}>
+                <ButtonV2 variant="ghost" data-action="permission-delete-confirm" disabled={state.saving} onClick={() => void remove()}>
                   {language.t("web.permissions.yes")}
-                </button>
-                <button disabled={state.saving} onClick={() => go("list")}>
+                </ButtonV2>
+                <ButtonV2 variant="ghost" disabled={state.saving} onClick={() => go("list")}>
                   {language.t("web.permissions.no")}
-                </button>
+                </ButtonV2>
               </>
             )}
           </Show>
@@ -402,11 +408,12 @@ export function DialogWebPermissions(props: { sdk: DirectorySDK; server: ServerS
           <p role="status">{language.t("web.permissions.saving")}</p>
         </Show>
         <Show when={state.page !== "list"}>
-          <button disabled={state.saving || state.picking} onClick={back}>
+          <ButtonV2 variant="ghost" disabled={state.saving || state.picking} onClick={back}>
             {language.t("web.permissions.back")}
-          </button>
+          </ButtonV2>
         </Show>
       </div>
-    </Dialog>
+      </DialogBody>
+    </DialogV2>
   )
 }

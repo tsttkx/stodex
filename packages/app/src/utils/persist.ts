@@ -11,7 +11,7 @@ type PersistedWithReady<T> = [
   Store<T>,
   SetStoreFunction<T>,
   InitType,
-  Accessor<boolean> & { promise: undefined | Promise<any> },
+  Accessor<boolean> & { promise: undefined | Promise<any>; flush: () => Promise<void> },
 ]
 
 type PersistTarget = {
@@ -121,6 +121,7 @@ function evict(storage: Storage, keep: string, value: string) {
     if (!name.startsWith(LOCAL_PREFIX)) continue
     if (name === keep) continue
     if (migratingKeys.has(name)) continue
+    if (/(?:personal-(?:workflows|library|experience)-drafts|workbench-drafts)$/.test(name)) continue
     const stored = storage.getItem(name)
     items.push({ key: name, size: stored?.length ?? 0 })
   }
@@ -152,18 +153,8 @@ function write(storage: Storage, key: string, value: string) {
     if (!quota(error)) throw error
   }
 
-  try {
-    storage.removeItem(key)
-    cacheDelete(key)
-    storage.setItem(key, value)
-    cacheSet(key, value)
-    return true
-  } catch (error) {
-    if (!quota(error)) throw error
-  }
-
-  const ok = evict(storage, key, value)
-  return ok
+  // setItem replaces atomically. Keep the last good value if the larger update cannot fit.
+  return evict(storage, key, value)
 }
 
 function snapshot(value: unknown) {
@@ -610,6 +601,7 @@ export function persisted<T>(
 
   const names = legacyStorageNames(config)
 
+  let acknowledged: Promise<void> | undefined
   const storage = (() => {
     if (!isDesktop) {
       const current = currentStorage as SyncStorage
@@ -661,11 +653,16 @@ export function persisted<T>(
           migrate: config.migrate,
         })
       },
-      setItem: async (key, value) => {
-        await current.setItem(key, value)
+      setItem: (key, value) => {
+        acknowledged = Promise.resolve(current.setItem(key, value)).then(() => {})
+        // makePersisted does not consume this promise. An explicit flush still receives its rejection.
+        void acknowledged.catch(() => {})
+        return acknowledged
       },
-      removeItem: async (key) => {
-        await current.removeItem(key)
+      removeItem: (key) => {
+        acknowledged = Promise.resolve(current.removeItem(key)).then(() => {})
+        void acknowledged.catch(() => {})
+        return acknowledged
       },
     }
 
@@ -690,6 +687,11 @@ export function persisted<T>(
     init,
     Object.assign(() => (ready.loading ? false : ready.latest === true), {
       promise: init instanceof Promise ? init : undefined,
+      flush: async () => {
+        if (!isDesktop && fallback.delete(config.storage ? `prefix:${config.storage}` : "direct"))
+          throw new Error("Unable to save the local draft to browser storage")
+        await acknowledged
+      },
     }),
   ]
 }

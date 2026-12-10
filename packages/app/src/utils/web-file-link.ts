@@ -1,5 +1,16 @@
 import { decodeFilePath } from "@/context/file/path"
+import { Workbench } from "@stodex-ai/schema/workbench"
 import type { Part } from "@stodex-ai/sdk/v2"
+import { libraryItemID } from "@stodex-ai/session-ui/message-file"
+
+export function personalLibraryLocation(url: string) {
+  const id = libraryItemID(url)
+  if (!id) return
+  return {
+    activity: "library", workbenchItem: id, workbenchTable: undefined,
+    workbenchDirectory: undefined, workbenchCreate: undefined, libraryLocal: undefined,
+  }
+}
 
 export function recordedFilePaths(parts: readonly Part[]) {
   return parts.flatMap((part) => {
@@ -104,17 +115,21 @@ export function previewImageSource(content: { content: string; encoding?: "base6
   return `data:${content.mimeType};base64,${content.content}`
 }
 
-const mediaTypes = new Map([
-  ["mp4", "video/mp4"],
-  ["webm", "video/webm"],
-  ["mp3", "audio/mpeg"],
-  ["wav", "audio/wav"],
-  ["ogg", "audio/ogg"],
-  ["m4a", "audio/mp4"],
-])
+const mediaTypes = new Map(Object.entries(Workbench.LibraryMediaTypes))
 
 export function previewMediaMime(path: string) {
   return mediaTypes.get(fileExtension(path))
+}
+
+// Uint8Array.from(string, map) first materializes one entry per character.
+// On long video files that intermediate array can exceed the renderer heap.
+export function previewBytes(base64: string) {
+  const native = Uint8Array as Uint8ArrayConstructor & { fromBase64?: (value: string) => Uint8Array<ArrayBuffer> }
+  if (native.fromBase64) return native.fromBase64(base64)
+  const binary = atob(base64)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+  return bytes
 }
 
 export function previewMime(path: string, mime?: string) {

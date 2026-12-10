@@ -47,7 +47,7 @@ export type RunProgress = {
   kind?: "static" | "dynamic"
   workflowName: string
   status: "running" | "paused" | "permission" | "completed" | "failed" | "killed"
-  phases: Array<{ title: string; status: "running" | "done" }>
+  phases: Array<{ title: string; status: "running" | "done" | "killed" }>
   /** From run_started.meta.phases[].title; the panel uses this to show pending(○) phases. [] when no meta. */
   declaredPhases: string[]
   /** Optional display names keyed by phase identity, used by the Static Workflow adapter. */

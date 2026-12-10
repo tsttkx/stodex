@@ -1,14 +1,14 @@
 import { WebLoading } from "@/components/web-loading"
 import { Component, createEffect, createMemo, Show } from "solid-js"
 import { createStore } from "solid-js/store"
-import { Button } from "@stodex-ai/ui/button"
+import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
 import { useNavigate, useParams } from "@solidjs/router"
 import { useSync } from "@/context/sync"
 import { useSDK } from "@/context/sdk"
 import { usePrompt } from "@/context/prompt"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
-import { Dialog } from "@stodex-ai/ui/dialog"
-import { List } from "@stodex-ai/ui/list"
+import { WebCommandDialog } from "./web-command-dialog"
+import { DialogSelectionList } from "./dialog-selection-list"
 import { showToast } from "@/utils/toast"
 import { extractPromptFromParts } from "@/utils/prompt"
 import type { TextPart } from "@stodex-ai/sdk/v2/client"
@@ -124,8 +124,8 @@ export const DialogFork: Component = () => {
   }
 
   return (
-    <Dialog title={language.t("command.session.fork")}>
-      <List
+    <WebCommandDialog title={language.t("command.session.fork")}>
+      <DialogSelectionList
         loadingMessage={<WebLoading />}
         class="flex-1 px-3 min-h-0 [&_[data-slot=list-scroll]]:flex-1 [&_[data-slot=list-scroll]]:min-h-0"
         search={{ placeholder: language.t("common.search.placeholder"), autofocus: true }}
@@ -141,18 +141,18 @@ export const DialogFork: Component = () => {
             <span class="text-text-weak shrink-0 font-normal">{item.time}</span>
           </div>
         )}
-      </List>
+      </DialogSelectionList>
       <Show when={more()}>
         <div class="px-3 pb-3">
-          <Button variant="ghost" disabled={loading()} onClick={() => void loadEarlier()}>
+          <ButtonV2 variant="ghost" disabled={loading()} onClick={() => void loadEarlier()}>
             {loading() ? (
               <WebLoading label={language.t("session.messages.loadingEarlier")} />
             ) : (
               language.t("session.messages.loadEarlier")
             )}
-          </Button>
+          </ButtonV2>
         </div>
       </Show>
-    </Dialog>
+    </WebCommandDialog>
   )
 }

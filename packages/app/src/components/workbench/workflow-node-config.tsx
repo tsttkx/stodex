@@ -62,12 +62,28 @@ export function WorkflowNodeConfig(props: {
     const directory = props.directory
     return {
       queryKey: [sdk.scope, directory, "workflow-generation-models"],
-      enabled: generation() && !!directory,
+      enabled: (generation() || model()) && !!directory,
       queryFn: async ({ signal }) => (await sdk.createClient({ directory }).v2.model.list(
         { location: { directory } }, { signal, throwOnError: true },
       )).data.data,
     }
   })
+  // A pending query's data getter suspends the whole canvas; keep cached options after a failed refresh.
+  const chatModels = createMemo(() => (catalog.isSuccess || catalog.isRefetchError ? catalog.data : []).filter(item => item.enabled && runtimeModelTask(item) === "chat")
+    .map(item => item.providerID + "/" + item.id))
+  const [customModel, setCustomModel] = createSignal("")
+  const toolCatalog = useQuery(() => {
+    const sdk = server()
+    const directory = props.directory
+    return {
+      queryKey: [sdk.scope, directory, "workflow-tool-ids"],
+      enabled: !!directory && (kind() === "tool" || (kind() === "agent" && config().allowedTools !== undefined)),
+      queryFn: async ({ signal }) => (await sdk.createClient({ directory }).tool.ids({ directory }, { signal, throwOnError: true })).data,
+    }
+  })
+  const [toolDraft, setToolDraft] = createSignal({ node: "", value: "" })
+  const draftTool = () => toolDraft().node === props.node.id ? toolDraft().value : ""
+  const selectedTools = () => config().allowedTools ?? []
   const generationModels = createMemo(() => (catalog.isSuccess ? catalog.data : [])
     .filter(model => model.enabled && runtimeModelTask(model) === (kind() === "image-generation" ? "image" : "video"))
     .map(model => ({ id: model.providerID + "/" + model.id, label: model.name, provider: model.providerID,
@@ -132,10 +148,9 @@ export function WorkflowNodeConfig(props: {
               value: typeof rule().value === "number" ? rule().value : undefined })
           update({ input })
         }} />
-      <select aria-label={w("criteria")} value={rule().operator}
-        onChange={(event) => update({ operator: event.currentTarget.value as Workbench.Operator })}>
-        <For each={operators}>{(operator) => <option value={operator}>{w(operator)}</option>}</For>
-      </select>
+      <SelectV2 class="wb-node-select" aria-label={w("criteria")} disabled={props.disabled} allowDuplicateSelectionEvents={false}
+        options={operators} current={rule().operator} label={operator => w(operator)}
+        onSelect={operator => { if (operator) update({ operator }) }} />
       <Show when={!["empty", "not-empty", "is-null", "not-null", "exists", "not-exists"].includes(rule().operator)}>
         <Switch fallback={<input aria-label={w("value")} placeholder={'"text", 10, true'} value={JSON.stringify(rule().value) ?? ""}
           onInput={(event) => event.currentTarget.setCustomValidity("")}
@@ -188,36 +203,50 @@ export function WorkflowNodeConfig(props: {
       <Show when={kind() === "condition"}>
         <label>
           {w("method")}
-          <select value={config().branches ? "rules" : "prompt"} onChange={(event) =>
-            patch({ branches: event.currentTarget.value === "rules" ? seedConfig("condition")?.branches : undefined })
-          }>
-            <option value="rules">{w("structuredCondition")}</option>
-            <option value="prompt">{w("promptCondition")}</option>
-          </select>
+          <SelectV2 class="wb-node-select" aria-label={w("method")} disabled={props.disabled} allowDuplicateSelectionEvents={false}
+            options={["rules", "prompt"]} current={config().branches ? "rules" : "prompt"}
+            label={value => w(value === "rules" ? "structuredCondition" : "promptCondition")}
+            onSelect={value => { if (value) patch({ branches: value === "rules" ? seedConfig("condition")?.branches : undefined }) }} />
         </label>
       </Show>
       <Show when={model()}>
         <label>
           {t("role")}
-          <select value={props.node.agent} onChange={(event) => props.onChange({ agent: event.currentTarget.value })}>
-            <Show when={!props.agents.some((agent) => agent.name === props.node.agent)}>
-              <option value={props.node.agent}>{props.node.agent || w("defaultAgent")}</option>
-            </Show>
-            <For each={props.agents}>{(agent) => <option value={agent.name}>{agent.name}</option>}</For>
-          </select>
+          <SelectV2 class="wb-node-select" aria-label={t("role")} disabled={props.disabled} allowDuplicateSelectionEvents={false}
+            options={[...new Set(["", ...(props.node.agent ? [props.node.agent] : []), ...props.agents.map(agent => agent.name)])]}
+            current={props.node.agent ?? ""} label={value => value || w("defaultAgent")}
+            onSelect={agent => { if (agent !== null) props.onChange({ agent }) }} />
         </label>
-        <label>{w("modelID")}
-          <input list={dataID + "-models"} value={config().model ?? ""} placeholder={w("inheritModel")}
-            onInput={(event) => patch({ model: event.currentTarget.value.trim() || undefined })} />
-          <datalist id={dataID + "-models"}><For each={providers.connected()}>{(provider) =>
-            <For each={Object.keys(provider.models)}>{(id) => <option value={provider.id + "/" + id} />}</For>}</For></datalist>
-        </label>
+        <div class="wb-choice-field"><span>{w("modelID")}</span>
+          <SelectV2 class="wb-node-select" aria-label={w("modelID")} disabled={props.disabled} allowDuplicateSelectionEvents={false}
+            options={[...new Set([":inherit", ...chatModels(), ...(config().model ? [config().model!] : []), ":custom"])]}
+            current={customModel() === props.node.id ? ":custom" : config().model ?? ":inherit"}
+            label={id => id === ":inherit" ? w("inheritModel") : id === ":custom" ? w("manualID") : id}
+            onSelect={id => {
+              if (!id) return
+              setCustomModel(id === ":custom" ? props.node.id : "")
+              if (id !== ":custom") patch({ model: id === ":inherit" ? undefined : id })
+            }} />
+          <Show when={customModel() === props.node.id}><input aria-label={w("manualID")} value={config().model ?? ""}
+            onInput={event => patch({ model: event.currentTarget.value.trim() || undefined })} /></Show>
+        </div>
         <div class="wb-choice-field"><span>{w("effort")}</span>
           <SelectV2 class="wb-node-select" aria-label={w("effort")} disabled={props.disabled} allowDuplicateSelectionEvents={false}
             options={["", ...effortOptions()]} current={config().effort ?? ""}
             label={value => value ? value : w("effortDefault")}
             onSelect={value => patch({ effort: value || undefined, sampling: undefined })} />
         </div>
+        <label>{w("maxTokens")}
+          <input type="number" min="1" step="1" max={Number.MAX_SAFE_INTEGER} disabled={props.disabled}
+            aria-label={w("maxTokens")} aria-describedby={dataID + "-budget-help"}
+            placeholder={w("unlimitedTokens")} value={config().maxTokens ?? ""}
+            onChange={event => {
+              const input = event.currentTarget
+              if (!input.value && !input.validity.badInput) return patch({ maxTokens: undefined })
+              if (input.reportValidity()) patch({ maxTokens: input.valueAsNumber })
+            }} />
+          <small id={dataID + "-budget-help"}>{w("maxTokensHelp")}</small>
+        </label>
         <label>{w("systemPrompt")}
           <textarea rows={2} maxLength={20_000} value={config().systemPrompt ?? ""}
             onInput={(event) => patch({ systemPrompt: event.currentTarget.value || undefined })} />
@@ -229,8 +258,40 @@ export function WorkflowNodeConfig(props: {
           </For>
         </Show>
       </Show>
+      <Show when={kind() === "agent" || kind() === "tool"}>
+        <datalist id={dataID + "-tools"}><For each={toolCatalog.isSuccess || toolCatalog.isRefetchError ? toolCatalog.data ?? [] : []}>{id => <option value={id} />}</For></datalist>
+      </Show>
+      <Show when={kind() === "agent"}>
+        <section class="wb-config-group">
+          <div class="wb-choice-field"><span>{w("tools")}</span>
+            <SelectV2 class="wb-node-select" aria-label={w("tools")} disabled={props.disabled} allowDuplicateSelectionEvents={false}
+              options={["inherit", "selected"]} current={config().allowedTools === undefined ? "inherit" : "selected"}
+              label={key => w(key === "inherit" ? "inheritTools" : "selectTools")}
+              onSelect={key => { if (key) patch({ allowedTools: key === "inherit" ? undefined : selectedTools() }) }} />
+          </div>
+          <Show when={config().allowedTools !== undefined}>
+            <For each={selectedTools()}>{tool => <div class="wb-node-tool-row">
+              <span title={tool}>{tool}</span>
+              <button type="button" aria-label={w("removeTool") + " " + tool} onClick={() => patch({ allowedTools: selectedTools().filter(id => id !== tool) })}>
+                <InterfaceIcon name="x" size={14} />
+              </button>
+            </div>}</For>
+            <div class="wb-config-pair">
+              <input list={dataID + "-tools"} aria-label={w("chooseTool")} placeholder={w("chooseTool")} value={draftTool()}
+                onInput={event => setToolDraft({ node: props.node.id, value: event.currentTarget.value })} />
+              <button type="button" class="wb-secondary" aria-label={w("addTool")} title={w("addTool")}
+                disabled={props.disabled || !/^[A-Za-z][A-Za-z0-9_-]{0,127}$/.test(draftTool().trim()) ||
+                  selectedTools().some(tool => tool.toLowerCase() === draftTool().trim().toLowerCase())}
+                onClick={() => { patch({ allowedTools: [...selectedTools(), draftTool().trim()] }); setToolDraft({ node: "", value: "" }) }}>
+                <InterfaceIcon name="plus" size={14} />
+              </button>
+            </div>
+            <Show when={!selectedTools().length}><small>{w("noNodeTools")}</small></Show>
+          </Show>
+        </section>
+      </Show>
       <Show when={kind() === "http"}>
-        <WorkflowHttpConfig config={config().http} url={httpURL()}
+        <WorkflowHttpConfig config={config().http} url={httpURL()} disabled={props.disabled}
           onURL={(prompt) => props.onChange({ prompt, config: { ...config(), http: config().http ?? { method: "GET" } } })}
           onChange={(http) => props.onChange({ prompt: httpURL(), config: { ...config(), http } })}
           onImport={(request) => props.onChange({ prompt: request.url, config: { ...config(), http: request.config } })} />
@@ -257,12 +318,10 @@ export function WorkflowNodeConfig(props: {
       </Show>
       <Show when={promptKind() && kind() !== "code"}>
         <Show when={kind() === "template"}>
-          <label>{w("language")}<select aria-label={w("language")} value={config().language ?? "template"}
-            onChange={(event) => patch({ language: event.currentTarget.value as Workbench.NodeConfig["language"] })}>
-            <For each={["template", "jinja2"] as const}>
-              {(option) => <option value={option}>{option === "template" ? w("simpleTemplate") : w(option)}</option>}
-            </For>
-          </select></label>
+          <label>{w("language")}<SelectV2<"template" | "jinja2"> class="wb-node-select" aria-label={w("language")} disabled={props.disabled} allowDuplicateSelectionEvents={false}
+            options={["template", "jinja2"] as const} current={config().language === "jinja2" ? "jinja2" : "template"}
+            label={value => value === "template" ? w("simpleTemplate") : w(value)}
+            onSelect={language => { if (language) patch({ language }) }} /></label>
         </Show>
         <label>
           {generation() ? w("mediaPrompt") : model() ? w("userPrompt") : t("instructions")}
@@ -303,7 +362,7 @@ export function WorkflowNodeConfig(props: {
       <Show when={kind() === "tool"}>
         <label>
           {w("toolID")}
-          <input value={config().tool ?? ""} onInput={(event) => patch({ tool: event.currentTarget.value })} />
+          <input list={dataID + "-tools"} value={config().tool ?? ""} onInput={(event) => patch({ tool: event.currentTarget.value })} />
         </label>
       </Show>
       <Show when={config().branches}>
@@ -321,11 +380,9 @@ export function WorkflowNodeConfig(props: {
                     onClick={() => patch({ branches: branches().filter((_, i) => index !== i) })}><InterfaceIcon name="x" size={14} /></button>
                 </div>
                 <Show when={kind() === "condition"}>
-                  <select aria-label={w("criteria")} value={branch().match}
-                    onChange={(event) => updateBranch(index, { match: event.currentTarget.value === "all" ? "all" : "any" })}>
-                    <option value="all">{w("allRules")}</option>
-                    <option value="any">{w("anyRule")}</option>
-                  </select>
+                  <SelectV2 class="wb-node-select" aria-label={w("criteria")} disabled={props.disabled} allowDuplicateSelectionEvents={false}
+                    options={["all", "any"] as const} current={branch().match} label={value => w(value === "all" ? "allRules" : "anyRule")}
+                    onSelect={match => { if (match) updateBranch(index, { match }) }} />
                   <Index each={branch().rules}>
                     {(rule, at) => ruleRow(rule,
                       (change) => updateBranch(index, { rules: branch().rules.map((value, i) => i === at ? { ...value, ...change } : value) }),
@@ -377,11 +434,10 @@ export function WorkflowNodeConfig(props: {
                   <div class="wb-field-edit">
                   <div class="wb-config-pair">
                     <input aria-label={w("name")} value={item().name} onInput={(event) => update({ name: event.currentTarget.value })} />
-                    <select aria-label={w("fields")} value={item().type}
-                      onChange={(event) => update({ type: event.currentTarget.value as Workbench.Field["type"], widget: undefined, options: undefined, maxLength: undefined, default: undefined })}>
-                      <For each={["string", "number", "boolean", "object", "array", ...(["start", "agent", "output"].includes(kind()) ? ["image", "video", "audio"] : [])]}>{(type) =>
-                        <option value={type}>{type === "image" ? w("imageField") : type === "video" ? w("videoField") : type === "audio" ? w("audioField") : type}</option>}</For>
-                    </select>
+                    <SelectV2<Workbench.Field["type"]> class="wb-node-select" aria-label={w("fields")} disabled={props.disabled} allowDuplicateSelectionEvents={false}
+                      options={["string", "number", "boolean", "object", "array", ...(["start", "agent", "output"].includes(kind()) ? ["image", "video", "audio"] as const : [])]}
+                      current={item().type} label={type => type === "image" ? w("imageField") : type === "video" ? w("videoField") : type === "audio" ? w("audioField") : type}
+                      onSelect={type => { if (type) update({ type, widget: undefined, options: undefined, maxLength: undefined, default: undefined }) }} />
                     <button type="button" aria-label={t("removeConnection")}
                       onClick={() => patch({ fields: field().filter((_, i) => i !== index), ...updatedReferences() })}><InterfaceIcon name="x" size={14} /></button>
                   </div>
@@ -405,11 +461,10 @@ export function WorkflowNodeConfig(props: {
                       </Show>
                     </label></Show>
                     <Show when={item().type === "string"}>
-                      <label>{w("inputControl")}<select value={item().widget ?? "text"}
-                        onChange={(event) => update({ widget: event.currentTarget.value as Workbench.Field["widget"], options: undefined, maxLength: undefined })}>
-                        <option value="text">{w("singleLine")}</option><option value="paragraph">{w("paragraph")}</option>
-                        <option value="select">{w("selectOption")}</option>
-                      </select></label>
+                      <label>{w("inputControl")}<SelectV2 class="wb-node-select" aria-label={w("inputControl")} disabled={props.disabled} allowDuplicateSelectionEvents={false}
+                        options={["text", "paragraph", "select"] as const} current={item().widget ?? "text"}
+                        label={value => w(value === "text" ? "singleLine" : value === "select" ? "selectOption" : "paragraph")}
+                        onSelect={widget => { if (widget) update({ widget, options: undefined, maxLength: undefined }) }} /></label>
                       <Show when={item().widget === "select"} fallback={
                         <label>{w("maxLength")}<input type="number" min={1} value={item().maxLength ?? ""}
                           onChange={(event) => update({ maxLength: event.currentTarget.valueAsNumber || undefined })} /></label>
@@ -434,11 +489,10 @@ export function WorkflowNodeConfig(props: {
       </Show>
       <Show when={kind() === "aggregate"}>
         <Show when={!config().groups}>
-          <label>{w("aggregateType")}<select value={config().aggregateType ?? ""}
-            onChange={(event) => patch({ aggregateType: event.currentTarget.value as Workbench.NodeConfig["aggregateType"] || undefined })}>
-            <option value="">{w("aggregateInferred")}</option>
-            <For each={["string", "number", "boolean", "object", "array"]}>{(type) => <option>{type}</option>}</For>
-          </select></label>
+          <label>{w("aggregateType")}<SelectV2<"" | NonNullable<Workbench.NodeConfig["aggregateType"]>> class="wb-node-select" aria-label={w("aggregateType")} disabled={props.disabled} allowDuplicateSelectionEvents={false}
+            options={["", "string", "number", "boolean", "object", "array"] as const} current={config().aggregateType ?? ""}
+            label={value => value || w("aggregateInferred")}
+            onSelect={value => { if (value !== null) patch({ aggregateType: value || undefined }) }} /></label>
         </Show>
         <label class="wb-flow-checkbox"><input type="checkbox" checked={!!config().groups} onChange={(event) =>
           patch({ groups: event.currentTarget.checked ? [{ name: "group_1", type: "string", inputs: ["task"] }] : undefined })} />{w("groupVariables")}</label>
@@ -448,9 +502,9 @@ export function WorkflowNodeConfig(props: {
               patch({ groups: groups().map((entry, index) => index === at ? { ...entry, ...change } : entry) })
             return <section class="wb-config-box">
               <div class="wb-config-pair"><input aria-label={w("name")} value={group().name} onInput={(event) => update({ name: event.currentTarget.value })} />
-                <select aria-label={w("outputFields")} value={group().type} onChange={(event) => update({ type: event.currentTarget.value as NonNullable<Workbench.NodeConfig["aggregateType"]> })}>
-                  <For each={["string", "number", "boolean", "object", "array"]}>{(type) => <option>{type}</option>}</For>
-                </select>
+                <SelectV2 class="wb-node-select" aria-label={w("outputFields")} disabled={props.disabled} allowDuplicateSelectionEvents={false}
+                  options={["string", "number", "boolean", "object", "array"] as const} current={group().type}
+                  onSelect={type => { if (type) update({ type }) }} />
                 <button type="button" disabled={groups().length === 1} aria-label={t("removeConnection")}
                   onClick={() => patch({ groups: groups().filter((_, i) => i !== at) })}><InterfaceIcon name="x" size={14} /></button>
               </div>
@@ -479,10 +533,9 @@ export function WorkflowNodeConfig(props: {
             <label>{w("parallelism")}<input type="number" min={1} max={10} value={config().parallelism ?? ""}
               onChange={(event) => patch({ parallelism: event.currentTarget.valueAsNumber || undefined })} /></label>
           </Show>
-          <label>{w("iterationError")}<select value={config().iterationError ?? "terminate"}
-            onChange={(event) => patch({ iterationError: event.currentTarget.value as Workbench.NodeConfig["iterationError"] })}>
-            <For each={["terminate", "continue", "remove"] as const}>{(item) => <option value={item}>{w(item)}</option>}</For>
-          </select></label>
+          <label>{w("iterationError")}<SelectV2 class="wb-node-select" aria-label={w("iterationError")} disabled={props.disabled} allowDuplicateSelectionEvents={false}
+            options={["terminate", "continue", "remove"] as const} current={config().iterationError ?? "terminate"} label={value => w(value)}
+            onSelect={iterationError => { if (iterationError) patch({ iterationError }) }} /></label>
           <label>{w("outputSelector")}<input list={dataID + "-nested"} value={config().outputSelector ?? ""}
             onInput={(event) => patch({ outputSelector: event.currentTarget.value || undefined })} /></label>
           <datalist id={dataID + "-nested"}><For each={props.iterationOutputs}>{(id) => <option value={id} />}</For></datalist>
@@ -512,16 +565,15 @@ export function WorkflowNodeConfig(props: {
         </label>
         <label>
           {w("assignment")}
-          <select value={config().operation ?? "set"}
-            onChange={(event) => patch({ operation: event.currentTarget.value as Workbench.NodeConfig["operation"] })}>
-            <For each={["set", "append", "clear", "extend", "increment", "decrement", "multiply", "divide", "remove-first", "remove-last"] as const}>{(op) => <option value={op}>{w(op)}</option>}</For>
-          </select>
+          <SelectV2 class="wb-node-select" aria-label={w("assignment")} disabled={props.disabled} allowDuplicateSelectionEvents={false}
+            options={["set", "append", "clear", "extend", "increment", "decrement", "multiply", "divide", "remove-first", "remove-last"] as const}
+            current={config().operation ?? "set"} label={value => w(value)} onSelect={operation => { if (operation) patch({ operation }) }} />
         </label>
         <Show when={assignmentInput()}>
-          <label>{w("sourceValue")}<select value={config().constant === undefined ? "variable" : "constant"}
-            onChange={(event) => patch({ constant: event.currentTarget.value === "constant" ? "" : undefined })}>
-            <option value="variable">{w("ref")}</option><option value="constant">{w("literalValue")}</option>
-          </select></label>
+          <label>{w("sourceValue")}<SelectV2 class="wb-node-select" aria-label={w("sourceValue")} disabled={props.disabled} allowDuplicateSelectionEvents={false}
+            options={["variable", "constant"]} current={config().constant === undefined ? "variable" : "constant"}
+            label={value => w(value === "variable" ? "ref" : "literalValue")}
+            onSelect={value => { if (value) patch({ constant: value === "constant" ? "" : undefined }) }} /></label>
           <Show when={config().constant !== undefined}><label>{w("literalValue")}
             <input value={JSON.stringify(config().constant)} onInput={(event) => event.currentTarget.setCustomValidity("")}
               onChange={(event) => jsonInput(event.currentTarget, (constant) => patch({ constant }))} /></label></Show>
@@ -530,21 +582,17 @@ export function WorkflowNodeConfig(props: {
       <Show when={kind() === "list"}>
         <label>
           {w("method")}
-          <select value={config().method ?? "slice"}
-            onChange={(event) => patch({
-              method: event.currentTarget.value as Workbench.NodeConfig["method"],
-              ...(event.currentTarget.value === "filter" && !config().rules?.length ? { rules: [newRule()] } : {}),
-            })}>
-            <For each={["combined", "filter", "sort-asc", "sort-desc", "slice"] as const}>{(op) => <option value={op}>{w(op)}</option>}</For>
-          </select>
+          <SelectV2 class="wb-node-select" aria-label={w("method")} disabled={props.disabled} allowDuplicateSelectionEvents={false}
+            options={["combined", "filter", "sort-asc", "sort-desc", "slice"] as const} current={config().method ?? "slice"} label={value => w(value)}
+            onSelect={method => { if (method) patch({ method, ...(method === "filter" && !config().rules?.length ? { rules: [newRule()] } : {}) }) }} />
         </label>
         <Show when={config().method === "combined"}>
           <label>{w("serial")}<input type="number" min={1} value={config().serial ?? ""}
             onChange={(event) => patch({ serial: event.currentTarget.valueAsNumber || undefined })} /></label>
-          <label>{w("ordering")}<select value={config().sort ?? ""} onChange={(event) =>
-            patch({ sort: event.currentTarget.value as "asc" | "desc" || undefined })}>
-            <option value="">{w("noOrder")}</option><option value="asc">{w("sort-asc")}</option><option value="desc">{w("sort-desc")}</option>
-          </select></label>
+          <label>{w("ordering")}<SelectV2<"" | "asc" | "desc"> class="wb-node-select" aria-label={w("ordering")} disabled={props.disabled} allowDuplicateSelectionEvents={false}
+            options={["", "asc", "desc"] as const} current={config().sort ?? ""}
+            label={value => w(value === "asc" ? "sort-asc" : value === "desc" ? "sort-desc" : "noOrder")}
+            onSelect={value => { if (value !== null) patch({ sort: value || undefined }) }} /></label>
         </Show>
         <Show when={config().method?.startsWith("sort") || config().method === "combined" && config().sort}>
           <label>{w("sortField")}<input value={config().variable ?? ""} onInput={(event) => patch({ variable: event.currentTarget.value })} /></label>

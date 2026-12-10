@@ -125,6 +125,7 @@ export function createSessionV2Events(input: {
             id: props.messageID,
             type: "user",
             text: props.prompt.text,
+            system: props.prompt.system,
             time: { created: props.timestamp },
             files: props.prompt.files,
             metadata: props.metadata,

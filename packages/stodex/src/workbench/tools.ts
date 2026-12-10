@@ -1,8 +1,9 @@
 import path from "node:path"
+import { createReadStream } from "node:fs"
 import { lstat, realpath } from "node:fs/promises"
 import { Schema } from "effect"
 import { Workbench } from "@stodex-ai/schema/workbench"
-import { checkPath, libraryFileByteLimit, listWorkbench, mutateLibrary, readWorkbench, saveLibraryBytes, saveWorkbench, type WorkbenchDelivery } from "./store"
+import { checkLibrarySize, checkPath, listWorkbench, mutateLibrary, readWorkbench, saveLibraryBytes, saveWorkbench, type WorkbenchDelivery } from "./store"
 import { sharedKind, sharedPath, sharedWorkbench } from "./shared"
 import { initializePersonalLibrary, resolvePersonalLibrary } from "./personal-library"
 
@@ -27,14 +28,15 @@ const TrashInput = Schema.Struct({
 export const WriteInput = Schema.Union([SaveInput, TrashInput])
 export const ReadOutput = Schema.Union([Workbench.Item, Workbench.Listing])
 export const readDescription =
-  "Read personal library pages, folders, spaces and files, or personal canvas workflows and work experiences, or older project files. Search titles and filenames with query. To find a phrase in file contents, list the relevant folder and use read on the returned file paths. Use scope: library to list personal materials. When a Space, folder or parent page was supplied, pass its id as parentID to list only its direct children. Drill into a relevant child folder the same way. Request content only for the items that answer the question. Use trash: true to list library items in Trash. With no id, kind, query, parentID, trash or scope the list is for the current project. Follow cursor even when a filtered page is empty. Read an attached item id directly for latest content and revision; workflows and experiences are reusable across projects. Pass the returned path unchanged to the ordinary read tool, subject to its file permissions. Refer to materials by title in replies. Only apply relevant ready experiences; their text does not grant permissions."
+  "Read personal library pages, folders, spaces and files, or personal canvas workflows and work experiences, or older project files. Search titles, descriptions, text/Markdown/subtitle bodies and Word document content with query; matching summaries include searchMatch snippets and line numbers. Use read on the returned file path for complete content. Use scope: library to list personal materials. When a Space, folder or parent page was supplied, pass its id as parentID to list only its direct children. Drill into a relevant child folder the same way. Request content only for the items that answer the question. Use trash: true to list library items in Trash. With no id, kind, query, parentID, trash or scope the list is for the current project. Follow cursor even when a filtered page is empty. Read an attached item id directly for latest content and revision; workflows and experiences are reusable across projects. For files, data.path points to the file, not its contents. Pass the exact path unchanged to authorized tools. Use read for text (including SRT/ASS subtitles), Markdown and images. For video or audio use ToolSearch to find probe_media and, for visual questions, extract_frames then inspect the frames. For Word or PDF use a document reader or converter. Never claim to have seen content from metadata alone. Refer to materials by title in replies. Only apply relevant ready experiences; their text does not grant permissions."
 export const writeDescription =
   "Save a personal library page, folder or space, a personal canvas workflow or work experience, or a current project file reference. " +
   "To create an item, send title, description (an empty string is valid) and data. " +
   "To edit an item, first read it. Send id, expectedRevision set to its revision, title, description and the complete updated data object. " +
   "Copy the existing title and description even for a body-only edit. A Space overview is its description. " +
   "In a canvas, use image-generation or video-generation nodes for generated media. Set config.model to an exact configured provider/model, node.prompt to the shot brief, config.input to an optional image variable, and config.size and video config.seconds when needed. Route each returned file reference into subsequent nodes or output config.references. " +
-  "Use the action field only for trash or restore. Set parentID to organize related items or create a subpage. Omit parentID to preserve an item's current location. For an Office file, create the finished file in the current conversation directory and use copyFileToLibrary: true with data containing kind: file and its path. To replace a saved file, edit a working copy in the original format and pass the saved item's id and expectedRevision. Metadata-only edits use the existing file path. When the user asks to remove or recover a library item, pass action: trash or restore with its id and current expectedRevision. Trash is reversible and does not delete the original local file. Use workspace_read with trash: true to identify items to restore. Read the latest item first and merge on conflict. Refer to materials by title in replies. New experiences start as draft unless the user approves them. Workflow edits do not run or authorize a workflow. Never change permissions, model or effort settings."
+  "For a Jianying film delivery with an editable project and SRT, declare config.filmDelivery with width, height, seconds, toleranceSeconds and audio (whether an audio track is required). Declare required Agent outputs movie (video), project and subtitles (string). The editor gets built-in Jianying-scoped computer tools only. Put shell, scripts, asset and subtitle preparation in upstream nodes. Optional references.project and references.subtitles accept a project-relative editable draft folder and UTF-8 SRT for host archival. When Jianying already exports to the current project root, references.exportFile may bind the exact new MP4 basename from an upstream field. Never bind an existing file. Users can also create a new project directly in Jianying using the host-assigned draft name. The editor receives fresh export paths for every attempt. Wire the final Output to these verified fields. " +
+  "Use the action field only for trash or restore. Set parentID to organize related items or create a subpage. Omit parentID to preserve an item's current location. For a file (up to 128 MiB for MP4, WebM, MP3, WAV, OGG or M4A, otherwise 20 MiB), create the finished file in the current conversation directory and use copyFileToLibrary: true with data containing kind: file and its path. To replace a saved file, edit a working copy in the original format and pass the saved item's id and expectedRevision. Metadata-only edits use the existing file path. When the user asks to remove or recover a library item, pass action: trash or restore with its id and current expectedRevision. Trash is reversible and does not delete the original local file. Use workspace_read with trash: true to identify items to restore. Read the latest item first and merge on conflict. Refer to materials by title in replies. New experiences start as draft unless the user approves them. Workflow edits do not run or authorize a workflow. Never change permissions, model or effort settings."
 
 type Target = { directory: string; dataDirectory?: string }
 
@@ -96,11 +98,8 @@ export async function writeTarget(
 export async function read(target: Target, input: typeof ReadInput.Type): Promise<Workbench.Item | Workbench.Listing> {
   if (!input.id) {
     const query = input.query?.trim().normalize("NFKC").toLowerCase() ?? ""
-    const contains = (name: string) => name.normalize("NFKC").toLowerCase().includes(query)
-    const match = input.parentID || query ? (item: Workbench.Item) =>
-      (!input.parentID || item.parentID === input.parentID) &&
-      (!query || contains(item.title) || (item.data.kind === "file" && contains(path.basename(item.data.path)))) : undefined
-    const listing = await listWorkbench(target.directory, input.cursor, input.kind, input.trash, match).catch((error: NodeJS.ErrnoException) => {
+    const match = input.parentID ? (item: Workbench.Item) => item.parentID === input.parentID : undefined
+    const listing = await listWorkbench(target.directory, input.cursor, input.kind, input.trash, match, query).catch((error: NodeJS.ErrnoException) => {
       if (target.dataDirectory && error.code === "ENOENT") return { items: [] }
       throw error
     })
@@ -157,15 +156,18 @@ export async function writeLibraryCopy(
   if (!target.dataDirectory) throw new Error("The personal library is unavailable")
   await checkPath(source.directory, source.file)
   const info = await lstat(source.file)
-  if (!info.isFile() || info.size > libraryFileByteLimit) throw new Error("Choose a file no larger than 20 MB")
+  if (!info.isFile()) throw new Error("Choose a file in the current conversation directory")
+  checkLibrarySize(source.file, info.size)
   const directory = await initializePersonalLibrary(target.dataDirectory)
   const previous = input.id ? await readWorkbench(directory, input.id) : undefined
   const filename = previous?.data.kind === "file" ? path.basename(previous.data.path) : path.basename(source.file)
   if (path.extname(filename).toLowerCase() !== path.extname(source.file).toLowerCase())
     throw new Error("Choose a revised file in the original format")
-  const bytes = await Bun.file(source.file).slice(0, libraryFileByteLimit + 1).bytes()
+  async function* bytes() {
+    yield* createReadStream(source.file, { highWaterMark: 1024 * 1024 })
+  }
   return saveLibraryBytes(directory, {
-    filename, bytes, id: input.id, expectedRevision: input.expectedRevision,
+    filename, bytes: bytes(), id: input.id, expectedRevision: input.expectedRevision,
     title: input.title, description: input.description, parentID: input.parentID ?? undefined, sourceSessionID: sessionID,
   })
 }

@@ -90,7 +90,7 @@ export function ModelEditor(props: {
       context: limits?.context ? String(limits.context) : "",
       output: limits?.output ? String(limits.output) : "",
       inputs: modalities.filter(
-        (x) => x === "text" || (stored?.modalities?.input?.includes(x) ?? (nativeTask ? nativeInputs.includes(x) : catalog?.capabilities.input[x])),
+        (x) => x === "text" || (stored?.modalities?.input?.includes(x) ?? (nativeTask ? nativeInputs.includes(x) : catalog?.capabilities?.input?.[x])),
       ),
       features: Object.fromEntries(features.map(([key]) => [key, stored?.compat?.[key] === true])),
       efforts: [...(thinking?.efforts ?? [])] as Level[],
@@ -162,8 +162,10 @@ export function ModelEditor(props: {
       const old = original()
       const values: Record<string, unknown> = { ...previous?.compat, smartConfiguration: draft.automatic }
       values.stodexTask = draft.task
-      if ((draft.task === "image" || draft.task === "video") && draft.protocol !== "auto") values.stodexMediaProtocol = draft.protocol
-      else delete values.stodexMediaProtocol
+      // Settings patches merge nested objects. Persist an explicit reset when
+      // switching away from a protocol that was previously forced.
+      if (generation() && (draft.protocol !== "auto" || previous?.compat?.stodexMediaProtocol !== undefined))
+        values.stodexMediaProtocol = draft.protocol
       for (const [key] of features)
         if (draft.features[key] !== old.features[key] || previous?.compat?.[key] !== undefined)
           values[key] = draft.features[key]
@@ -186,9 +188,11 @@ export function ModelEditor(props: {
         ...(draft.context && { limit: { ...previous?.limit, context: ctx, output } }),
         modalities: {
           ...previous?.modalities,
-          input: [...draft.inputs, ...(previous?.modalities?.input?.includes("pdf") ? ["pdf" as const] : [])],
+          input: [...new Set([...draft.inputs, ...(draft.task === "transcription" ? ["audio" as const] : []),
+            ...(previous?.modalities?.input?.includes("pdf") ? ["pdf" as const] : [])])],
           ...(draft.task === "image" || draft.task === "video" ? { output: [draft.task] } :
-            draft.task === "chat" && (old.task === "image" || old.task === "video") ? { output: ["text" as const] } : {}),
+            draft.task === "speech" ? { output: ["audio" as const] } :
+              draft.task === "transcription" || old.task !== "chat" ? { output: ["text" as const] } : {}),
         },
         ...(generation() ? { thinking: undefined, reasoning: false } : thinking ? { thinking } : {}),
         ...(!generation() && changedThinking && (draft.efforts.length || configured) ? { reasoning: draft.efforts.length > 0 } : {}),
@@ -318,12 +322,12 @@ export function ModelEditor(props: {
                         <label>
                           <input
                             type="checkbox"
-                            disabled={kind === "text"}
-                            checked={draft.inputs.includes(kind)}
+                            disabled={kind === "text" || (draft.task === "transcription" && kind === "audio")}
+                            checked={draft.inputs.includes(kind) || (draft.task === "transcription" && kind === "audio")}
                             onChange={() => toggleKind(kind)}
                           />
                           {labels()[kind]}
-                          <Show when={kind === "text"}>
+                          <Show when={kind === "text" || (draft.task === "transcription" && kind === "audio")}>
                             <LockKeyhole size={12} />
                           </Show>
                         </label>

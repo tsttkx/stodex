@@ -1,8 +1,8 @@
 import { WebLoading } from "@/components/web-loading"
 import { For, Show, onCleanup, onMount } from "solid-js"
 import { createStore } from "solid-js/store"
-import { Dialog } from "@stodex-ai/ui/dialog"
-import { Button } from "@stodex-ai/ui/button"
+import { WebCommandDialog } from "./web-command-dialog"
+import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
 import type { ContextData } from "@stodex-ai/schema/context-report"
 import type { DirectorySDK } from "@/context/sdk"
 import { formatContextTokens, groupContextSources } from "@/utils/web-context-format"
@@ -22,6 +22,7 @@ export function DialogWebContext(props: {
 }) {
   const sdk = props.sdk
   const language = useLanguage()
+  const l = (zh: string, en: string) => (language.locale().startsWith("zh") ? zh : en)
   const controller = new AbortController()
   const [state, setState] = createStore({
     loading: true,
@@ -53,7 +54,7 @@ export function DialogWebContext(props: {
       )
   })
   return (
-    <Dialog title="Context Usage" size="large">
+    <WebCommandDialog title={l("上下文使用情况", "Context Usage")} size="large">
       <div data-component="web-context-report">
         <Show when={state.loading}>
           <p>
@@ -64,13 +65,13 @@ export function DialogWebContext(props: {
           <p role="alert">{state.error}</p>
         </Show>
         <Show when={!props.active()}>
-          <p role="status">Report for the previously selected session.</p>
+          <p role="status">{l("这是上一个会话的报告。", "Report for the previously selected session.")}</p>
         </Show>
         <Show when={state.data}>
           {(data) => (
             <>
               <div data-slot="context-overview">
-                <div data-slot="context-grid" aria-label="Context token distribution">
+                <div data-slot="context-grid" aria-label={l("上下文用量分布", "Context token distribution")}>
                   <For each={data().gridRows}>
                     {(row) => (
                       <div>
@@ -102,36 +103,54 @@ export function DialogWebContext(props: {
                   <p>
                     {data().rawMaxTokens > 0
                       ? `${!data().apiUsage || data().previousUsageModel ? "~" : ""}${formatContextTokens(data().totalTokens)}/${formatContextTokens(data().rawMaxTokens)} tokens (${data().percentage}%)`
-                      : "Context window: unknown"}
+                      : l("上下文容量：未知", "Context window: unknown")}
                   </p>
-                  <Show when={data().previousUsageModel}>{(model) => <p>Last input measured on {model()}</p>}</Show>
+                  <Show when={data().previousUsageModel}>
+                    {(model) => (
+                      <p>
+                        {l("上次输入计量使用模型：", "Last input measured on ")}
+                        {model()}
+                      </p>
+                    )}
+                  </Show>
                   <Show when={data().cacheHitRate !== undefined}>
                     <p>
-                      Cache hit rate: {data().cacheHitRate?.toFixed(0)}%
+                      {l("缓存命中率：", "Cache hit rate: ")}
+                      {data().cacheHitRate?.toFixed(0)}%
                       {data().cacheHitRate! < (data().cacheThreshold ?? 0)
-                        ? ` (below ${data().cacheThreshold}% threshold)`
+                        ? l(`（低于 ${data().cacheThreshold}% 阈值）`, ` (below ${data().cacheThreshold}% threshold)`)
                         : ""}
                     </p>
                   </Show>
                   <Show when={data().autoCompactThreshold}>
-                    {(threshold) => <p>Auto-compact threshold: {threshold().toLocaleString()} tokens</p>}
+                    {(threshold) => (
+                      <p>
+                        {l("自动压缩阈值：", "Auto-compact threshold: ")}
+                        {threshold().toLocaleString()} tokens
+                      </p>
+                    )}
                   </Show>
                   <Show when={data().lastCompaction} keyed>
                     {(decision) => (
                       <div class="text-text-weak">
                         <p>
-                          Last auto-compact:{" "}
+                          {l("上次自动压缩原因：", "Last auto-compact: ")}
                           {decision.trigger === "overflow"
-                            ? "provider reported context overflow"
-                            : "input crossed the threshold"}
+                            ? l("供应商报告上下文超限", "provider reported context overflow")
+                            : l("输入超过阈值", "input crossed the threshold")}
                         </p>
                         <p>
-                          Next input {decision.source === "provider-count" ? "provider count" : "estimate"}:{" "}
-                          {decision.projectedInput.toLocaleString()} · threshold {decision.threshold.toLocaleString()}
+                          {l("下次输入", "Next input ")}
+                          {decision.source === "provider-count"
+                            ? l("供应商计数", "provider count")
+                            : l("估算", "estimate")}
+                          : {decision.projectedInput.toLocaleString()} · {l("阈值", "threshold")}{" "}
+                          {decision.threshold.toLocaleString()}
                         </p>
                         {decision.previousInput === undefined ? null : (
                           <p>
-                            Previous input: {decision.previousInput.toLocaleString()} · change{" "}
+                            {l("上次输入：", "Previous input: ")}
+                            {decision.previousInput.toLocaleString()} · {l("变化", "change")}{" "}
                             {(decision.projectedInput - decision.previousInput).toLocaleString(undefined, {
                               signDisplay: "always",
                             })}
@@ -140,7 +159,7 @@ export function DialogWebContext(props: {
                       </div>
                     )}
                   </Show>
-                  <p class="text-text-weak italic">Estimated usage by category</p>
+                  <p class="text-text-weak italic">{l("各类内容的估算用量", "Estimated usage by category")}</p>
                   <For each={data().categories.filter((category) => category.tokens > 0 && !category.isDeferred)}>
                     {(category) => (
                       <p data-color={category.color}>
@@ -153,7 +172,7 @@ export function DialogWebContext(props: {
               </div>
               <Show when={data().mcpTools.length}>
                 <section>
-                  <h3>MCP tools · /mcp</h3>
+                  <h3>{l("MCP 工具 · /mcp", "MCP tools · /mcp")}</h3>
                   <Show
                     when={state.detailed}
                     fallback={
@@ -175,7 +194,7 @@ export function DialogWebContext(props: {
                         </For>
                       }
                     >
-                      <h4>Loaded</h4>
+                      <h4>{l("已加载", "Loaded")}</h4>
                       <For each={data().mcpTools.filter((tool) => tool.isLoaded)}>
                         {(tool) => (
                           <p>
@@ -183,7 +202,7 @@ export function DialogWebContext(props: {
                           </p>
                         )}
                       </For>
-                      <h4>Available (loaded on-demand)</h4>
+                      <h4>{l("可用（按需加载）", "Available (loaded on-demand)")}</h4>
                       <For each={data().mcpTools.filter((tool) => !tool.isLoaded)}>{(tool) => <p>{tool.name}</p>}</For>
                     </Show>
                   </Show>
@@ -191,7 +210,7 @@ export function DialogWebContext(props: {
               </Show>
               <Show when={data().agents.length}>
                 <section>
-                  <h3>Custom agents · /agents</h3>
+                  <h3>{l("自定义智能体 · /agents", "Custom agents · /agents")}</h3>
                   <Show
                     when={state.detailed}
                     fallback={
@@ -220,7 +239,7 @@ export function DialogWebContext(props: {
               </Show>
               <Show when={data().memoryFiles.length}>
                 <section>
-                  <h3>Memory files · /memory</h3>
+                  <h3>{l("记忆文件 · /memory", "Memory files · /memory")}</h3>
                   <Show
                     when={state.detailed}
                     fallback={
@@ -243,7 +262,7 @@ export function DialogWebContext(props: {
               <Show when={data().skills}>
                 {(skills) => (
                   <section>
-                    <h3>Skills · /skills</h3>
+                    <h3>{l("技能 · /skills", "Skills · /skills")}</h3>
                     <Show
                       when={state.detailed}
                       fallback={
@@ -271,13 +290,13 @@ export function DialogWebContext(props: {
                 )}
               </Show>
               <Show when={!state.detailed}>
-                <Button variant="ghost" onClick={() => setState("detailed", true)}>
-                  /context all to expand
-                </Button>
+                <ButtonV2 variant="ghost" onClick={() => setState("detailed", true)}>
+                  {l("展开全部详情", "Expand all details")}
+                </ButtonV2>
               </Show>
               <Show when={generateContextSuggestions(data()).length}>
                 <section>
-                  <h3>Suggestions</h3>
+                  <h3>{l("建议", "Suggestions")}</h3>
                   <For each={generateContextSuggestions(data())}>
                     {(item) => (
                       <div class="mb-2">
@@ -295,6 +314,6 @@ export function DialogWebContext(props: {
           )}
         </Show>
       </div>
-    </Dialog>
+    </WebCommandDialog>
   )
 }

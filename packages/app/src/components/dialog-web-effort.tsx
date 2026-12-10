@@ -1,7 +1,8 @@
+import { useLanguage } from "@/context/language"
 import { For, Show } from "solid-js"
 import { createStore } from "solid-js/store"
-import { Dialog } from "@stodex-ai/ui/dialog"
-import { Button } from "@stodex-ai/ui/button"
+import { WebCommandDialog } from "./web-command-dialog"
+import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
 
 // The CLI/CCB effort panel's model-specific choices, applied through the captured session.
 export function DialogWebEffort(props: {
@@ -11,6 +12,8 @@ export function DialogWebEffort(props: {
   active: () => boolean
   onSelect: (value: string) => Promise<void>
 }) {
+  const language = useLanguage()
+  const l = (zh: string, en: string) => (language.locale().startsWith("zh") ? zh : en)
   const [state, setState] = createStore({ saving: false, error: "" })
   const choose = async (value: string) => {
     if (!props.active() || state.saving) return
@@ -21,29 +24,36 @@ export function DialogWebEffort(props: {
     if (props.active()) setState("saving", false)
   }
   return (
-    <Dialog title="Effort">
-      <div class="p-5 space-y-3" data-component="web-effort">
+    <WebCommandDialog title={l("推理强度", "Reasoning effort")}>
+      <div class="space-y-3" data-component="web-effort">
         <p>{props.model}</p>
-        <p>Current effort level: {props.current ?? "Not supported"}</p>
+        <p>
+          {l("当前推理强度", "Current effort level")}: {props.current ?? l("不支持", "Not supported")}
+        </p>
         <Show when={!props.active()}>
-          <p role="status">This session has changed. Reopen /effort in the current session.</p>
+          <p role="status">
+            {l(
+              "会话已切换，请在当前会话重新打开推理强度。",
+              "This session has changed. Reopen /effort in the current session.",
+            )}
+          </p>
         </Show>
         <Show when={state.error}>
           <p role="alert">{state.error}</p>
         </Show>
         <For each={[...props.options, "auto"]}>
           {(value) => (
-            <Button
+            <ButtonV2
               class="w-full justify-start"
               disabled={state.saving || !props.active()}
               onClick={() => void choose(value)}
             >
               {value === props.current ? "✓ " : ""}
-              {value === "auto" ? "Auto (model default)" : value}
-            </Button>
+              {value === "auto" ? l("自动（模型默认）", "Auto (model default)") : value}
+            </ButtonV2>
           )}
         </For>
       </div>
-    </Dialog>
+    </WebCommandDialog>
   )
 }

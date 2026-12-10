@@ -1,14 +1,15 @@
 import { WebLoading } from "@/components/web-loading"
 import type { ProviderAuthAuthorization, ProviderAuthMethod } from "@stodex-ai/sdk/v2/client"
-import { Button } from "@stodex-ai/ui/button"
+import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
-import { Dialog } from "@stodex-ai/ui/dialog"
+import { Dialog, DialogBody, DialogHeader, DialogTitle } from "@stodex-ai/ui/v2/dialog-v2"
 import { Icon } from "@stodex-ai/ui/icon"
-import { IconButton } from "@stodex-ai/ui/icon-button"
-import { List, type ListRef } from "@stodex-ai/ui/list"
+import { IconButtonV2 } from "@stodex-ai/ui/v2/icon-button-v2"
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
+import { DialogSelectionList, type DialogSelectionListRef } from "./dialog-selection-list"
 import { ProviderIcon } from "@stodex-ai/ui/provider-icon"
-import { Tag } from "@stodex-ai/ui/tag"
-import { TextField } from "@stodex-ai/ui/text-field"
+import { Tag } from "@stodex-ai/ui/v2/badge-v2"
+import { ManagementDialogField } from "./management-dialog-field"
 import { showToast } from "@/utils/toast"
 import {
   type Accessor,
@@ -61,21 +62,19 @@ export const DialogConnectProvider: Component<{
   }
 
   return (
-    <Dialog
-      class="h-full settings-provider-dialog"
-      transition
-      title={<span classList={{ "sr-only": !!controller.selected() }}>{language.t("command.provider.connect")}</span>}
-      leadingAction={
+    <Dialog class={`management-dialog-v2 settings-provider-dialog${controller.selected() ? "" : " management-dialog-list"}`}>
+      <DialogHeader closeLabel={language.t("common.close")}>
         <Show when={controller.selected()}>
-          <IconButton
-            icon="arrow-left"
+          <IconButtonV2
+            icon={<InterfaceIcon name="arrow-left" />}
             variant="ghost"
             onClick={() => back.current()}
             aria-label={language.t("common.goBack")}
           />
         </Show>
-      }
-    >
+        <DialogTitle>{language.t("command.provider.connect")}</DialogTitle>
+      </DialogHeader>
+      <DialogBody>
       <Switch>
         <Match when={controller.selected() && controller.selected() !== CUSTOM_ID ? controller.selected() : undefined}>
           {(provider) => (
@@ -91,6 +90,7 @@ export const DialogConnectProvider: Component<{
           <ProviderPicker directory={props.directory} onSelect={select} />
         </Match>
       </Switch>
+      </DialogBody>
     </Dialog>
   )
 }
@@ -110,12 +110,11 @@ function ProviderPicker(props: { directory?: Accessor<string | undefined>; onSel
   }
 
   return (
-    <List
+    <DialogSelectionList
       loadingMessage={<WebLoading />}
       class="px-3"
       search={{ placeholder: language.t("dialog.provider.search.placeholder"), autofocus: true }}
       emptyMessage={language.t("dialog.provider.empty")}
-      activeIcon="plus-small"
       key={(x) => x?.id}
       items={() => {
         language.locale()
@@ -160,7 +159,7 @@ function ProviderPicker(props: { directory?: Accessor<string | undefined>; onSel
           </Show>
         </div>
       )}
-    </List>
+    </DialogSelectionList>
   )
 }
 
@@ -425,7 +424,7 @@ function ProviderConnection(props: {
       <form onSubmit={handleSubmit} class="flex flex-col items-start gap-4">
         <Switch>
           <Match when={item()?.prompt.type === "text"}>
-            <TextField
+            <ManagementDialogField
               type="text"
               label={text()?.message ?? ""}
               placeholder={text()?.placeholder}
@@ -436,15 +435,15 @@ function ProviderConnection(props: {
                 setFormStore("value", prompt.key, value)
               }}
             />
-            <Button class="w-auto" type="submit" size="large" variant="primary" disabled={!valid()}>
+            <ButtonV2 class="w-auto" type="submit" size="large" variant="contrast" disabled={!valid()}>
               {language.t("common.continue")}
-            </Button>
+            </ButtonV2>
           </Match>
           <Match when={item()?.prompt.type === "select"}>
             <div class="w-full flex flex-col gap-1.5">
               <div class="text-14-regular text-text-base">{select()?.message}</div>
               <div>
-                <List
+                <DialogSelectionList
                   loadingMessage={<WebLoading />}
                   class="px-3"
                   items={select()?.options ?? []}
@@ -464,14 +463,11 @@ function ProviderConnection(props: {
                 >
                   {(option) => (
                     <div class="w-full flex items-center gap-x-2">
-                      <div class="w-4 h-2 rounded-[1px] bg-input-base shadow-xs-border-base flex items-center justify-center">
-                        <div class="w-2.5 h-0.5 ml-0 bg-icon-strong-base hidden" data-slot="list-item-extra-icon" />
-                      </div>
                       <span>{option.label}</span>
                       <span class="text-14-regular text-text-weak">{option.hint}</span>
                     </div>
                   )}
-                </List>
+                </DialogSelectionList>
               </div>
             </div>
           </Match>
@@ -480,9 +476,9 @@ function ProviderConnection(props: {
     )
   }
 
-  let listRef: ListRef | undefined
+  let listRef: DialogSelectionListRef | undefined
   function handleKey(e: KeyboardEvent) {
-    if (e.key === "Enter" && e.target instanceof HTMLInputElement) {
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
       return
     }
     if (e.key === "Escape") return
@@ -527,7 +523,7 @@ function ProviderConnection(props: {
           {language.t("provider.connect.selectMethod", { provider: provider().name })}
         </div>
         <div>
-          <List
+          <DialogSelectionList
             loadingMessage={<WebLoading />}
             class="px-3"
             ref={(ref) => {
@@ -541,14 +537,12 @@ function ProviderConnection(props: {
             }}
           >
             {(i) => (
-              <div class="w-full flex items-center gap-x-2">
-                <div class="w-4 h-2 rounded-[1px] bg-input-base shadow-xs-border-base flex items-center justify-center">
-                  <div class="w-2.5 h-0.5 ml-0 bg-icon-strong-base hidden" data-slot="list-item-extra-icon" />
-                </div>
+              <div class="w-full flex items-center justify-between gap-x-2">
                 <span>{methodLabel(i)}</span>
+                <InterfaceIcon name="chevron-right" />
               </div>
             )}
-          </List>
+          </DialogSelectionList>
         </div>
       </>
     )
@@ -607,7 +601,7 @@ function ProviderConnection(props: {
           </Match>
         </Switch>
         <form onSubmit={handleSubmit} class="flex flex-col items-start gap-4">
-          <TextField
+          <ManagementDialogField
             autofocus
             type="text"
             label={language.t("provider.connect.apiKey.label", { provider: provider().name })}
@@ -615,12 +609,11 @@ function ProviderConnection(props: {
             name="apiKey"
             value={formStore.value}
             onChange={(v) => setFormStore("value", v)}
-            validationState={formStore.error ? "invalid" : undefined}
             error={formStore.error}
           />
-          <Button class="w-auto" type="submit" size="large" variant="primary">
+          <ButtonV2 class="w-auto" type="submit" size="large" variant="contrast">
             {language.t("common.continue")}
-          </Button>
+          </ButtonV2>
         </form>
       </div>
     )
@@ -668,7 +661,7 @@ function ProviderConnection(props: {
           {language.t("provider.connect.oauth.code.visit.suffix", { provider: provider().name })}
         </div>
         <form onSubmit={handleSubmit} class="flex flex-col items-start gap-4">
-          <TextField
+          <ManagementDialogField
             autofocus
             type="text"
             label={language.t("provider.connect.oauth.code.label", { method: method()?.label ?? "" })}
@@ -676,12 +669,11 @@ function ProviderConnection(props: {
             name="code"
             value={formStore.value}
             onChange={(v) => setFormStore("value", v)}
-            validationState={formStore.error ? "invalid" : undefined}
             error={formStore.error}
           />
-          <Button class="w-auto" type="submit" size="large" variant="primary">
+          <ButtonV2 class="w-auto" type="submit" size="large" variant="contrast">
             {language.t("common.continue")}
-          </Button>
+          </ButtonV2>
         </form>
       </div>
     )
@@ -725,7 +717,7 @@ function ProviderConnection(props: {
           <Link href={store.authorization!.url}>{language.t("provider.connect.oauth.auto.visit.link")}</Link>
           {language.t("provider.connect.oauth.auto.visit.suffix", { provider: provider().name })}
         </div>
-        <TextField
+        <ManagementDialogField
           label={language.t("provider.connect.oauth.auto.confirmationCode")}
           class="font-mono"
           value={code()}
@@ -741,8 +733,8 @@ function ProviderConnection(props: {
   }
 
   return (
-    <div class="flex flex-col gap-6 px-2.5 pb-3">
-      <div class="px-2.5 flex gap-4 items-center">
+    <div class="management-dialog-content">
+      <div class="flex gap-3 items-center">
         <ProviderIcon id={props.provider} class="size-5 shrink-0 icon-strong-base" />
         <div class="text-16-medium text-text-strong">
           <Switch>
@@ -753,7 +745,7 @@ function ProviderConnection(props: {
           </Switch>
         </div>
       </div>
-      <div class="px-2.5 pb-10 flex flex-col gap-6">
+      <div class="flex flex-col gap-4">
         <div onKeyDown={handleKey} tabIndex={0} autofocus={store.methodIndex === undefined ? true : undefined}>
           <Switch>
             <Match when={loading()}>

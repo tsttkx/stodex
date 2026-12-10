@@ -128,7 +128,8 @@ export const experimentalHandlers = HttpApiBuilder.group(InstanceHttpApi, "exper
     })
 
     const toolIDs = Effect.fn("ExperimentalHttpApi.toolIDs")(function* () {
-      return yield* registry.ids()
+      const [builtins, connected] = yield* Effect.all([registry.ids(), mcp.tools()], { concurrency: "unbounded" })
+      return [...new Set([...builtins, ...Object.keys(connected)])]
     })
 
     const worktree = Effect.fn("ExperimentalHttpApi.worktree")(function* () {

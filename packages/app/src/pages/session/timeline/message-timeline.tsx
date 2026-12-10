@@ -100,7 +100,7 @@ import { observeTimelineOffset } from "./observe-offset"
 import { same } from "@/utils/same"
 import { WebPromptRail } from "./web-prompt-rail"
 import { createResponseFeedback, WebResponseActions, WebUserMessageActions } from "./web-response-actions"
-import { firstReplyText, isIndexedPrompt, readOlderPrompts } from "./web-prompt-index"
+import { firstReplyText, isIndexedPrompt, promptIndexVersion, readLegacyPromptIndex, type WebPromptIndex } from "./web-prompt-index"
 import "@/components/web-loading-ring.css"
 import { WebContextGroup, WebImageActivity, WebProcessGroup, WebThinkingStep, WebToolStep } from "./web-process-group"
 import { isWebCompactionContext, isWebMemoryNotification } from "./web-process-rows"
@@ -126,6 +126,7 @@ const timelineCache = new Map<
   string,
   {
     measurements: VirtualItem[]
+    prompts?: { boundary: string; index: WebPromptIndex }
     reading?: ReadingPosition
     toolOpen: Record<string, boolean | undefined>
     replySpace?: { messageID: string; size: number; height?: number }
@@ -379,6 +380,9 @@ export function MessageTimeline(props: {
   centered: boolean
   userMessages: UserMessage[]
   promptLabel: (id: string, parts?: PartType[]) => string
+  remotePromptIndex?: WebPromptIndex | null
+  promptIndexUpdated?: number
+  promptIndexFailed?: boolean
   onSelectPrompt: (id: string) => void
   anchor: (id: string) => string
 }) {
@@ -518,62 +522,45 @@ export function MessageTimeline(props: {
   const livePrompts = createMemo(() =>
     props.userMessages.filter((message) => isIndexedPrompt(message, getMsgParts(message.id))),
   )
-  const [olderPrompts, setOlderPrompts] = createSignal<Awaited<ReturnType<typeof readOlderPrompts>>>()
+  const indexBoundary = createMemo(() => JSON.stringify([promptIndexVersion(info()), props.promptIndexUpdated]))
+  const [legacyPrompts, setLegacyPrompts] = createSignal<WebPromptIndex>()
+  const olderPrompts = () => props.remotePromptIndex ?? legacyPrompts()
+  const [indexFailed, setIndexFailed] = createSignal(false)
   const indexedSession = createMemo(() => {
     const id = info()?.id
-    if (id && webLayout() && sync().session.history.more(id)) return id
+    if (id && webLayout() && !sync().session.history.reachedStart(id) && sync().session.history.more(id)) return id
   })
   createEffect(
-    on([indexedSession, () => info()?.revert], ([id]) => {
-      setOlderPrompts(undefined)
+    on([indexedSession, indexBoundary, () => props.remotePromptIndex === null], ([id, boundary, legacy]) => {
+      const saved = cached?.prompts?.boundary === boundary ? cached.prompts.index : undefined
+      setLegacyPrompts(legacy ? saved : undefined)
+      setIndexFailed(false)
       const session = info()
-      if (!id || !session) return
+      const before = id && sync().session.history.cursor(id)
+      if (!legacy || saved || !id || !session || !before) return
       const controller = new AbortController()
-      // Let the visible transcript fill first. Scroll or a short initial turn
-      // may advance the cursor before the background index gets a chance to run.
-      const read = () => {
+      void readLegacyPromptIndex({
+        client: sdk().client,
+        session,
+        before,
+        label: props.promptLabel,
+        signal: controller.signal,
+      }).then(index => {
+        if (!controller.signal.aborted) setLegacyPrompts(index)
+      }).catch(error => {
         if (controller.signal.aborted) return
-        if (props.hasScrollGesture() || sync().session.history.loading(id)) {
-          timer = window.setTimeout(read, 160)
-          return
-        }
-        const before = sync().session.history.cursor(id)
-        if (!before) return
-        void readOlderPrompts({
-          client: sdk().client,
-          session,
-          before,
-          label: props.promptLabel,
-          signal: controller.signal,
-          busy: () => props.hasScrollGesture() || prepend.loading,
-        })
-          .then((index) => {
-            if (!controller.signal.aborted) setOlderPrompts(index)
-          })
-          .catch((error) => {
-            if (!controller.signal.aborted) console.warn("Could not load the session prompt index", error)
-          })
-      }
-      // Leave the first wheel gesture clear of index downloads and JSON decoding.
-      // The rail still indexes an untouched conversation on its own.
-      let timer = window.setTimeout(read, 900)
-      onCleanup(() => {
-        clearTimeout(timer)
-        controller.abort()
+        setIndexFailed(true)
+        console.warn("Could not load the session prompt index", error)
       })
+      onCleanup(() => controller.abort())
     }),
   )
   const railMessages = createMemo(() => {
     const live = livePrompts()
     const index = olderPrompts()
-    if (!index) return live.map((message) => message.id)
-    const loaded = new Set(props.userMessages.map((message) => message.id))
-    return [
-      ...[...index.prompts.values()].filter((prompt) => !loaded.has(prompt.id)),
-      ...live.map((message) => ({ id: message.id, created: message.time.created })),
-    ]
-      .sort((a, b) => a.created - b.created || a.id.localeCompare(b.id))
-      .map((prompt) => prompt.id)
+    if (!indexedSession()) return live.map(message => message.id)
+    if (!index) return indexFailed() || props.promptIndexFailed ? live.map(message => message.id) : []
+    return [...index.prompts.keys(), ...live.filter(message => !index.prompts.has(message.id)).map(message => message.id)]
   })
   const durationFormats = createMemo(() => ({
     minute: new Intl.NumberFormat(language.intl(), { style: "unit", unit: "minute", unitDisplay: "short" }),
@@ -1120,6 +1107,7 @@ export function MessageTimeline(props: {
     timelineCache.delete(ownerSessionKey)
     timelineCache.set(ownerSessionKey, {
       measurements: virtualizer.takeSnapshot(),
+      prompts: legacyPrompts() ? { boundary: indexBoundary(), index: legacyPrompts()! } : undefined,
       reading,
       toolOpen: { ...toolOpen },
       replySpace: replySpace.messageID
@@ -2706,7 +2694,7 @@ export function MessageTimeline(props: {
               active={readingTurns()}
               current={props.shouldAnchorBottom() ? railMessages().at(-1) : readingTurns()[0]}
               label={(id) =>
-                messageByID().has(id) ? props.promptLabel(id) : (olderPrompts()?.prompts.get(id)?.label ?? "")
+                messageByID().has(id) ? props.promptLabel(id) : (olderPrompts()?.prompts.get(id)?.label || props.promptLabel(id, []))
               }
               select={(id) => {
                 bindViewport()
@@ -2718,6 +2706,17 @@ export function MessageTimeline(props: {
                   if (text) return text
                 }
                 return olderPrompts()?.excerpts.get(id) ?? ""
+              }}
+              loadExcerpt={async (id, signal) => {
+                const index = olderPrompts()
+                const session = sessionID()
+                if (!index?.remote || !session || !index.prompts.has(id)) return ""
+                if (index.excerpts.has(id)) return index.excerpts.get(id)!
+                const response = await sdk().client.session.promptIndex({ sessionID: session, messageID: id }, { signal, throwOnError: true })
+                signal.throwIfAborted()
+                const text = response.data.prompts.find(prompt => prompt.id === id)?.excerpt ?? ""
+                index.excerpts.set(id, text)
+                return text
               }}
             />
           </Portal>

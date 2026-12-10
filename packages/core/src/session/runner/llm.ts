@@ -1,4 +1,5 @@
 import { Workbench } from "@stodex-ai/schema/workbench"
+import { extractTag, taskNotificationSummary } from "@stodex-ai/schema/task-notification-display"
 import {
   LLM,
   LLMClient,
@@ -108,10 +109,12 @@ import { llmClient } from "../../effect/app-node-platform"
 import { ToolResultBudget } from "./tool-result-budget"
 import { EventTable } from "../../event/sql"
 import { Microcompact } from "./microcompact"
+import { ComputerScreenshots } from "./computer-screenshots"
 import { PairToolResults } from "./pair-tool-results"
 import { DeferredTools } from "./deferred-tools"
 import { AgentListing } from "./agent-listing"
 import { AgentDefinition } from "../agent-definition"
+import { readDynamicWorkflowSessionPermission } from "../../dynamic-workflow/permission"
 import { MCPInstructionsDelta } from "./mcp-instructions-delta"
 import { PromptCacheBreak } from "./prompt-cache-break"
 import { MemoryMaintenance } from "./memory-maintenance"
@@ -901,8 +904,14 @@ const layer = Layer.effect(
           ? permissions.filter((rule) => rule.origin !== "mode")
           : permissions,
       )
+      const canvasPermission = canvas ? readDynamicWorkflowSessionPermission(session.metadata) : undefined
+      const nodeTools = canvasPermission?.allowedTools
       const scopedDefinitionTools = workflow
-        ? ToolRegistry.without(registeredTools, new Set(["EnterWorktree", "ExitWorktree"]))
+        ? ToolRegistry.without(nodeTools ? AgentDefinition.tools(registeredTools, agent.info) : registeredTools, new Set([
+            "EnterWorktree", "ExitWorktree",
+            ...(nodeTools ? registeredTools.definitions.filter(tool => (canvasPermission?.filmDelivery && !tool.isMcp) || !nodeTools.some(name =>
+              name.toLowerCase() === tool.name.toLowerCase())).map(tool => tool.name) : []),
+          ]))
         : AgentDefinition.tools(registeredTools, agent.info, teamMember)
       const availableTools =
         workflow || AgentV2.subagentModelForced()
@@ -1287,6 +1296,11 @@ const layer = Layer.effect(
           }
         : (inheritedCacheSafeParams ?? prepared.cacheSafeParams)
       const model = cacheSafeParams.toolUseContext.model
+      // A workflow reservation can cover several turns. Each provider request still
+      // has to fit the resolved model's per-response output limit.
+      const outputLimit = model.defaults?.limits?.output ?? model.route.defaults.limits?.output
+      const requestMaxTokens = maxOutputTokensOverride !== undefined && outputLimit !== undefined && outputLimit > 0
+        ? Math.min(maxOutputTokensOverride, outputLimit) : maxOutputTokensOverride
       const additionalSkills = cacheSafeParams.additionalDirectoryContext?.additionalDirectories.length
         ? yield* skills.listAdditional(cacheSafeParams.additionalDirectoryContext.additionalDirectories)
         : []
@@ -1644,9 +1658,9 @@ const layer = Layer.effect(
           Schema.is(Schema.Struct({ sessionResponseBoundary: Schema.Literal(true) }))(part.state.structured.metadata))
       const singleResponse = workflowNotification || workflowProgressResponse
       const responseGuidance = workflowNotification
-        ? "This turn reports a trusted background workflow notification. Give one concise response summarizing only the supplied milestone, warning, blocker, or final result, then stop. If user input is needed, accurately relay the question. Do not poll, inspect status, launch or retry tasks, or resume execution; the workflow coordinator owns that work. Do not claim completion beyond the notification's evidence."
+        ? "This turn reports a trusted background workflow notification. Give one concise response summarizing only the supplied milestone, warning, blocker, or final result, then stop. This request has no tools and tool_choice is none. Output only a user-facing explanation in the conversation's language; do not emit tool calls, DSML/XML tool markup, or requests to read or inspect files. Historical tool calls are prior work, not tools available now. If user input is needed, accurately relay the question. Do not poll, inspect status, launch or retry tasks, or resume execution; the workflow coordinator owns that work. Do not claim completion beyond the notification's evidence."
         : workflowProgressResponse
-          ? "TaskOutput returned a snapshot of a background task or workflow. Answer the user's progress question now, in the conversation's language, then stop. Summarize the current phase, verified completed work, ongoing work, blockers and any unknowns using only this snapshot. Distinguish a finished child task from the overall workflow state. Do not poll again, wait, launch or retry tasks, or claim results that the snapshot does not establish. The workflow coordinator owns execution independently."
+          ? "TaskOutput returned a snapshot of a background task or workflow. Answer the user's progress question now, in the conversation's language, then stop. This request has no tools and tool_choice is none. Output only a user-facing explanation; do not emit tool calls, DSML/XML tool markup, or requests to read or inspect files. Historical tool calls are prior work, not tools available now. Summarize the current phase, verified completed work, ongoing work, blockers and any unknowns using only this snapshot. Distinguish a finished child task from the overall workflow state. Do not poll again, wait, launch or retry tasks, or claim results that the snapshot does not establish. The workflow coordinator owns execution independently."
           : undefined
       const subtask = lastUser?.type === "user" && !singleResponse ? lastUser.subtask : undefined
       const commandCallID = lastUser ? `command_${lastUser.id}` : undefined
@@ -2048,7 +2062,7 @@ const layer = Layer.effect(
           thinking,
           effort,
           http: anthropicBeta ? { headers: { "anthropic-beta": anthropicBeta } } : undefined,
-          generation: maxOutputTokensOverride === undefined && !workflowGeneration ? undefined : { ...workflowGeneration, maxTokens: maxOutputTokensOverride },
+          generation: requestMaxTokens === undefined && !workflowGeneration ? undefined : { ...workflowGeneration, maxTokens: requestMaxTokens },
           providerOptions: {
             openai: { promptCacheKey: cacheSafeParams.toolUseContext.promptCacheKey },
             ...(taskBudget === undefined ? {} : { anthropic: { taskBudget } }),
@@ -2075,13 +2089,23 @@ const layer = Layer.effect(
               session.metadata?.staticWorkflow === undefined && session.metadata?.dynamicWorkflow === undefined
               ? [SystemPart.make(TaskNotification.reportingGuidance)] : []),
             SystemPart.make(`You are powered by the model ${model.provider}/${model.id}.`),
-            ...(responseGuidance ? [SystemPart.make(responseGuidance)] : []),
           ],
           messages: checklistInput.messages,
           tools: deferred.tools,
-          toolChoice: structuredFormat ? "required" : undefined,
+          toolChoice: singleResponse ? "none" : structuredFormat ? "required" : undefined,
         }),
-      })
+      }).pipe(Effect.map((request) => {
+        const messages = ComputerScreenshots.retain(request.messages)
+        // Enforce the reporting-only boundary after plugins transform the request.
+        // Historical tool messages must not make a gateway infer available tools.
+        if (responseGuidance) return LLM.updateRequest(request, {
+          messages,
+          tools: [],
+          toolChoice: "none",
+          system: [...request.system, SystemPart.make(responseGuidance)],
+        })
+        return messages === request.messages ? request : { ...request, messages }
+      }))
       PromptCacheBreak.record({ request, querySource, trackingID: session.id })
       const restoreFile = toolMaterialization
         ? (filename: string, range?: SessionCompaction.FileReadRange) =>
@@ -2359,6 +2383,7 @@ const layer = Layer.effect(
         })
       }
       latestContextRequests.set(session.id, contextRequestView(request, toolMaterialization?.definitions ?? []))
+      let receivedFinish = false
       let overflowFailure: ProviderErrorEvent | undefined
       let fallbackFailure: ProviderErrorEvent | undefined
       // A slash command can explicitly dispatch a subagent. Feed its durable
@@ -2415,6 +2440,8 @@ const layer = Layer.effect(
                   return
                 }
               }
+              // A provider may close a valid tool turn with finish alone.
+              if (event.type === "finish") receivedFinish = true
               yield* publish(event)
               if (event.type === "tool-error" && toolMaterialization && !singleResponse) needsContinuation = true
               if (event.type !== "tool-call" || event.providerExecuted) return
@@ -2678,7 +2705,7 @@ const layer = Layer.effect(
                       const structured = output?.structured
                       // Static planning and Dynamic Workflow both hand ownership
                       // to background work. Do not issue another provider turn to wait.
-                      if (["workflow", "task", "coordinator_planning", "taskoutput", "bash"].includes(event.name.toLowerCase()) && structured && typeof structured === "object" && "metadata" in structured &&
+                      if (["workflow", "canvas_workflow_run", "task", "coordinator_planning", "taskoutput", "bash"].includes(event.name.toLowerCase()) && structured && typeof structured === "object" && "metadata" in structured &&
                         structured.metadata && typeof structured.metadata === "object" &&
                         "sessionTurnBoundary" in structured.metadata && structured.metadata.sessionTurnBoundary === true)
                         sessionTurnBoundary = true
@@ -2791,9 +2818,26 @@ const layer = Layer.effect(
               error: llmFailure.reason.message,
               lastAssistantMessage: undefined,
             })
-          if (llmFailure && !publisher.hasProviderError()) {
+          // A trusted completion notice must remain readable even if the model
+          // emits malformed markup. Do not retry or execute tools to report it.
+          if (workflowNotification && lastUser?.type === "user" && !latency.firstText &&
+            (publisher.hasProviderError() || (stream._tag === "Failure" && !Cause.hasInterrupts(stream.cause)))) {
+            const notice = taskNotificationSummary(lastUser.text) ?? lastUser.text
+            const result = extractTag(lastUser.text, "result")
+            const id = "workflow-notification-fallback"
+            yield* withPublication(publisher.publish(LLMEvent.textStart({ id })))
+            yield* withPublication(publisher.publish(LLMEvent.textDelta({ id,
+              text: "工作流结果通知（模型未能生成说明，以下为系统记录）：\n\n" + notice +
+                (result && !notice.includes(result) ? "\n\n" + result : ""),
+            })))
+            yield* withPublication(publisher.publish(LLMEvent.textEnd({ id })))
+          }
+          if (stream._tag === "Failure" && !Cause.hasInterruptsOnly(stream.cause) && !publisher.hasProviderError()) {
+            const error = Cause.squash(stream.cause)
             yield* withPublication(publisher.failUnsettledTools("Provider did not return a tool result", true))
-            yield* withPublication(publisher.failAssistant(llmFailure.reason.message))
+            yield* withPublication(publisher.failAssistant(
+              llmFailure?.reason.message ?? `模型响应流异常，执行已停止：${error instanceof Error ? error.message : String(error)}`,
+            ))
           }
           if (stream._tag === "Failure" && Cause.hasInterrupts(stream.cause)) yield* FiberSet.clear(toolFibers)
           const settled = yield* restore(Effect.raceFirst(awaitToolFibers(toolFibers), Deferred.await(toolHookStop))).pipe(Effect.exit)
@@ -2808,8 +2852,12 @@ const layer = Layer.effect(
           if (interrupted) {
             yield* FiberSet.clear(toolFibers)
             yield* withPublication(publisher.failUnsettledTools("Tool execution interrupted"))
-            if (publisher.hasActiveAssistant())
-              yield* withPublication(publisher.failAssistant("Provider turn interrupted"))
+            // An interrupted request may not have received even its first event.
+            // Persist its outcome too, rather than returning to idle silently.
+            if (publisher.hasActiveAssistant() || !publisher.hasAssistantStarted())
+              yield* withPublication(publisher.failAssistant(publisher.hasAssistantStarted()
+                ? "Provider turn interrupted"
+                : "模型响应返回前执行已中断，本次任务尚未确认完成。请核对最后一步结果后继续。"))
           }
           if (settled._tag === "Failure" && !Cause.hasInterrupts(settled.cause)) {
             const failure = Cause.squash(settled.cause)
@@ -2819,6 +2867,10 @@ const layer = Layer.effect(
           const structuredRetries = previousStructuredCalls + structuredState.calls
           if (structuredState.provided) needsContinuation = false
           const stepSettlement = publisher.stepSettlement()
+          const incompleteStream = stream._tag === "Success" && toolHookStopReason === undefined &&
+            !stepSettlement && !(receivedFinish && publisher.hasAssistantStarted()) && !publisher.hasProviderError()
+          if (incompleteStream)
+            yield* withPublication(publisher.failAssistant("模型响应流提前结束，未收到完成状态，本次任务尚未确认完成。请核对最后一步结果后重试。"))
           const structuredFailure =
             structuredFormat !== undefined &&
             !structuredState.provided &&
@@ -2891,17 +2943,17 @@ const layer = Layer.effect(
           if (settled._tag === "Failure" && Cause.hasInterrupts(settled.cause))
             return yield* Effect.failCause(settled.cause)
           return {
-            needsContinuation: toolHookStopReason === undefined && !singleResponse && !sessionTurnBoundary && !publisher.hasProviderError() && needsContinuation,
+            needsContinuation: toolHookStopReason === undefined && !singleResponse && !sessionTurnBoundary && !publisher.hasProviderError() && !incompleteStream && needsContinuation,
             blocked: toolHookStopReason !== undefined,
             sessionTurnBoundary: singleResponse || sessionTurnBoundary,
-            finish: structuredFailure || publisher.hasProviderError() ? undefined : stepSettlement?.finish,
+            finish: structuredFailure || publisher.hasProviderError() || incompleteStream ? undefined : stepSettlement?.finish,
             promoted: promoted > 0,
             step: currentStep,
             maxTurns: agent.info?.steps,
             taskBudget,
             inputIDs: promotedInputs.map((input) => input.id),
             assistantMessageID: publisher.messageID(),
-            failed: structuredFailure || publisher.hasProviderError(),
+            failed: structuredFailure || publisher.hasProviderError() || incompleteStream,
           }
         }),
       )
@@ -3070,7 +3122,7 @@ const layer = Layer.effect(
                       querySource: "hook_prompt",
                       thinking: { type: "disabled" },
                       system: [SystemPart.make(PROMPT_HOOK_SYSTEM)],
-                      messages: [...forkPrefix, ...toLLMMessages(context, hookModel), Message.user(prompt)],
+                      messages: ComputerScreenshots.retain([...forkPrefix, ...toLLMMessages(context, hookModel), Message.user(prompt)]),
                       tools: materialization.definitions,
                       responseFormat: { type: "json", schema: PROMPT_HOOK_RESPONSE_SCHEMA },
                     }),
@@ -3312,7 +3364,8 @@ const layer = Layer.effect(
             : undefined
           if (remaining === 0) {
             const last = (yield* getContext(input.sessionID)).findLast((message) => message.type === "assistant")
-            if (last && !last.error && last.finish !== "stop") yield* events.publish(SessionEvent.Step.Failed, {
+            if (last && !last.error && last.finish !== "stop") {
+              yield* events.publish(SessionEvent.Step.Failed, {
               sessionID: input.sessionID,
               assistantMessageID: last.id,
               timestamp: yield* DateTime.now,
@@ -3320,7 +3373,15 @@ const layer = Layer.effect(
                 type: "unknown",
                 message: `Workflow agent output token budget exhausted (${budget} tokens) before completing its response.`,
               },
-            })
+              })
+              // outcome() reads this map, not the database. Return the newly
+              // persisted budget diagnosis instead of the prior tool fragment.
+              const updated = yield* store.message(last.id)
+              if (updated?.sessionID === input.sessionID) {
+                assistantMessageID = last.id
+                messages.set(last.id, updated.message)
+              }
+            }
             reason = "output-limit"
             return yield* outcome()
           }
@@ -3628,10 +3689,7 @@ const layer = Layer.effect(
               : effect,
           () => worktrees.leave(input.sessionID).pipe(Effect.orDie),
         ).pipe(
-          Effect.provideServiceEffect(MCPTools.QuerySignal, Effect.acquireRelease(
-            Effect.sync(() => new AbortController()),
-            controller => Effect.sync(() => controller.abort()),
-          ).pipe(Effect.map(controller => controller.signal))),
+          MCPTools.withQuerySignal,
           Effect.scoped,
         ),
     )

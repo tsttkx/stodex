@@ -1,7 +1,8 @@
 import { WebLoading } from "@/components/web-loading"
 import { createEffect, For, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
-import { Dialog } from "@stodex-ai/ui/dialog"
+import { WebCommandDialog } from "./web-command-dialog"
+import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
 import { useDialogContext } from "@kobalte/core/dialog"
 import type { DirectorySDK } from "@/context/sdk"
 import { useLanguage } from "@/context/language"
@@ -36,8 +37,8 @@ export function DialogWebFiles(props: { sdk: DirectorySDK; sessionID?: string; c
   }
   onMount(() => void read())
   return (
-    <Dialog title={language.t("web.files.title")}>
-      <div data-component="web-files" class="p-4 space-y-3 max-h-[70vh] overflow-y-auto text-14-regular">
+    <WebCommandDialog title={language.t("web.files.title")}>
+      <div data-component="web-files" class="space-y-3">
         <Show when={state.loading}>
           <p>
             <WebLoading fill />
@@ -45,9 +46,9 @@ export function DialogWebFiles(props: { sdk: DirectorySDK; sessionID?: string; c
         </Show>
         <Show when={state.error}>
           <p role="alert">{state.error}</p>
-          <button type="button" onClick={() => void read()}>
+          <ButtonV2 variant="outline" onClick={() => void read()}>
             {language.t("web.settings.retry")}
-          </button>
+          </ButtonV2>
         </Show>
         <Show when={!state.loading && !state.error}>
           <Show when={state.files.length} fallback={<p>{language.t("web.files.empty")}</p>}>
@@ -63,6 +64,6 @@ export function DialogWebFiles(props: { sdk: DirectorySDK; sessionID?: string; c
           </Show>
         </Show>
       </div>
-    </Dialog>
+    </WebCommandDialog>
   )
 }

@@ -2,7 +2,7 @@ import { WebLoading } from "@/components/web-loading"
 import { useCommand } from "@/context/command"
 import { createEffect, createMemo, createUniqueId, For, on, onCleanup, Show, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
-import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from "@tanstack/solid-query"
+import { useInfiniteQuery, useQueries, useQuery, useQueryClient, type InfiniteData } from "@tanstack/solid-query"
 import { loadPathQuery } from "@/context/global-sync/bootstrap"
 import type { GlobalSession, StodexClient } from "@stodex-ai/sdk/v2/client"
 import { Icon } from "@stodex-ai/ui/v2/icon"
@@ -78,7 +78,8 @@ function SessionHistory(props: {
   const notices = createMemo(() => [...new Set([context, ...related()].map(source =>
     notification.ensureServerState(ServerConnection.key(source.sdk.server)),
   ))])
-  const projectUnread = (directory: string) => notices().some(source => source.project.unseenCount(directory) > 0)
+  const projectQueryKey = ["web-history-projects", key, context.sdk.scope] as const
+  const unreadQueryKey = ["web-history-unread", key, context.sdk.scope] as const
   const [state, setState] = createStore({
     recentOpen: true,
     pendingSession: undefined as string | undefined,
@@ -99,8 +100,8 @@ function SessionHistory(props: {
     // Keep the current transcript and its controls together while reading the new
     // one. A slower read from an earlier click must never take over the route.
     setState("pendingSession", session.id)
-    if (target !== visible) void target.sync(session.id).catch(() => {})
-    const reads = [visible.sync(session.id)]
+    if (target !== visible) void target.sync(session.id, { preferCache: true }).catch(() => {})
+    const reads = [visible.sync(session.id, { preferCache: true })]
     if (!visible.lineage.peek(session.id)) reads.push(visible.lineage.resolve(session.id).then(() => {}))
     await Promise.allSettled(reads)
     if (request !== selection || !owner.current()) return
@@ -216,9 +217,59 @@ function SessionHistory(props: {
     )
     return groups
   })
+  // The recent list is paginated. Check unrepresented registered directories
+  // using metadata only; absence from its first page does not mean empty.
+  const projectChecks = useQueries(() => ({
+    queries: history.hasNextPage ? [...directories()].filter(([, group]) => !group.sessions.length).map(([directory, group]) => ({
+      queryKey: [...projectQueryKey, directory],
+      enabled: props.visible,
+      staleTime: 15_000,
+      retry: false,
+      queryFn: async ({ signal }: { signal: AbortSignal }) => {
+        const result = await context.sdk.client.experimental.session.list(
+          { roots: true, hasConversation: "true", directory: group.paths[0], limit: 1 },
+          { signal, throwOnError: true },
+        )
+        return result.data
+      },
+    })) : [],
+  }))
+  const projectSessions = createMemo(() => mergeHistory(
+    [...sessions(), ...projectChecks.flatMap(check => check.data ?? [])], context, state.deleted, related(),
+  ))
+  const populated = createMemo(() => Map.groupBy(projectSessions(), session => historyDirectoryKey(session.directory)))
+  const unreadCandidates = createMemo(() => [...new Map([...directories().keys()].flatMap(directory =>
+    notices().flatMap(source => source.project.unseen(directory)).flatMap(notice =>
+      notice.session && notice.session !== "global" && notice.session !== props.currentSessionID && !state.deleted[notice.session]
+        ? [[notice.session, { sessionID: notice.session, directory: notice.directory! }] as const] : [],
+    ),
+  )).values()])
+  const unreadChecks = useQueries(() => ({
+    queries: history.hasNextPage ? unreadCandidates().filter(item => !byID().has(item.sessionID)).map(item => ({
+      queryKey: [...unreadQueryKey, item.sessionID],
+      enabled: props.visible,
+      staleTime: 15_000,
+      retry: false,
+      queryFn: async ({ signal }: { signal: AbortSignal }) => {
+        const result = await context.sdk.client.session.get(item, { signal, throwOnError: true })
+        return result.data
+      },
+    })) : [],
+  }))
+  const unreadProjects = createMemo(() => {
+    const existing = new Map(mergeHistory(
+      [...sessions(), ...unreadChecks.flatMap(check => check.data ? [{ ...check.data, project: null }] : [])],
+      context, state.deleted, related(),
+    ).map(session => [session.id, session]))
+    return new Set(unreadCandidates().flatMap(item => {
+      const session = existing.get(item.sessionID)
+      return session ? [historyDirectoryKey(session.directory)] : []
+    }))
+  })
+  const projectUnread = (directory: string) => unreadProjects().has(directory)
   const directoryOrder = createMemo(() => {
     const available = [...new Set([...projects().keys(), ...directories().keys()])].filter(
-      (key) => ![context, ...related()].some((source) => source.projects.isClosed(key)),
+      (key) => populated().has(key) && ![context, ...related()].some((source) => source.projects.isClosed(key)),
     )
     const pinFirst = (keys: string[]) => keys.toSorted(
       (a, b) => Number(!!preferences.pinnedProjects[b]) - Number(!!preferences.pinnedProjects[a]),
@@ -248,6 +299,8 @@ function SessionHistory(props: {
       timer = setTimeout(() => {
         timer = undefined
         void queries.invalidateQueries({ queryKey, refetchType: "active" })
+        void queries.invalidateQueries({ queryKey: projectQueryKey, refetchType: "active" })
+        void queries.invalidateQueries({ queryKey: unreadQueryKey, refetchType: "active" })
       }, 150)
     }
     const stops = [context, ...related()].map((source) =>
@@ -335,7 +388,7 @@ function SessionHistory(props: {
                     context={context}
                     server={key}
                     queryKey={queryKey}
-                    seed={directories().get(directory)?.sessions ?? []}
+                    seed={populated().get(directory) ?? []}
                     deleted={state.deleted}
                     pinned={preferences.pinned}
                     onPin={(id) => setPreferences("pinned", id, (value) => !value)}

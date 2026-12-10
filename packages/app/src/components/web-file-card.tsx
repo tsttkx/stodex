@@ -3,6 +3,8 @@ import { createMemo, createResource, on, onCleanup, onMount, Show, type ParentPr
 import { checksum } from "@stodex-ai/core/util/encode"
 import { createStore } from "solid-js/store"
 import { FileLinkContext, type FileLinkInput } from "@stodex-ai/session-ui/context/file-link"
+import { libraryItemID } from "@stodex-ai/session-ui/message-file"
+import { useSearchParams } from "@solidjs/router"
 import { MenuV2 } from "@stodex-ai/ui/v2/menu-v2"
 import { Tooltip } from "@kobalte/core/tooltip"
 import { HoverCard } from "@kobalte/core/hover-card"
@@ -10,7 +12,7 @@ import { WebSessionCardIcon } from "./web-session-card-icon"
 import { useFile } from "@/context/file"
 import { useSDK } from "@/context/sdk"
 import { useLanguage } from "@/context/language"
-import { fileExtension, knownFileLink, localFileLink, previewMime } from "@/utils/web-file-link"
+import { fileExtension, knownFileLink, localFileLink, personalLibraryLocation, previewBytes, previewMime } from "@/utils/web-file-link"
 import { showToast } from "@/utils/toast"
 import "./web-file-card.css"
 
@@ -76,11 +78,14 @@ export function WebFileLinksProvider(
                 />
               ),
               matches: (href) =>
+                !!libraryItemID(href) ||
                 /^https?:\/\//i.test(href) ||
                 !!localFileLink(href, sdk().directory) ||
                 /^data:(?:application\/pdf|text\/[\w.+-]+);base64,/i.test(href),
               render: (input) =>
-                /^https?:\/\//i.test(input.href) ? (
+                libraryItemID(input.href) ? (
+                  <WebLibraryCard input={input} />
+                ) : /^https?:\/\//i.test(input.href) ? (
                   <WebPageLink input={input} />
                 ) : (
                   <WebFileCard input={input} directory={sdk().directory} onOpen={props.onOpen} />
@@ -119,6 +124,24 @@ function WebCodeFileLink(props: {
       )}
     </Show>
   )
+}
+
+function WebLibraryCard(props: { input: FileLinkInput }) {
+  const language = useLanguage()
+  const [, setSearchParams] = useSearchParams()
+  const open = () => {
+    const query = personalLibraryLocation(props.input.href)
+    if (query) setSearchParams(query, { scroll: false })
+  }
+  return <span class="web-file-card" data-component="web-library-card">
+    <button type="button" class="web-file-card-main" onClick={open} title={props.input.title}>
+      <span class="web-file-card-icon" aria-hidden="true"><InterfaceIcon name="folder-open" size={22} /></span>
+      <span class="web-file-card-label">
+        <span class="web-file-card-name">{props.input.title}</span>
+        <span class="web-file-card-type">{language.t("web.workspace.library")}</span>
+      </span>
+    </button>
+  </span>
 }
 
 function WebPageLink(props: { input: FileLinkInput }) {
@@ -164,7 +187,7 @@ function WebPageLink(props: { input: FileLinkInput }) {
 export function filePreviewBlob(path: string, content: { content: string; encoding?: "base64"; mimeType?: string }) {
   const bytes =
     content.encoding === "base64"
-      ? Uint8Array.from(atob(content.content), (value) => value.charCodeAt(0))
+      ? previewBytes(content.content)
       : content.content
   return new Blob([bytes], { type: previewMime(path, content.mimeType) })
 }

@@ -1,13 +1,13 @@
 import { WebLoading } from "@/components/web-loading"
-import { createEffect, createMemo, createSignal, lazy, Match, onCleanup, Show, Suspense, Switch, type JSX } from "solid-js"
-import { Dynamic } from "solid-js/web"
+import { createEffect, createMemo, lazy, Match, Show, Suspense, Switch } from "solid-js"
 import { getFilename } from "@stodex-ai/core/util/path"
 import { useFile } from "@/context/file"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { ImagePreview } from "@stodex-ai/ui/image-preview"
 import { useLanguage } from "@/context/language"
-import { fileExtension, previewImageSource, previewMediaMime } from "@/utils/web-file-link"
+import { fileExtension, previewBytes, previewImageSource, previewMediaMime } from "@/utils/web-file-link"
 import { filePreviewBlob } from "./web-file-card"
+import { WebMediaPreview } from "./web-media-preview"
 import WebMarkdownPreview, { type MarkdownEditorAttributes } from "./web-markdown-preview"
 import "./web-file-preview.css"
 
@@ -45,7 +45,7 @@ export default function WebFilePreview(props: {
     if (["md", "markdown", "html", "htm"].includes(extension()) && state()?.draft !== undefined) return state()!.draft!
     if (current.encoding !== "base64") return current.content
     if (!current.mimeType?.startsWith("text/")) return ""
-    return new TextDecoder().decode(Uint8Array.from(atob(current.content), (value) => value.charCodeAt(0)))
+    return new TextDecoder().decode(previewBytes(current.content))
   })
   const blob = createMemo(() => {
     const current = content()
@@ -109,7 +109,7 @@ export default function WebFilePreview(props: {
           </Suspense>
         </Match>
         <Match when={media() && blob()}>
-          <WebMediaPreview blob={blob()!} kind={media()!.startsWith("video/") ? "video" : "audio"}
+          <WebMediaPreview source={blob()!} kind={media()!.startsWith("video/") ? "video" : "audio"}
             label={getFilename(props.path)} fallback={() => original(language.t("web.fileCard.unavailable"), true)} />
         </Match>
         <Match when={image()}>
@@ -153,24 +153,5 @@ export default function WebFilePreview(props: {
         </Match>
       </Switch>
     </section>
-  )
-}
-
-function WebMediaPreview(props: { blob: Blob; kind: "video" | "audio"; label: string; fallback: () => JSX.Element }) {
-  const [failed, setFailed] = createSignal<string>()
-  const url = createMemo(() => {
-    const source = URL.createObjectURL(props.blob)
-    onCleanup(() => URL.revokeObjectURL(source))
-    return source
-  })
-  return (
-    <Show when={failed() !== url() && url()} keyed fallback={props.fallback()}>
-      {(source) => (
-        <div class="web-file-preview-media" data-kind={props.kind} data-scrollable>
-          <Dynamic component={props.kind} src={source} aria-label={props.label} controls preload="metadata"
-            onError={() => setFailed(source)} {...(props.kind === "video" ? { playsinline: true } : {})} />
-        </div>
-      )}
-    </Show>
   )
 }

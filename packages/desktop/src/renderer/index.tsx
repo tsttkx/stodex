@@ -178,6 +178,8 @@ const createPlatform = (windowState: DesktopWindowState): Platform => {
     version: pkg.version,
     windowID: windowState.id,
     materialsStorage: window.api.materialsStorage,
+    storageManagement: window.api.storageManagement,
+    downloadLibraryMedia: window.api.downloadLibraryMedia,
 
     async openDirectoryPickerDialog(opts) {
       return window.api.openDirectoryPicker({

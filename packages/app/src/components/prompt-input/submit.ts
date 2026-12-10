@@ -38,6 +38,7 @@ import {
   prepareWebPrompt,
   transferWebSessionInput,
   WebPromptUnconfirmedError,
+  type WebPromptReceipt,
   webSessionRuntime,
 } from "@/utils/web-session-runtime"
 import { permissionModeSystemPrompt } from "@/utils/web-permission-prompts"
@@ -63,6 +64,8 @@ export type FollowupDraft = {
   variant?: string
 }
 
+export type FollowupSent = FollowupDraft & { id: string; sentAfter: number }
+
 type FollowupSendInput = {
   client: DirectorySDK["client"]
   serverSync: ServerSync
@@ -77,6 +80,7 @@ type FollowupSendInput = {
     connect?: () => Promise<{ client: DirectorySDK["client"]; serverSync: ServerSync; scope: ServerScope }>
   }
   before?: () => Promise<boolean> | boolean
+  onAdmitted?: (receipt: WebPromptReceipt) => void
 }
 
 const draftText = (prompt: Prompt) => prompt.map((part) => ("content" in part ? part.content : "")).join("")
@@ -240,6 +244,7 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
           return subtask ? { ...prompt, ...webSubtaskPrompt(subtask[1]!.trim()) } : prompt
         },
         delivery: input.web.delivery,
+        onAdmitted: input.onAdmitted,
       }
       const saved = input.web.connect ? await sourceRuntime.submit(submission) : undefined
       if (saved === false) {
@@ -315,6 +320,7 @@ type PromptSubmitInput = {
   onNewSessionWorktreeReset?: () => void
   shouldQueue?: Accessor<boolean>
   onQueue?: (draft: FollowupDraft) => void
+  onSteer?: (draft: FollowupSent) => void
   onAbort?: () => void
   onSubmit?: () => void
 }
@@ -919,6 +925,10 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       messageID,
       optimisticBusy,
       before: waitForWorktree,
+      onAdmitted: !optimisticBusy && isWebInterface(platform) ? receipt => {
+        if (receipt.cancelledSeq !== undefined) return
+        input.onSteer?.({ ...draft, id: messageID, sentAfter: receipt.admittedSeq ?? 0 })
+      } : undefined,
       web: isWebInterface(platform)
         ? {
             scope: currentSDK.scope,

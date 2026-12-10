@@ -2,6 +2,14 @@ import { Schema } from "effect"
 import { NonNegativeInt, optional } from "./schema"
 import { MediaGeneration } from "./media-generation"
 
+export const LibraryMediaTypes: Readonly<Record<string, string>> = {
+  mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime", mkv: "video/x-matroska", m4v: "video/mp4",
+  avi: "video/x-msvideo", wmv: "video/x-ms-wmv", flv: "video/x-flv", mpeg: "video/mpeg", mpg: "video/mpeg", ogv: "video/ogg", "3gp": "video/3gpp", m2ts: "video/mp2t",
+  mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", m4a: "audio/mp4", flac: "audio/flac", aac: "audio/aac", opus: "audio/ogg",
+}
+export const LibraryMediaMaxBytes = 2 * 1024 * 1024 * 1024
+export const LibraryDocumentMaxBytes = 20 * 1024 * 1024
+
 export const Kind = Schema.Literals(["page", "file", "folder", "space", "workflow", "experience"]).annotate({
   identifier: "Workbench.Kind",
 })
@@ -46,6 +54,14 @@ export const MediaReference = Schema.Struct({
   bytes: optional(NonNegativeInt),
 })
 export interface MediaReference extends Schema.Schema.Type<typeof MediaReference> {}
+export const OutputArchive = Schema.Struct({
+  status: Schema.Literals(["completed", "partial", "failed"]),
+  directory: Schema.String,
+  folderID: optional(Schema.String),
+  count: NonNegativeInt,
+  errors: Schema.Array(Schema.String),
+})
+export interface OutputArchive extends Schema.Schema.Type<typeof OutputArchive> {}
 export interface Field extends Schema.Schema.Type<typeof Field> {}
 export const Field = Schema.Struct({
   name: Schema.String,
@@ -95,6 +111,14 @@ export const HttpRequest = Schema.Struct({ ...HttpConfig.fields, url: Schema.Str
 export interface HttpRequest extends Schema.Schema.Type<typeof HttpRequest> {}
 
 export interface NodeConfig extends Schema.Schema.Type<typeof NodeConfig> {}
+export const FilmDelivery = Schema.Struct({
+  width: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 16384 })),
+  height: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 16384 })),
+  seconds: Schema.Finite.check(Schema.isBetween({ minimum: 0.1, maximum: 86400 })),
+  toleranceSeconds: Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 10 })),
+  audio: Schema.Boolean,
+})
+export interface FilmDelivery extends Schema.Schema.Type<typeof FilmDelivery> {}
 export const Sampling = Schema.Struct({
   temperature: optional(Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 2 }))),
   topP: optional(Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 }))),
@@ -119,10 +143,12 @@ export const NodeConfig = Schema.Struct({
   flatten: optional(Schema.Boolean),
   outputSelector: optional(Schema.String),
   model: optional(Schema.String),
+  allowedTools: optional(Schema.Array(Schema.String)),
   effort: optional(Schema.String),
   size: optional(Schema.String),
   seconds: optional(NonNegativeInt),
   media: optional(MediaGeneration.Options),
+  filmDelivery: optional(FilmDelivery),
   mediaInputs: optional(Schema.Array(MediaGeneration.Input)),
   systemPrompt: optional(Schema.String),
   contextSelector: optional(Schema.String),
@@ -182,7 +208,7 @@ export const Workflow = Schema.Struct({
   name: Schema.String,
   scopes: optional(Schema.Record(Schema.String, Graph)),
   environment: optional(Schema.Record(Schema.String, Schema.Json)),
-  settings: optional(Schema.Struct({ maxConcurrency: optional(NonNegativeInt) })),
+  settings: optional(Schema.Struct({ maxConcurrency: optional(NonNegativeInt), archiveOutputs: optional(Schema.Boolean) })),
 }).annotate({ identifier: "Workbench.Workflow" })
 
 export interface Experience extends Schema.Schema.Type<typeof Experience> {}
@@ -261,6 +287,11 @@ export const Summary = Schema.Struct({
   image: optional(Image),
   nodes: optional(NonNegativeInt),
   publishedRevision: optional(Schema.String),
+  searchMatch: optional(Schema.Struct({
+    field: Schema.Literals(["title", "description", "path", "content"]),
+    snippet: Schema.String,
+    line: optional(NonNegativeInt),
+  })),
 }).annotate({ identifier: "Workbench.Summary" })
 
 export interface Listing extends Schema.Schema.Type<typeof Listing> {}
@@ -303,7 +334,7 @@ export const NodeTrace = Schema.Struct({
   node: NodeID,
   title: Schema.String,
   scope: Schema.String,
-  status: Schema.Literals(["running", "completed", "failed", "skipped"]),
+  status: Schema.Literals(["running", "completed", "failed", "skipped", "killed"]),
   detail: optional(Schema.String),
   address: optional(Schema.String),
   kind: optional(NodeKind),
@@ -322,6 +353,7 @@ export const RunOrigin = Schema.Struct({
   revision: Schema.String,
   mode: optional(Schema.Literals(["draft", "published"])),
   conversationID: optional(Schema.String),
+  execution: optional(Schema.Literals(["graph", "node"])),
   title: optional(Schema.String),
   steps: optional(Schema.Array(Schema.Struct({ id: NodeID, title: Schema.String }))),
 }).annotate({ identifier: "Workbench.RunOrigin" })

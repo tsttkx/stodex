@@ -29,6 +29,7 @@ import { createRefreshQueue } from "./global-sync/queue"
 import { createVcsRefresh, refreshesVcs } from "./global-sync/vcs"
 import { directoryKey, normalizeProviderList } from "./global-sync/utils"
 import { createProviderQueryRefresh } from "./global-sync/provider-queries"
+import { Binary } from "@stodex-ai/core/util/binary"
 import { PathKey } from "@/utils/path-key"
 import { createDirSyncContext } from "./directory-sync"
 import { createSimpleContext } from "@stodex-ai/ui/context"
@@ -429,6 +430,18 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
       if (children.children[key] === child) child[1]("agent", data)
     }))
   }
+  const changedPromptIndexes = new Set<string>()
+  function invalidatePromptIndex(id: string) {
+    if (!id || changedPromptIndexes.has(id)) return
+    changedPromptIndexes.add(id)
+    queueMicrotask(async () => {
+      changedPromptIndexes.delete(id)
+      const filters = { queryKey: [serverSDK.scope, "promptIndex", id], exact: true }
+      // An edit may arrive while the first snapshot is still in transit.
+      await queryClient.cancelQueries(filters)
+      await queryClient.invalidateQueries(filters)
+    })
+  }
   const unsub = serverSDK.event.listen((e) => {
     const directory = e.name
     const key = directoryKey(directory)
@@ -436,6 +449,31 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     const recent = bootingRoot || Date.now() - bootedAt < 1500
 
     session.apply(event)
+    switch (event.type) {
+      case "session.next.prompted":
+      case "session.next.message.removed":
+      case "session.next.revert.committed":
+      case "session.next.revert.cleared":
+      case "message.removed":
+      case "message.part.removed":
+        invalidatePromptIndex(event.properties.sessionID)
+        break
+      case "message.updated":
+        if (event.properties.info.role === "user") invalidatePromptIndex(event.properties.info.sessionID)
+        break
+      case "session.next.message.copied":
+        if (event.properties.message.type === "user") invalidatePromptIndex(event.properties.sessionID)
+        break
+      case "message.part.updated": {
+        const part = event.properties.part
+        if (part.type !== "file" && part.type !== "text") break
+        const messages = session.data.message[part.sessionID]
+        if (!messages) break
+        const match = Binary.search(messages, part.messageID, message => message.id)
+        if (match.found && messages[match.index].role === "user") invalidatePromptIndex(part.sessionID)
+        break
+      }
+    }
 
     if (directory === "global") {
       if (event.type === "global.agents.updated") {
@@ -453,6 +491,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
       })
       if (event.type === "server.connected" || event.type === "global.disposed") {
         if (recent) return
+        void queryClient.invalidateQueries({ queryKey: [serverSDK.scope, "promptIndex"] })
         for (const directory of Object.keys(children.children)) {
           if (children.queriesEnabled(directory)) queue.push(directory)
         }
@@ -553,6 +592,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
       refresh: () => providerQuery.refetch({ cancelRefetch: false, throwOnError: true }),
     },
     peek: children.peek,
+    promptIndexClient: queryClient,
     cachedPath(directory: string) {
       // ServerSync owns its cache; a nested QueryProvider may use another client.
       return queryClient.getQueryData(queryOptionsApi.path(directoryKey(directory)).queryKey)

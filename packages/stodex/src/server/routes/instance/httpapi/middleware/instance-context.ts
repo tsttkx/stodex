@@ -1,14 +1,21 @@
 import { InstanceRef, WorkspaceRef } from "@/effect/instance-ref"
 import { InstanceStore } from "@/project/instance-store"
+import { resolvePersonalLibrary } from "@/workbench/personal-library"
 import { FSUtil } from "@stodex-ai/core/fs-util"
+import { Global } from "@stodex-ai/core/global"
 import { PtyID } from "@stodex-ai/core/pty/schema"
 import { PtyTicket } from "@stodex-ai/core/pty/ticket"
 import { CorsConfig, isAllowedRequestOrigin, type CorsOptions } from "@stodex-ai/server/cors"
 import { hasPtyConnectTicketURL, PTY_CONNECT_TICKET_QUERY } from "@/server/shared/pty-ticket"
-import { Effect, Layer } from "effect"
+import { Context, Effect, Layer } from "effect"
+import path from "node:path"
 import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { HttpApiMiddleware } from "effect/unstable/httpapi"
 import { WorkspaceRouteContext } from "./workspace-routing"
+
+export const PersonalLibraryPreview = Context.Reference<boolean>("@stodex/PersonalLibraryPreview", {
+  defaultValue: () => false,
+})
 
 export class InstanceContextMiddleware extends HttpApiMiddleware.Service<
   InstanceContextMiddleware,
@@ -30,6 +37,7 @@ function provideInstanceContext<E>(
   store: InstanceStore.Interface,
   tickets: PtyTicket.Interface,
   cors: CorsOptions | undefined,
+  data: string,
 ): Effect.Effect<
   HttpServerResponse.HttpServerResponse,
   E,
@@ -70,7 +78,15 @@ function provideInstanceContext<E>(
       url.pathname === "/web/workbench/library/item" ||
       url.pathname === "/web/workbench/library/files"
     )
-    const ctx = yield* (read && url.pathname === "/config/providers") || workbenchPlacement
+    // A preview needs the resolved root and filesystem access. Waiting for project
+    // plugins or VCS here leaves an already-open library item blank on cold start.
+    const filePreview = read && !route.workspaceID &&
+      ["/path", "/file", "/file/content"].includes(url.pathname) && path.basename(route.directory).toLowerCase() === "library" &&
+      (yield* Effect.tryPromise(() => resolvePersonalLibrary(data)).pipe(
+        Effect.map((directory) => path.relative(directory, route.directory) === ""),
+        Effect.orElseSucceed(() => false),
+      ))
+    const ctx = yield* (read && url.pathname === "/config/providers") || workbenchPlacement || filePreview
       ? store.placement({ directory: route.directory })
       : sessionPatch || (read && !route.workspaceID && (
         ["/agent", "/permission", "/question", "/session/status", "/event",
@@ -81,6 +97,7 @@ function provideInstanceContext<E>(
     return yield* effect.pipe(
       Effect.provideService(InstanceRef, ctx),
       Effect.provideService(WorkspaceRef, route.workspaceID),
+      Effect.provideService(PersonalLibraryPreview, filePreview),
     )
   })
 }
@@ -91,6 +108,7 @@ export const instanceContextLayer = Layer.effect(
     const store = yield* InstanceStore.Service
     const tickets = yield* PtyTicket.Service
     const cors = yield* CorsConfig
-    return InstanceContextMiddleware.of((effect) => provideInstanceContext(effect, store, tickets, cors))
+    const global = yield* Global.Service
+    return InstanceContextMiddleware.of((effect) => provideInstanceContext(effect, store, tickets, cors, global.data))
   }),
 )

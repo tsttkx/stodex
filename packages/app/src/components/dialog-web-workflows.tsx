@@ -2,7 +2,7 @@ import { WebLoading } from "@/components/web-loading"
 import { createEffect, createMemo, For, onCleanup, onMount, Show, type JSX } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import { createVirtualizer, elementScroll } from "@tanstack/solid-virtual"
-import { Dialog } from "@stodex-ai/ui/dialog"
+import { DialogV2, DialogBody, DialogHeader, DialogTitle } from "@stodex-ai/ui/v2/dialog-v2"
 import { IconButton } from "@stodex-ai/ui/icon-button"
 import { useDialogContext } from "@kobalte/core/dialog"
 import { DataProvider } from "@stodex-ai/session-ui/context"
@@ -1101,9 +1101,9 @@ export function DialogWebWorkflows(props: {
   )
   if (props.onClose) return body
   return (
-    <Dialog
-      title={language.t("web.workflow.title")}
+    <DialogV2
       size={state.page === "list" ? "normal" : "x-large"}
+      class="web-workflow-dialog"
       classList={{
         "web-workflow-agent-dialog":
           state.page === "agent" &&
@@ -1115,8 +1115,11 @@ export function DialogWebWorkflows(props: {
           !run()?.dynamic?.error,
       }}
     >
-      {body}
-    </Dialog>
+      <DialogHeader closeLabel={language.t("common.close")}>
+        <DialogTitle>{language.t("web.workflow.title")}</DialogTitle>
+      </DialogHeader>
+      <DialogBody>{body}</DialogBody>
+    </DialogV2>
   )
 }
 

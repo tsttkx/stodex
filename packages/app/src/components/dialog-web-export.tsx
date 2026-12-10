@@ -1,9 +1,10 @@
+import { TextInputV2 } from "@stodex-ai/ui/v2/text-input-v2"
 import { WebLoading } from "@/components/web-loading"
 import { createEffect, createResource, onCleanup, Show } from "solid-js"
 import { useDialogContext } from "@kobalte/core/dialog"
 import { createStore } from "solid-js/store"
-import { Dialog } from "@stodex-ai/ui/dialog"
-import { Button } from "@stodex-ai/ui/button"
+import { WebCommandDialog } from "./web-command-dialog"
+import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
 import { useLanguage } from "@/context/language"
 import { formatServerError } from "@/utils/server-errors"
 import { webExportFilename } from "@/utils/web-session-export"
@@ -37,8 +38,8 @@ export function DialogWebExport(props: { load: () => Promise<string>; filename: 
     }, 30_000)
   }
   return (
-    <Dialog title={language.t("web.export.title")}>
-      <div data-component="web-export" class="flex min-h-0 flex-col gap-4 px-5 pb-5">
+    <WebCommandDialog title={language.t("web.export.title")}>
+      <div data-component="web-export" class="flex min-h-0 flex-col gap-4">
         <p class="text-text-weak">{language.t("web.export.description")}</p>
         <Show when={content.loading}>
           <p>
@@ -50,8 +51,8 @@ export function DialogWebExport(props: { load: () => Promise<string>; filename: 
         </Show>
         <label class="flex flex-col gap-2">
           {language.t("web.export.filename")}
-          <input
-            class="rounded-md border border-border-base px-3 py-2"
+          <TextInputV2
+            class="w-full"
             value={state.filename}
             onInput={(event) => setState("filename", event.currentTarget.value)}
           />
@@ -66,11 +67,11 @@ export function DialogWebExport(props: { load: () => Promise<string>; filename: 
           </pre>
         </Show>
         <div class="flex gap-2">
-          <Button disabled={content.loading || !!content.error || !content()} onClick={download}>
+          <ButtonV2 disabled={content.loading || !!content.error || !content()} onClick={download}>
             {language.t("web.export.download")}
-          </Button>
-          <Button
-            variant="secondary"
+          </ButtonV2>
+          <ButtonV2
+            variant="outline"
             disabled={content.loading || !!content.error || !content()}
             onClick={() => {
               if (!props.current()) return
@@ -86,9 +87,9 @@ export function DialogWebExport(props: { load: () => Promise<string>; filename: 
             }}
           >
             {language.t(state.copied ? "web.export.copied" : "web.export.copy")}
-          </Button>
+          </ButtonV2>
         </div>
       </div>
-    </Dialog>
+    </WebCommandDialog>
   )
 }
