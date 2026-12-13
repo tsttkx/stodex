@@ -35,7 +35,12 @@
   flex-shrink: 0;
   border-radius: 10px;
   background: light-dark(#f7f7f6, #2c2c2c);
-  color: #28caff;
+  color: light-dark(#3a6bb4, #a4c1fb);
+  &[data-icon="slides"] { color: light-dark(#bd4b38, #f3a28d); }
+  &[data-icon="sheet"] { color: light-dark(#2f7c5f, #87c4a8); }
+  &[data-icon="image"] { color: light-dark(#7055a6, #c4afea); }
+  &[data-icon="video"] { color: light-dark(#b41e59, #ff9ec1); }
+  &[data-icon="text"] { color: var(--text-weak); }
 }
 .web-file-card-label {
   display: flex;

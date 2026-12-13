@@ -9,6 +9,7 @@ import { MenuV2 } from "@stodex-ai/ui/v2/menu-v2"
 import { Tooltip } from "@kobalte/core/tooltip"
 import { HoverCard } from "@kobalte/core/hover-card"
 import { WebSessionCardIcon } from "./web-session-card-icon"
+import { libraryFileIcon, WorkbenchIcon } from "./workbench/icon"
 import { useFile } from "@/context/file"
 import { useSDK } from "@/context/sdk"
 import { useLanguage } from "@/context/language"
@@ -207,6 +208,12 @@ function WebFileCard(props: {
     attached()
       ? `__attachments__/${props.input.id ?? checksum(props.input.href)}/${name().replace(/[\\/]/g, "_")}`
       : (props.resolvedPath ?? localFileLink(props.input.href, props.directory)!)
+  const icon = createMemo(() => {
+    const extension = fileExtension(path())
+    if (extension === "md" || extension === "markdown") return "markdown"
+    if (extension === "txt" || extension === "log") return "text"
+    return libraryFileIcon(path())
+  })
   const type = () => {
     const extension = fileExtension(path())
     if (extension === "pdf") return language.t("web.fileCard.pdf")
@@ -328,8 +335,10 @@ function WebFileCard(props: {
     >
       <span class="web-file-card" data-component="web-file-card">
         <button type="button" class="web-file-card-main" onClick={open} title={name()}>
-          <span class="web-file-card-icon" aria-hidden="true">
-            <InterfaceIcon name="file-text" size={22} />
+          <span class="web-file-card-icon" data-icon={icon()} aria-hidden="true">
+            <Show when={icon() === "text"} fallback={<WorkbenchIcon name={icon() === "markdown" ? "experience" : libraryFileIcon(path())} size={22} />}>
+              <InterfaceIcon name="text-align-start" size={22} />
+            </Show>
           </span>
           <span class="web-file-card-label">
             <span class="web-file-card-name">{name()}</span>

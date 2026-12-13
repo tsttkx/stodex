@@ -147,22 +147,24 @@ export function DialogSelectMcp(props: {
     (!web || items().length > 0 || (!state.loading && !state.error))
 
   return (
-    <Dialog class="management-dialog-v2" classList={{ "management-dialog-list": listVisible() && !state.error }}>
+    <Dialog class="management-dialog-v2" classList={{ "management-dialog-list": listVisible() && !state.error, "web-mcp-dialog": web }}>
       <DialogHeader closeLabel={language.t("common.close")}>
         <DialogTitleGroup title={language.t("dialog.mcp.title")} description={
         web && !totalCount() && (state.loading || state.error)
           ? undefined
           : language.t("dialog.mcp.description", { enabled: enabledCount(), total: totalCount() })
         } />
-      </DialogHeader>
-      <DialogBody>
-      <Show when={web}>
-        <div class="px-5 py-2 shrink-0 break-words" data-component="web-mcp-command">
-          <Show when={web}>
+        <Show when={web}>
+          <div data-component="web-mcp-command">
             <ButtonV2 variant="ghost-muted" type="button" disabled={state.loading} onClick={() => void run(state.pending)}>
               {language.t("common.refresh")}
             </ButtonV2>
-          </Show>
+          </div>
+        </Show>
+      </DialogHeader>
+      <DialogBody>
+      <Show when={web}>
+        <div class="px-5 shrink-0 break-words" data-slot="mcp-notices">
           <Show when={state.loading}>
             <p class="flex items-center gap-2 py-3">
               <WebLoading fill />
@@ -243,7 +245,7 @@ export function DialogSelectMcp(props: {
                   <div class="flex items-center gap-2">
                     <span class="truncate">{i.name}</span>
                     <Show when={statusLabel()}>
-                      <span class="text-11-regular text-text-weaker">{statusLabel()}</span>
+                      <span class="text-11-regular text-text-weak">{statusLabel()}</span>
                     </Show>
                   </div>
                   <Show when={error()}>

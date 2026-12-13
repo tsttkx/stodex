@@ -97,6 +97,7 @@ body:has(.wb-page:is([data-page="library"], [data-page="workflows"])) .wb-sheet-
     border-block-end: 1px solid var(--wb-line);
   }
   .wb-library-tools > button, .wb-inline-tools > button { border-radius: 9px; }
+  .wb-selection-tools { border-radius: 12px; box-shadow: var(--wb-floating-shadow); }
   .wb-reference-tabs { background: var(--wb-paper); border-color: var(--wb-line); }
   .wb-reference-tabs [role="tab"][aria-selected="true"] { border-radius: 9px; background: var(--wb-paper); }
   .wb-workbook-footer { background: var(--wb-paper); border-color: var(--wb-line); }
@@ -168,6 +169,28 @@ body:has(.wb-page:is([data-page="library"], [data-page="workflows"])) .wb-sheet-
   background: light-dark(#efefef, #353535);
 }
 
+.wb-page-content a:is([data-page-reference], [data-page-chat]) {
+  margin-inline-end: 4px;
+  padding-inline: 2px;
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+  &:hover { background: var(--wb-tint); }
+  &::before {
+    content: "";
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+    vertical-align: -2px;
+    margin-inline-end: 4px;
+    background: currentColor;
+    mask: var(--wb-reference-page) center / contain no-repeat;
+  }
+  &[data-page-chat]::before { mask-image: var(--wb-reference-chat); }
+  &[data-page-reference-kind="file"]::before { mask-image: var(--wb-reference-file); }
+  &[data-page-reference-kind="folder"]::before { mask-image: var(--wb-reference-folder); }
+  &[data-page-reference-kind="space"]::before { mask-image: var(--wb-reference-space); }
+}
+
 .wb-md-formatbar {
   position: fixed;
   z-index: 30;
@@ -195,9 +218,7 @@ body:has(.wb-page:is([data-page="library"], [data-page="workflows"])) .wb-sheet-
   padding-inline: 6px;
   font-size: 13px;
 }
-.wb-md-formatbar b { font-size: 12px; font-weight: 650; }
-.wb-md-formatbar i { font: italic 13px Georgia, serif; }
-.wb-md-formatbar svg { width: 14px; height: 14px; }
+.wb-md-formatbar svg { width: 16px; height: 16px; }
 .wb-md-formatbar button[aria-haspopup="menu"] { padding-inline: 7px; gap: 3px; }
 .wb-md-formatbar button[aria-haspopup="menu"] svg { width: 12px; }
 .web-file-actions-menu.wb-library-menu.wb-md-style-menu {
@@ -213,7 +234,14 @@ body:has(.wb-page:is([data-page="library"], [data-page="workflows"])) .wb-sheet-
   padding-inline: 8px;
 }
 .wb-md-formatbar button:is(:hover, [aria-expanded="true"]) { background: var(--wb-tint); }
-.wb-md-formatbar button[aria-pressed="true"] { background: light-dark(#e9f0fd, #283950); color: light-dark(#2463bd, #9bc2ff); }
+:is(.wb-md-formatbar, .wb-selection-tools) button[aria-pressed="true"] {
+  background: light-dark(#e9f0fd, #283950);
+  color: light-dark(#2463bd, #9bc2ff);
+}
+:is(.wb-md-formatbar, .wb-selection-tools) button:focus-visible { outline: 2px solid var(--wb-focus-line); outline-offset: -2px; }
+@media (prefers-reduced-motion: no-preference) {
+  :is(.wb-md-formatbar, .wb-selection-tools) button { transition: background-color 120ms, color 120ms; }
+}
 
 .wb-page[data-page="library"] .wb-space-type-tabs {
   display: flex;

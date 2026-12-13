@@ -263,6 +263,11 @@ export function SettingsPage(props: { sessionID?: string; projectDirectory?: str
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || dialog.active) return
       if (event.target instanceof Element && event.target.closest("[data-kb-top-layer]")) return
+      // Portalled menus may have no focusable item while their directory loads.
+      const popup = document
+        .querySelector('.settings-v2-page [aria-haspopup][aria-expanded="true"][aria-controls]')
+        ?.getAttribute("aria-controls")
+      if (popup && document.getElementById(popup)?.matches('[role="menu"][data-expanded]')) return
       event.preventDefault()
       props.onClose()
     }

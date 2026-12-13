@@ -103,10 +103,10 @@ export default function LibraryFile(props: {
     return props.title.slice(0, -(suffix.length + 1)) || props.title
   }
   const fileSize = () => {
-    if (previewMediaMime(props.path)) return media.data.error ? language.t("web.fileCard.unavailable")
+    if (previewMediaMime(props.path)) return media.data.error ? t("fileSizeUnavailable")
       : media.data.state === "ready" ? new Intl.NumberFormat(language.intl(), { style: "unit", unit: "byte" }).format(media.data()!.bytes) : t("loading")
     const current = file.get(props.path)
-    if (current?.error) return language.t("web.fileCard.unavailable")
+    if (current?.error) return t("fileSizeUnavailable")
     if (!current?.content || current.loading) return t("loading")
     const content = current.content
     // Count decoded bytes without allocating another copy of large previews.
@@ -159,14 +159,14 @@ export default function LibraryFile(props: {
                 <Show when={markdown()}>
                   {markdownCommands()?.menu()}
                   <MenuV2.Sub>
-                    <MenuV2.SubTrigger>{t("zoom")}</MenuV2.SubTrigger>
+                    <MenuV2.SubTrigger><InterfaceIcon name="zoom-in" />{t("zoom")}</MenuV2.SubTrigger>
                     <MenuV2.Portal><MenuV2.SubContent class="web-file-actions-menu wb-library-menu">{zoomItems()}</MenuV2.SubContent></MenuV2.Portal>
                   </MenuV2.Sub>
                   <Show when={!props.saved}>
-                    <MenuV2.Item onSelect={props.onAdd}>{t("addToLibrary")}</MenuV2.Item>
+                    <MenuV2.Item onSelect={props.onAdd}><InterfaceIcon name="library" />{t("addToLibrary")}</MenuV2.Item>
                   </Show>
-                  <MenuV2.Item onSelect={() => void actions.copy(props.path)}>{t("copyPath")}</MenuV2.Item>
-                  <MenuV2.Item onSelect={() => void actions.download(true)}>{t("saveFileAs")}</MenuV2.Item>
+                  <MenuV2.Item onSelect={() => void actions.copy(props.path)}><InterfaceIcon name="link" />{t("copyPath")}</MenuV2.Item>
+                  <MenuV2.Item onSelect={() => void actions.download(true)}><InterfaceIcon name="download" />{t("saveFileAs")}</MenuV2.Item>
                   <MenuV2.Separator />
                 </Show>
                 <MenuV2.Item onSelect={() => set("info", true)}>
@@ -179,21 +179,21 @@ export default function LibraryFile(props: {
                     props.onLibraryAction(action)
                   }} />
                 <MenuV2.Separator />
-                <MenuV2.Item onSelect={props.onBack}>{t("back")}</MenuV2.Item>
+                <MenuV2.Item onSelect={props.onBack}><InterfaceIcon name="arrow-left" />{t("back")}</MenuV2.Item>
                 <Show when={actions.local()}>
-                  <MenuV2.Item onSelect={() => void actions.open("open")}>{t("openWithDefault")}</MenuV2.Item>
-                  <MenuV2.Item onSelect={() => void actions.open("reveal")}>{t("openContainingFolder")}</MenuV2.Item>
+                  <MenuV2.Item onSelect={() => void actions.open("open")}><InterfaceIcon name="external-link" />{t("openWithDefault")}</MenuV2.Item>
+                  <MenuV2.Item onSelect={() => void actions.open("reveal")}><InterfaceIcon name="folder-open" />{t("openContainingFolder")}</MenuV2.Item>
                 </Show>
                 <MenuV2.Item onSelect={() => {
                   if (previewMediaMime(path())) return void media.reload()
                   if (props.onReload) return props.onReload()
                   void file.load(props.path, { force: true })
-                }}>{t("reloadFile")}</MenuV2.Item>
+                }}><InterfaceIcon name="refresh-cw" />{t("reloadFile")}</MenuV2.Item>
                 <Show when={props.onRename}>
-                  <MenuV2.Item onSelect={() => set("rename", props.title)}>{t("renameItem")}</MenuV2.Item>
+                  <MenuV2.Item onSelect={() => set("rename", props.title)}><InterfaceIcon name="pencil" />{t("renameItem")}</MenuV2.Item>
                 </Show>
                 <Show when={props.onSource}>
-                  <MenuV2.Item onSelect={() => props.onSource?.()}>{t("openSource")}</MenuV2.Item>
+                  <MenuV2.Item onSelect={() => props.onSource?.()}><InterfaceIcon name="file-input" />{t("openSource")}</MenuV2.Item>
                 </Show>
               </MenuV2.Group>
             </MenuV2.Content>

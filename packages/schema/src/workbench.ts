@@ -284,6 +284,7 @@ export const Summary = Schema.Struct({
   deletedAt: optional(NonNegativeInt),
   status: optional(Schema.Literals(["draft", "ready", "inactive"])),
   path: optional(Schema.String),
+  size: optional(NonNegativeInt),
   image: optional(Image),
   nodes: optional(NonNegativeInt),
   publishedRevision: optional(Schema.String),

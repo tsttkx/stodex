@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onCleanup, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
 import { useSearchParams } from "@solidjs/router"
 import { useQuery } from "@tanstack/solid-query"
 import type { SkillMode } from "@stodex-ai/sdk/v2"
@@ -11,6 +11,7 @@ import { useServerSync } from "@/context/server-sync"
 import { useTabs } from "@/context/tabs"
 import { formatServerError } from "@/utils/server-errors"
 import { webHookContent } from "@/utils/web-hooks"
+import { publicWebSkills, webSkillDisplayName } from "@/utils/web-skill-catalog"
 import { runWebMcpAction, type WebMcpAction } from "@/utils/web-mcp-command"
 import type { WebCapabilityScope } from "./capabilities"
 import { ResourceForm, type ResourceKind } from "./resource-form"
@@ -64,17 +65,22 @@ export function ResourceLibrary(props: {
   const client = createMemo(
     () => scope() === "project" && props.capabilityScope?.scope !== "global" && props.capabilityScope ? props.capabilityScope.client : sdk().createClient({ directory: directory(), throwOnError: true }),
   )
-  const lifecycle = createMemo(() => {
-    client()
+  const lifecycle = createMemo(on([client, () => sdk().scope, () => props.kind], () => {
     const ctrl = new AbortController()
     onCleanup(() => ctrl.abort())
     return ctrl
-  })
+  }))
   const [search, setSearch] = createSignal("")
   const [selected, select] = createSignal("")
   const [form, setForm] = createSignal<"new" | "import">()
   const [failure, setFailure] = createSignal("")
   const [pending, setPending] = createSignal("")
+  createEffect(on(lifecycle, () => {
+    setForm(undefined)
+    select("")
+    setFailure("")
+    setPending("")
+  }, { defer: true }))
   const l = (zh: string, en: string) => (language.locale().startsWith("zh") ? zh : en)
   const title = () =>
     ({
@@ -118,9 +124,9 @@ export function ResourceLibrary(props: {
       }
       if (kind === "skill") {
         const result = await api.v2.skill.list({ location: { directory: directory() } }, options)
-        return result.data.data.map((item) => ({
+        return publicWebSkills(result.data.data, result.data.data).map((item) => ({
           id: item.name,
-          name: item.name,
+          name: webSkillDisplayName(item.name, language.locale()),
           description: item.description ?? "",
           mode: item.mode ?? "on",
           ...source(item.name, item.location),
@@ -171,11 +177,12 @@ export function ResourceLibrary(props: {
   const owned = createMemo(() => (query.data ?? []).filter((row) => !row.scope || row.scope === scope()))
   const visible = createMemo(() =>
     owned().filter((row) =>
-      [row.name, row.description, row.group, row.hint].some((v) =>
+      [row.id, row.name, row.description, row.group, row.hint].some((v) =>
         v?.toLowerCase().includes(search().trim().toLowerCase()),
       ),
     ),
   )
+  const ungrouped = createMemo(() => visible().filter(row => !row.group))
   const groups = createMemo(() => [
     ...new Set(
       visible()
@@ -188,19 +195,18 @@ export function ResourceLibrary(props: {
     if (pending()) return
     const api = client()
     const signal = lifecycle().signal
+    const owner = scope() === "project" && props.capabilityScope?.scope !== "global" && props.capabilityScope
+      ? props.capabilityScope.sync : sync()
+    const commandDirectory = scope() === "global" ? undefined : directory()
     setPending(row.id)
     setFailure("")
     try {
       if (props.kind === "skill") {
         await api.v2.skill.updateMode(
-          { name: row.name, mode: action as SkillMode, scope: scope(), location: { directory: directory() } },
+          { name: row.id, mode: action as SkillMode, scope: scope(), location: { directory: directory() } },
           { signal, throwOnError: true },
         )
-        const dir = directory()
-        if (dir && !signal.aborted) {
-          const list = await api.command.list({}, { signal, throwOnError: true })
-          if (!signal.aborted) sync().child(dir)[1]("command", list.data)
-        }
+        if (!signal.aborted) await owner.refreshCommands({ directory: commandDirectory, signal })
       } else {
         const request = { target: row.name, action } as WebMcpAction
         const result = await runWebMcpAction(api, request, { signal, current: () => !signal.aborted })
@@ -230,17 +236,18 @@ export function ResourceLibrary(props: {
     }
   }
   const start = (kind: "new" | "import") => {
+    if (!directory()) return
     setFailure("")
     setForm(kind)
   }
   const New = () => (
-    <button class="resource-primary" onClick={() => start("new")}>
+    <button class="resource-primary" disabled={!directory()} onClick={() => start("new")}>
       <InterfaceIcon name="plus" />
       {l("新建", "New")}
     </button>
   )
   const Import = () => (
-    <button class="resource-button" onClick={() => start("import")}>
+    <button class="resource-button" disabled={!directory()} onClick={() => start("import")}>
       <InterfaceIcon name="download" />
       {l("导入", "Import")}
     </button>
@@ -398,7 +405,7 @@ export function ResourceLibrary(props: {
         </Show>
         <header class="resource-grouphead">
           <h2>
-            {l("已安装", "Installed")} <small>{owned().filter((row) => !row.group).length}</small>
+            {search().trim() ? l("搜索结果", "Search results") : l("已安装", "Installed")} <small>{search().trim() ? visible().length : ungrouped().length}</small>
           </h2>
           <div>
             <Show when={props.kind !== "hook"}>
@@ -414,7 +421,7 @@ export function ResourceLibrary(props: {
                         if (dir) props.openSkillModes({ client: client(), directory: dir, scope: scope(), sync: sync() })
                       }}>{l("管理技能使用模式", "Manage skill modes")}</MenuV2.Item>
                     </Show>
-                    <MenuV2.Item onSelect={() => start("import")}>
+                    <MenuV2.Item disabled={!directory()} onSelect={() => start("import")}>
                       <InterfaceIcon name="download" />
                       {l("导入", "Import")}
                     </MenuV2.Item>
@@ -425,7 +432,7 @@ export function ResourceLibrary(props: {
             <button
               class="resource-icon"
               aria-label={l("刷新", "Refresh")}
-              disabled={query.isFetching}
+              disabled={!directory() || query.isFetching}
               onClick={() => void query.refetch()}
             >
               <InterfaceIcon name="refresh-cw" />
@@ -434,7 +441,7 @@ export function ResourceLibrary(props: {
           </div>
         </header>
         <Show
-          when={visible().some((row) => !row.group)}
+          when={visible().length}
           fallback={
             <div class="resource-empty" role="status">
               <strong>
@@ -473,7 +480,7 @@ export function ResourceLibrary(props: {
             </div>
           }
         >
-          <Rows rows={visible().filter((row) => !row.group)} />
+          <Show when={ungrouped().length}><Rows rows={ungrouped()} /></Show>
         </Show>
         <For each={groups()}>
           {(group) => (

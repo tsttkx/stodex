@@ -10,6 +10,36 @@ import { useLanguage } from "@/context/language"
 import { formatServerError } from "@/utils/server-errors"
 import { webHookContent, webHookEvents, type WebHook } from "@/utils/web-hooks"
 
+const eventNames = {
+  PreToolUse: "调用工具前",
+  PostToolUse: "调用工具后",
+  PostToolUseFailure: "工具调用失败",
+  PermissionDenied: "权限被拒绝",
+  Notification: "收到通知",
+  UserPromptSubmit: "提交消息",
+  SessionStart: "会话开始",
+  SessionEnd: "会话结束",
+  Stop: "回复结束",
+  StopFailure: "回复异常结束",
+  SubagentStart: "子智能体启动",
+  SubagentStop: "子智能体停止",
+  PreCompact: "压缩上下文前",
+  PostCompact: "压缩上下文后",
+  PermissionRequest: "请求权限",
+  Setup: "初始化",
+  TeammateIdle: "队员空闲",
+  TaskCreated: "创建任务",
+  TaskCompleted: "任务完成",
+  Elicitation: "请求补充信息",
+  ElicitationResult: "收到补充信息",
+  ConfigChange: "配置变更",
+  WorktreeCreate: "创建工作树",
+  WorktreeRemove: "移除工作树",
+  InstructionsLoaded: "加载指令",
+  CwdChanged: "工作目录变更",
+  FileChanged: "文件变更",
+} satisfies Record<WebHook["event"], string>
+
 export function DialogWebHooks(props: { sdk: DirectorySDK; current?: () => boolean }) {
   const sdk = props.sdk
   const language = useLanguage()
@@ -125,7 +155,7 @@ export function DialogWebHooks(props: { sdk: DirectorySDK; current?: () => boole
           </ButtonV2>
         </Show>
         <Show when={!state.loading && !state.error}>
-          <p class="text-text-weak">{language.t("web.hooks.readonly")}</p>
+          <p class="web-command-description">{language.t("web.hooks.readonly")}</p>
           <Show when={state.disabled}>
             <p role="status">{language.t("web.hooks.disabled")}</p>
           </Show>
@@ -141,7 +171,11 @@ export function DialogWebHooks(props: { sdk: DirectorySDK; current?: () => boole
               >
                 {(event) => (
                   <span data-hook-choice>
-                    {event} ({state.hooks.filter((hook) => hook.event === event).length})
+                    <Show when={language.locale().startsWith("zh")} fallback={<span>{event}</span>}>
+                      <span>{eventNames[event]}</span>
+                      <span data-hook-id>{event}</span>
+                    </Show>
+                    <span data-hook-count>({state.hooks.filter((hook) => hook.event === event).length})</span>
                   </span>
                 )}
               </DialogSelectionList>

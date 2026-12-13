@@ -5,6 +5,42 @@ import { Workbench } from "@stodex-ai/schema/workbench"
 import type { ServerConnection } from "@/context/server"
 import { authTokenFromCredentials } from "@/utils/server"
 
+type LibraryLocationEntry = { id: string; title: string; parentID?: string }
+
+export function libraryDuplicateLocations(entries: readonly LibraryLocationEntry[], candidates: readonly LibraryLocationEntry[], root: string) {
+  const items = new Map(entries.map((item) => [item.id, item]))
+  const names = new Map<string, Set<string>>()
+  for (const item of candidates) {
+    const name = item.title.normalize("NFKC").toLowerCase()
+    const ids = names.get(name) ?? new Set<string>()
+    ids.add(item.id)
+    names.set(name, ids)
+  }
+  const labels = new Map<string, string>()
+  let incomplete = false
+  for (const ids of names.values()) {
+    if (ids.size < 2) continue
+    for (const id of ids) {
+      const seen = new Set([id])
+      const path: string[] = []
+      let parent = items.get(id)?.parentID
+      while (parent && !seen.has(parent)) {
+        seen.add(parent)
+        const row = items.get(parent)
+        if (!row) {
+          incomplete = true
+          break
+        }
+        path.unshift(row.title)
+        parent = row.parentID
+      }
+      if (parent) path.unshift("…")
+      labels.set(id, path.join(" › ") || root)
+    }
+  }
+  return { labels, incomplete }
+}
+
 export function libraryMediaType(path: string) {
   if (!path.includes(".")) return
   if (/\.(srt|ass|vtt)$/i.test(path)) return "subtitles"
@@ -37,9 +73,13 @@ export async function uploadLibraryBlob(server: ServerConnection.HttpBase, direc
 
 export const personalLibraryQuery = (sdk: ServerSDK) => queryOptions({
   queryKey: [sdk.scope, "personal-library"],
-  queryFn: async ({ signal }) => (await sdk.createClient({}).workbench.initializeLibrary(
-    { importProject: false }, { signal, throwOnError: true },
-  )).data.directory,
+  queryFn: async ({ signal }) => {
+    const result = await sdk.createClient({}).workbench.initializeLibrary(
+      { importProject: false }, { signal, throwOnError: true },
+    )
+    if (!result.data?.directory?.trim()) throw new Error("Library directory unavailable")
+    return result.data.directory
+  },
   staleTime: Infinity,
   retry: false,
 })

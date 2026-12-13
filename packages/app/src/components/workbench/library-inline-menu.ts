@@ -2,6 +2,19 @@ import type { JSX } from "solid-js"
 
 type Bounds = { left: number; right: number; top: number; bottom: number }
 
+export function libraryFormatPosition(lines: Bounds[], view: Bounds, size: { width: number; height: number }) {
+  const gap = 6
+  const first = lines.find(line => line.right > line.left && line.right > view.left && line.left < view.right &&
+    line.bottom > view.top && line.top < view.bottom)
+  if (!first || view.bottom - view.top < size.height + 2 * gap) return
+  const middle = (Math.max(view.left, first.left) + Math.min(view.right, first.right)) / 2
+  const above = first.top - size.height - gap
+  return {
+    x: Math.max(view.left + gap, Math.min(middle - size.width / 2, view.right - size.width - gap)),
+    y: above >= view.top + gap ? above : Math.min(first.bottom + gap, view.bottom - size.height - gap),
+  }
+}
+
 export type LibraryInlineMenuPosition = {
   left: number
   inset: number

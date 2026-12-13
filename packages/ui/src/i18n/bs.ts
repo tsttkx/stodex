@@ -3,6 +3,15 @@ import { dict as en } from "./en"
 type Keys = keyof typeof en
 
 export const dict = {
+  "ui.imagePreview.download": "Preuzmi sliku",
+  "ui.imagePreview.previous": "Prethodna slika",
+  "ui.imagePreview.next": "Sljedeća slika",
+  "ui.imagePreview.zoomOut": "Umanji",
+  "ui.imagePreview.zoomIn": "Uvećaj",
+  "ui.imagePreview.fit": "Prilagodi sliku prozoru",
+  "ui.imagePreview.unavailable": "Nije moguće učitati ovu sliku.",
+  "ui.imagePreview.downloadFailed": "Nije moguće preuzeti sliku.",
+
   "ui.sessionReview.title": "Promjene sesije",
   "ui.sessionReview.title.git": "Git promjene",
   "ui.sessionReview.title.branch": "Promjene na grani",

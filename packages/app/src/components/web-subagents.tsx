@@ -201,7 +201,9 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
       query.isSuccess ? undefined : (query.error ?? previous?.[index]),
     ),
   )
-  const queryError = () => errors().find(Boolean)
+  const showingWorkflows = () => (props.kind ?? state.kind) === "workflows"
+  const queryError = () => showingWorkflows() ? errors()[2] : errors()[0] ?? errors()[1]
+  const pending = () => showingWorkflows() ? workflows.query.isFetching : tasks.isFetching || teammates.isFetching
   const all = createMemo(() => [
     // A failed initial query can suspend again on every retry. Keep that request
     // from detaching the open pane and resetting its scroll position and focus.
@@ -257,7 +259,7 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
     return language.t("web.subagents.count", { active, done })
   })
   const entries = createMemo(() =>
-    (props.kind ?? state.kind) === "workflows"
+    showingWorkflows()
       ? workflows
           .runs()
           .map((workflow) => ({
@@ -554,11 +556,11 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
                   <button
                     type="button"
                     data-action="subagents-retry"
-                    disabled={tasks.isFetching || teammates.isFetching || workflows.query.isFetching}
+                    disabled={pending()}
                     onClick={() => {
+                      if (showingWorkflows()) return void workflows.query.refetch()
                       void tasks.refetch()
                       void teammates.refetch()
-                      void workflows.query.refetch()
                     }}
                   >
                     {language.t("web.settings.retry")}
@@ -653,7 +655,7 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
                     </For>
                     <Show when={!(group === "active" ? active() : done()).length}>
                       <p class="web-subagents-empty" role="status">
-                        {tasks.isLoading || teammates.isLoading || workflows.query.isLoading ? (
+                        {(showingWorkflows() ? workflows.query.isLoading : tasks.isLoading || teammates.isLoading) ? (
                           <WebLoading />
                         ) : (
                           language.t(group === "active" ? "web.background.emptyActive" : "web.background.emptyDone")

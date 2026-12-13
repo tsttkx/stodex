@@ -1,4 +1,13 @@
 export const dict = {
+  "ui.imagePreview.download": "Скачать изображение",
+  "ui.imagePreview.previous": "Предыдущее изображение",
+  "ui.imagePreview.next": "Следующее изображение",
+  "ui.imagePreview.zoomOut": "Уменьшить",
+  "ui.imagePreview.zoomIn": "Увеличить",
+  "ui.imagePreview.fit": "Вписать изображение в окно",
+  "ui.imagePreview.unavailable": "Не удалось загрузить изображение.",
+  "ui.imagePreview.downloadFailed": "Не удалось скачать изображение.",
+
   "ui.sessionReview.title": "Изменения сессии",
   "ui.sessionReview.title.git": "Изменения Git",
   "ui.sessionReview.title.branch": "Изменения ветки",

@@ -23,11 +23,12 @@ import { WebSessionCardIcon } from "@/components/web-session-card-icon"
 import { WebSubagentIcon } from "@/components/web-subagent-icon"
 import { WebAgentActivityLine } from "@/components/web-agent-activity-line"
 import { webActivityKind, webAgentActivity, webComputerProcess, webComputerStep, webToolOperation } from "@/utils/web-activity"
-import { webToolFiles, webToolFileKey, webToolAttachments, webToolAttachmentOutput, webReadImages } from "./web-tool-files"
+import { webToolFiles, webToolAttachments, webToolAttachmentOutput, webReadImages } from "./web-tool-files"
 import { WebMediaPreview } from "@/components/web-media-preview"
 import { webSearchResults } from "./web-search-results"
 import { Timeline } from "./rows"
 import { createDisclosureReveal } from "./disclosure-scroll"
+import { webProcessSummary } from "./web-process-summary"
 import { workbenchText } from "@/components/workbench/copy"
 export { webToolFiles } from "./web-tool-files"
 
@@ -146,7 +147,7 @@ export function WebProcessGroup(props: {
   const tools = createMemo(() => parts().filter((part): part is ToolPart => part.type === "tool"))
   const computer = createMemo(() => webComputerProcess(tools()))
   const agents = createMemo(() => tools().flatMap((part) => webAgentActivity(part) ?? []))
-  const kinds = createMemo(() => [...new Set(tools().map((part) => webActivityKind(part.tool)))])
+  const kinds = createMemo(() => [...new Set(tools().map((part) => webActivityKind(part.tool, part.state.input)))])
   const activeTool = createMemo(() =>
     props.busy
       ? tools().findLast((part) => part.state.status === "running" || part.state.status === "pending")
@@ -160,12 +161,17 @@ export function WebProcessGroup(props: {
       return typeof description === "string" && description.trim() ? description.trim() : toolSummary(tool, language)
     }
     const reasoning = parts().findLast(part => part.type === "reasoning")
-    return (reasoning?.type === "reasoning" && Timeline.reasoningHeading(reasoning.text)) || language.t("web.thinking.active")
+    return (reasoning?.type === "reasoning" && Timeline.currentReasoningHeading(reasoning.text)) || language.t("web.thinking.active")
   })
   const summary = createMemo(() => {
-    if (computer()) return language.t("web.activity.computer")
-    if (agents().length)
-      return ["started", "completed"]
+    const stats = webProcessSummary(tools(), props.directory)
+    const issues = [
+      stats.failed ? language.t("web.activity.failedCount", { count: stats.failed }) : "",
+      stats.cancelled ? language.t("web.activity.cancelledCount", { count: stats.cancelled }) : "",
+    ].filter(Boolean)
+    const separator = language.t("web.activity.separator")
+    if (computer()) return [language.t("web.activity.computer"), ...issues].join(separator)
+    const agentLabels = agents().length ? ["started", "completed"]
         .flatMap((status) => {
           const names = agents()
             .filter((agent) => agent.status === status)
@@ -176,34 +182,13 @@ export function WebProcessGroup(props: {
               })
             : []
         })
-        .join(language.t("web.activity.separator"))
-    const categories = new Map<string, number>()
-    const operationLabels = new Map<string, string>()
-    const edited = new Set<string>()
-    tools().forEach((part) => {
-      const operation = webToolOperation(part.tool, part.state.input)
-      if (operation) operationLabels.set(operation, language.t(operation))
-      const category = operation ?? (webComputerStep(part) ? "computer" :
-        part.tool === "bash"
-          ? "commands"
-          : ["read", "glob", "grep", "list"].includes(part.tool)
-            ? "files"
-            : ["write", "edit", "apply_patch"].includes(part.tool)
-              ? "edits"
-              : webActivityKind(part.tool) === "preview"
-                ? "browser"
-                : part.tool)
-      if (category === "edits") {
-        webToolFiles(part).forEach((file) => edited.add(webToolFileKey(file.file, props.directory)))
-        categories.set(category, edited.size)
-        return
-      }
-      categories.set(category, (categories.get(category) ?? 0) + 1)
-    })
-    return [...categories]
+        : []
+    const labels = [...stats.counts]
       .map(([category, count]) => {
-        const operation = operationLabels.get(category)
-        if (operation) return operation + (count > 1 ? ` ×${count}` : "")
+        const operation = stats.operations.get(category)
+        if (operation) return language.t(operation) + (count > 1 ? ` ×${count}` : "")
+        if (category === "directories") return language.t("web.activity.listed") + (count > 1 ? ` ×${count}` : "")
+        if (category === "searches") return language.t("web.activity.searched") + (count > 1 ? ` ×${count}` : "")
         if (category === "commands")
           return language.t(count === 1 ? "web.activity.commandSingle" : "web.activity.commands", { count })
         if (category === "files")
@@ -219,10 +204,8 @@ export function WebProcessGroup(props: {
           detail: count > 1 ? ` ×${count}` : "",
         })
       })
-      .join(language.t("web.activity.separator"))
+    return [...issues, ...agentLabels, ...labels].join(separator)
   })
-  // A tool may fail and be retried successfully. Its error belongs to that step;
-  // this header reports whether the process is still running.
   const open = () => props.open ?? false
   const reveal = createDisclosureReveal()
   const seconds = () => (props.busy ? Math.max(duration(), state.baseline + state.elapsed) : duration())
@@ -298,7 +281,7 @@ export function WebProcessGroup(props: {
               }
             >
               <span class="web-activity-agents">
-                <For each={agents()}>{(agent) => <WebSubagentIcon seed={agent.name} />}</For>
+                <For each={agents()}>{(agent) => <WebSubagentIcon seed={agent.name} inline />}</For>
               </span>
             </Show>
             <span class="assistant-process-title">
@@ -452,7 +435,7 @@ export function WebContextGroup(props: {
                     }}
                     title={title()}
                   >
-                    <WebActivityIcon tool={part().tool} />
+                    <WebSessionCardIcon kind={webActivityKind(part().tool, part().state.input)} />
                     <span>{title()}</span>
                     <DisclosureChevron />
                   </button>
@@ -591,8 +574,8 @@ export function WebToolStep(props: {
                 reveal(event.currentTarget)
               }}
             >
-              <Show when={webAgentActivity(props.part)} fallback={<WebActivityIcon tool={props.part.tool} />}>
-                {(agent) => <WebSubagentIcon seed={agent().name} />}
+              <Show when={webAgentActivity(props.part)} fallback={<WebSessionCardIcon kind={webActivityKind(props.part.tool, props.part.state.input)} />}>
+                {(agent) => <WebSubagentIcon seed={agent().name} inline />}
               </Show>
               <span>{title()}</span>
               <DisclosureChevron />
@@ -653,7 +636,8 @@ export function WebToolStep(props: {
                     >
                       <div class="web-output-box">
                         <div class="web-output-title">
-                          <span>{getToolInfo("websearch").title}</span>
+                          <span>{getToolInfo("websearch", props.part.state.input,
+                            props.part.state.status === "completed" ? props.part.state.metadata : undefined).title}</span>
                           <WebToolActions output={output()} />
                         </div>
                         <div class="web-search-result" data-scrollable tabIndex={0}>
@@ -806,7 +790,7 @@ function WebEditFile(props: {
             reveal(event.currentTarget)
           }}
         >
-          <WebActivityIcon tool="edit" />
+          <WebSessionCardIcon kind="edit" />
           <span>{language.t(props.created ? "web.activity.fileCreated" : "web.activity.fileEdited")}</span>
           <DisclosureChevron />
         </button>
@@ -869,10 +853,6 @@ export function WebEditDiff(props: { file: ReturnType<typeof webToolFiles>[numbe
   )
 }
 
-function WebActivityIcon(props: { tool: string }) {
-  return <WebSessionCardIcon kind={webActivityKind(props.tool)} />
-}
-
 function toolSummary(part: ToolPart, language: ReturnType<typeof useLanguage>, files = false) {
   const state = part.state
   const step = webComputerStep(part)
@@ -881,7 +861,7 @@ function toolSummary(part: ToolPart, language: ReturnType<typeof useLanguage>, f
     return state.status === "error" ? language.t("web.activity.tool.failed", { tool: title, detail: "" }) : title
   }
   const input = state.input
-  const info = getToolInfo(part.tool, input)
+  const info = getToolInfo(part.tool, input, state.status === "pending" ? undefined : state.metadata)
   const description = [input.description, input.title].find(
     (value): value is string => typeof value === "string" && !!value.trim(),
   )

@@ -3,6 +3,7 @@ import { extractTag } from "@stodex-ai/schema/task-notification-display"
 import type { webTaskNotification } from "./web-task-notification"
 
 const computerSteps = {
+  actions: "web.activity.computer.actions",
   launch_app: "web.activity.computer.launch",
   list_windows: "web.activity.computer.windows",
   inspect_window: "web.activity.computer.inspect",
@@ -77,8 +78,21 @@ export function webComputerProcess(tools: ToolPart[]) {
   return tools.every(tool => webComputerStep(tool) !== undefined)
 }
 
-export function webActivityKind(tool: string) {
+export function webActivityKind(tool: string, input?: Record<string, unknown>) {
   if (computerOperation(tool)) return "computer" as const
+  if (tool === "call_model") {
+    const action = input?.action ?? input?.task
+    if (action === "image") return "images" as const
+    if (action === "video" || action === "video_status") return "video" as const
+    return "model" as const
+  }
+  if (tool === "workspace_read" || tool === "workspace_write") {
+    const data = input?.data
+    if (input?.kind === "experience" || (data && typeof data === "object" && "kind" in data && data.kind === "experience")) return "experience" as const
+    return "library" as const
+  }
+  if (tool === "skill") return input?.name === "computer-control" ? "computer" as const : "skill" as const
+  if (webToolOperation(tool)) return "video" as const
   const name = tool.toLowerCase().replaceAll(/[_-]/g, "")
   if (name.startsWith("canvasworkflow")) return "workflow" as const
   if (["edit", "write", "applypatch"].includes(name)) return "edit" as const

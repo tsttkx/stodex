@@ -50,7 +50,7 @@
 .web-workflows[data-embedded="true"] .web-workflow-header h3 {
   font-size: 13px;
 }
-.web-workflows > button,
+.web-workflows > button:where(:not([data-component="button-v2"])),
 .web-workflow-actions > button,
 .web-workflow-phases nav button,
 .web-workflow-save button,
@@ -63,15 +63,15 @@
   cursor: pointer;
   transition: background-color 120ms ease;
 }
-.web-workflows button:hover,
-.web-workflows button[aria-pressed="true"] {
+.web-workflows button:where(:not([data-component="button-v2"])):hover,
+.web-workflows button:where(:not([data-component="button-v2"]))[aria-pressed="true"] {
   background: var(--surface-base-hover);
 }
-.web-workflows button:focus-visible {
+.web-workflows button:where(:not([data-component="button-v2"])):focus-visible {
   outline: 2px solid var(--border-focus);
   outline-offset: 2px;
 }
-.web-workflows button:disabled {
+.web-workflows button:where(:not([data-component="button-v2"])):disabled {
   opacity: 0.5;
   cursor: default;
 }

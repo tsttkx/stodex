@@ -86,15 +86,13 @@ export const resolve = Effect.fn("PromptExpansion.resolve")(function* (
     context.filesystem,
     context.http,
   )
+  // Time out individual lookups. One slow PDF or MCP server must not discard completed attachments.
   const expanded = yield* Effect.all(
     {
       files: processAtMentionedFiles(text, permissions, context.filesystem),
       resources: processMcpResourceAttachments(text),
     },
     { concurrency: "unbounded" },
-  ).pipe(
-    Effect.timeout(ATTACHMENT_TIMEOUT),
-    Effect.catchTag("TimeoutError", () => Effect.succeed({ files: [], resources: [] })),
   )
   const mentionedAgents = processAgentMentions(text, yield* agents.all(), permissions)
   const explicit = resolveExplicit({ ...resolvedInput, files: undefined })
@@ -162,12 +160,15 @@ const processAtMentionedFiles = Effect.fn("PromptExpansion.processAtMentionedFil
   permissions: PermissionV2.Ruleset,
   fs: FSUtil.Interface,
 ) {
+  const mentions = extractAtMentionedFiles(input)
+  if (!mentions.length) return []
   const location = yield* Location.Service
   const mutation = yield* LocationMutation.Service
   const references = yield* Reference.Service
-  const availableReferences = yield* references.list()
+  const availableReferences = yield* references.list().pipe(Effect.timeout(ATTACHMENT_TIMEOUT), Effect.catch(() => Effect.void))
+  if (!availableReferences) return []
   return yield* Effect.forEach(
-    extractAtMentionedFiles(input),
+    mentions,
     (mention) =>
       Effect.gen(function* () {
         const parsed = parseAtMentionedFileLines(mention)
@@ -181,7 +182,7 @@ const processAtMentionedFiles = Effect.fn("PromptExpansion.processAtMentionedFil
           permissions,
           fs,
           mutation,
-        })
+        }).pipe(Effect.timeout(FSUtil.mimeType(expanded) === "application/pdf" ? "12 seconds" : ATTACHMENT_TIMEOUT))
       }).pipe(Effect.catch(() => Effect.void)),
     { concurrency: "unbounded" },
   ).pipe(Effect.map((files) => files.filter((file): file is FileAttachment => file !== undefined)))
@@ -365,8 +366,10 @@ const getPDFPageCount = Effect.fn("PromptExpansion.getPDFPageCount")((filename: 
   Effect.tryPromise({
     try: async (signal) => {
       const child = Bun.spawn(["pdfinfo", filename], { stdout: "pipe", stderr: "ignore", signal })
-      if ((await child.exited) !== 0) return
-      const match = /^Pages:\s+(\d+)/m.exec(await new Response(child.stdout).text())
+      // pdfinfo can fill the pipe with metadata before printing the page count or exiting.
+      const [code, output] = await Promise.all([child.exited, new Response(child.stdout).text()])
+      if (code !== 0) return
+      const match = /^Pages:\s+(\d+)/m.exec(output)
       if (!match?.[1]) return
       const count = Number.parseInt(match[1], 10)
       return Number.isNaN(count) ? undefined : count
@@ -395,10 +398,13 @@ const processAgentMentions = (input: string, agents: ReadonlyArray<AgentV2.Info>
 const processMcpResourceAttachments = Effect.fn("PromptExpansion.processMcpResourceAttachments")(function* (
   input: string,
 ) {
+  const mentions = extractMcpResourceMentions(input)
+  if (!mentions.length) return []
   const service = yield* MCPResource.Service
-  const resources = yield* service.list()
+  const resources = yield* service.list().pipe(Effect.timeout(ATTACHMENT_TIMEOUT), Effect.catch(() => Effect.void))
+  if (!resources) return []
   return yield* Effect.forEach(
-    extractMcpResourceMentions(input),
+    mentions,
     (mention) =>
       Effect.gen(function* () {
         const [server, ...uriParts] = mention.split(":")
@@ -406,7 +412,7 @@ const processMcpResourceAttachments = Effect.fn("PromptExpansion.processMcpResou
         if (!server || !uri) return
         const resource = resources.find((item) => item.server === server && item.uri === uri)
         if (!resource) return
-        const result = yield* service.read(server, uri)
+        const result = yield* service.read(server, uri).pipe(Effect.timeout(ATTACHMENT_TIMEOUT))
         if (!result?.contents.length)
           return FileAttachment.make({
             uri: dataURL(

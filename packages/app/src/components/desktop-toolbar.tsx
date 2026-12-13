@@ -64,6 +64,7 @@ export function DesktopToolbar(props: {
   })
   let lastFocused: HTMLElement | undefined
   let restoreEditor = false
+  let escaped: HTMLButtonElement | undefined
   const triggers = new Map<string, HTMLButtonElement>()
   const entries = (id: string) =>
     DESKTOP_MENU.find((menu) => menu.id === id)?.items?.filter((entry) => desktopMenuVisible(entry, os)) ?? []
@@ -162,9 +163,44 @@ export function DesktopToolbar(props: {
     triggers.get(next)?.focus()
     if (open) setState("open", next)
   }
+  const escapeMenu = () => {
+    if (state.open) escaped = triggers.get(state.open)
+  }
+  const closeFocus = (event: Event, id: string) => {
+    const trigger = triggers.get(id)
+    const active = document.activeElement
+    const outside = active instanceof HTMLElement && active !== document.body && !active.closest(".desktop-toolbar, .desktop-toolbar-menu")
+      ? active
+      : undefined
+    const target = outside ?? escaped
+    const switching = state.open && state.open !== id
+    if (target || restoreEditor || switching) event.preventDefault()
+    // The dropdown still focuses its own trigger synchronously after this
+    // callback, even if cancelled. That focus can dismiss the newly opened menu.
+    if (trigger && !trigger.inert && (switching || restoreEditor || (target && target !== trigger))) {
+      trigger.inert = true
+      queueMicrotask(() => { trigger.inert = false })
+    }
+    if (!target) return
+    // A closing menu may still own focus until its DOM is removed.
+    queueMicrotask(() => {
+      if (!target.isConnected || state.open || (!outside && target !== escaped)) return
+      const current = document.activeElement
+      if (current === trigger || current === document.body || current?.closest(".desktop-toolbar-menu[data-closed]") ||
+        (target === escaped && current?.closest("[data-desktop-menu], .desktop-toolbar-overflow")))
+        target.focus({ preventScroll: true })
+    })
+  }
   let menusRegion!: HTMLDivElement
   let menusList!: HTMLDivElement
   onMount(() => {
+    const clearEscape = () => { escaped = undefined }
+    document.addEventListener("pointerdown", clearEscape, true)
+    document.addEventListener("keydown", clearEscape, true)
+    onCleanup(() => {
+      document.removeEventListener("pointerdown", clearEscape, true)
+      document.removeEventListener("keydown", clearEscape, true)
+    })
     const update = () => {
       const compact = menusList.getBoundingClientRect().width > menusRegion.getBoundingClientRect().width + 0.5
       if (compact !== state.compact) setState({ compact, open: undefined })
@@ -176,7 +212,10 @@ export function DesktopToolbar(props: {
     onCleanup(() => observer.disconnect())
   })
   const menuItems = (rows: DesktopMenuEntry[]) => (
-    <For each={rows}>
+    <For each={rows
+      .filter((row) => row.type === "separator" || label(row).trim())
+      .filter((row, index, list) => row.type !== "separator" ||
+        (index > 0 && list[index - 1].type !== "separator" && list.slice(index + 1).some((next) => next.type !== "separator")))}>
       {(entry) =>
         entry.type === "separator" ? (
           <DropdownMenu.Separator />
@@ -267,9 +306,8 @@ export function DesktopToolbar(props: {
                   class="desktop-toolbar-menu"
                   data-desktop-popup={menu.id}
                   onKeyDown={(event) => switchMenu(event, menu.id)}
-                  onCloseAutoFocus={(event) => {
-                    if (restoreEditor || (state.open && state.open !== menu.id)) event.preventDefault()
-                  }}
+                  onEscapeKeyDown={escapeMenu}
+                  onCloseAutoFocus={event => closeFocus(event, menu.id)}
                 >
                   {menuItems(menu.items)}
                 </DropdownMenu.Content>
@@ -283,7 +321,8 @@ export function DesktopToolbar(props: {
             open={state.open === "compact"} onOpenChange={open => {
               if (open !== (state.open === "compact")) setState({ open: open ? "compact" : undefined, compactMenu: undefined })
             }}>
-            <DropdownMenu.Trigger class="desktop-toolbar-icon desktop-toolbar-overflow"
+            <DropdownMenu.Trigger ref={(element: HTMLButtonElement) => triggers.set("compact", element)}
+              class="desktop-toolbar-icon desktop-toolbar-overflow"
               aria-label={language.t("desktop.menu.application")} onPointerDown={rememberFocus} onKeyDown={rememberFocus}>
               <Icon name="menu" size="small" />
             </DropdownMenu.Trigger>
@@ -296,9 +335,8 @@ export function DesktopToolbar(props: {
                   setState("compactMenu", undefined)
                   requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-desktop-group="${previous}"]`)?.focus())
                 }}
-                onCloseAutoFocus={event => {
-                if (restoreEditor) event.preventDefault()
-              }}>
+                onEscapeKeyDown={escapeMenu}
+                onCloseAutoFocus={event => closeFocus(event, "compact")}>
                 <Show when={menus().find(menu => menu.id === state.compactMenu)} fallback={
                   <For each={menus()}>{menu => {
                     let hoverTimer: ReturnType<typeof setTimeout> | undefined

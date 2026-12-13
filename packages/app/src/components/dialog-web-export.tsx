@@ -40,7 +40,7 @@ export function DialogWebExport(props: { load: () => Promise<string>; filename: 
   return (
     <WebCommandDialog title={language.t("web.export.title")}>
       <div data-component="web-export" class="flex min-h-0 flex-col gap-4">
-        <p class="text-text-weak">{language.t("web.export.description")}</p>
+        <p class="web-command-description">{language.t("web.export.description")}</p>
         <Show when={content.loading}>
           <p>
             <WebLoading fill />
@@ -52,12 +52,13 @@ export function DialogWebExport(props: { load: () => Promise<string>; filename: 
         <label class="flex flex-col gap-2">
           {language.t("web.export.filename")}
           <TextInputV2
+            appearance="large"
             class="w-full"
             value={state.filename}
             onInput={(event) => setState("filename", event.currentTarget.value)}
           />
         </label>
-        <Show when={!content.loading && !content.error}>
+        <Show when={!content.loading && !content.error && content()}>
           <pre
             data-scrollable
             tabIndex={0}
@@ -66,10 +67,7 @@ export function DialogWebExport(props: { load: () => Promise<string>; filename: 
             {content()}
           </pre>
         </Show>
-        <div class="flex gap-2">
-          <ButtonV2 disabled={content.loading || !!content.error || !content()} onClick={download}>
-            {language.t("web.export.download")}
-          </ButtonV2>
+        <div class="web-command-actions">
           <ButtonV2
             variant="outline"
             disabled={content.loading || !!content.error || !content()}
@@ -87,6 +85,9 @@ export function DialogWebExport(props: { load: () => Promise<string>; filename: 
             }}
           >
             {language.t(state.copied ? "web.export.copied" : "web.export.copy")}
+          </ButtonV2>
+          <ButtonV2 variant="contrast" disabled={content.loading || !!content.error || !content()} onClick={download}>
+            {language.t("web.export.download")}
           </ButtonV2>
         </div>
       </div>

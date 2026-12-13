@@ -3,6 +3,7 @@ import { createStore } from "solid-js/store"
 import type { Agent, AgentConfig } from "@stodex-ai/sdk/v2"
 import { useQueryClient } from "@tanstack/solid-query"
 import { Icon } from "@stodex-ai/ui/icon"
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { useSDK } from "@/context/sdk"
 import { useServerSDK } from "@/context/server-sdk"
 import { useServerSync } from "@/context/server-sync"
@@ -12,8 +13,10 @@ import { useLanguage } from "@/context/language"
 import { normalizeAgentList } from "@/context/global-sync/utils"
 import { loadAgentsQuery } from "@/context/global-sync/bootstrap"
 import { pathKey } from "@/utils/path-key"
-import { Persist, persisted } from "@/utils/persist"
-import { agentCharacter, agentCharacters, agentCharacterColors, type AgentCharacter } from "@/utils/agent-character"
+import { webAgentDisplay } from "@/utils/web-agent-display"
+import { pluginMark } from "./plugin-market/catalog"
+import { Tile } from "./plugin-market/tile"
+import "./settings-v2/resource-library.css"
 import "./dialog-web-agent-manager.css"
 
 const staticNames = ["intake", "architect", "scheduler", "worker", "reviewer"]
@@ -57,10 +60,6 @@ export default function WebAgentManager(props: { userDirectory?: string; onClose
   const language = useLanguage()
   const agentQuery = loadAgentsQuery(sdk.scope, pathKey(sdk.directory), sdk.client)
   const cachedAgents = queries.getQueryData(agentQuery.queryKey) ?? project?.sync.data.agent ?? []
-  const [appearances, setAppearances, , appearancesReady] = persisted(
-    Persist.serverGlobal(sdk.scope, "agent-characters"),
-    createStore<{ roles: Record<string, { portrait: AgentCharacter; color: string } | undefined> }>({ roles: {} }),
-  )
   const [state, setState] = createStore({
     page: "list" as Page,
     selected: "",
@@ -73,8 +72,6 @@ export default function WebAgentManager(props: { userDirectory?: string; onClose
     description: "",
     prompt: "",
     model: "inherit",
-    portrait: "buddy" as AgentCharacter,
-    color: agentCharacterColors[0],
     alive: true,
   })
   let content: HTMLDivElement | undefined
@@ -85,9 +82,10 @@ export default function WebAgentManager(props: { userDirectory?: string; onClose
   createEffect<Page | undefined>((previous) => {
     const page = state.page
     state.loading
-    appearancesReady()
     queueMicrotask(() => {
       if (!state.alive || state.page !== page) return
+      // A catalog refresh must not move focus away from the control being used.
+      if (page === previous && panel.contains(document.activeElement)) return
       if (page !== previous) panel.scrollTop = 0
       if (page === "menu") {
         const target = previous === "model" ? modelButton : previous === "edit" ? editButton : backButton
@@ -112,6 +110,8 @@ export default function WebAgentManager(props: { userDirectory?: string; onClose
     state.catalog.filter((agent) => !["main", "build", "statusline-setup"].includes(agent.name)
       && !(agent.native && ["compaction", "title", "summary"].includes(agent.name))),
   )
+  const wrapName = (agent: Parameters<typeof displayName>[0]) =>
+    displayName(agent).split(/(?<=[_-])/).map((part) => <>{part}<wbr /></>)
   const selected = createMemo(() => agents().find((agent) => agent.name === state.selected))
   const models = createMemo(() => project ? project.local.model.list() : serverSync.data.provider.connected.flatMap(id => {
     const provider = serverSync.data.provider.all.get(id)
@@ -120,19 +120,13 @@ export default function WebAgentManager(props: { userDirectory?: string; onClose
   const displayName = (agent: Agent) => {
     const entry = agent.native ? characterLabels[agent.name as keyof typeof characterLabels] : undefined
     if (entry) return language.t(entry.name)
-    return Object.hasOwn(displayNames, agent.name) ? displayNames[agent.name] : agent.name
+    const display = webAgentDisplay(agent.name)
+    if (display.key) return language.t(display.key)
+    return Object.hasOwn(displayNames, agent.name) ? displayNames[agent.name] : display.name
   }
   const description = (agent: Agent) => {
     const entry = agent.native ? characterLabels[agent.name as keyof typeof characterLabels] : undefined
     return entry ? language.t(entry.description) : agent.description
-  }
-  const appearance = (name: string) => {
-    const saved = Object.hasOwn(appearances.roles, name) ? appearances.roles[name] : undefined
-    const portrait = agentCharacter(name, saved?.portrait)
-    return {
-      ...agentCharacters[portrait],
-      pale: saved && agentCharacterColors.includes(saved.color) ? saved.color : agentCharacters[portrait].pale,
-    }
   }
   const startCreate = () => {
     setState({
@@ -140,10 +134,14 @@ export default function WebAgentManager(props: { userDirectory?: string; onClose
       description: "",
       prompt: "",
       model: "inherit",
-      portrait: "buddy",
-      color: agentCharacterColors[0],
     })
     go("name")
+  }
+  const memoryLabel = (scope: string) => {
+    if (scope === "project") return language.t("web.skills.source.project")
+    if (scope === "user") return language.t("context.breakdown.user")
+    if (scope === "local") return language.t("session.new.workspace.triggerLocal")
+    return scope
   }
   const label = (agent: Agent) => {
     if (!agent.model) {
@@ -197,8 +195,6 @@ export default function WebAgentManager(props: { userDirectory?: string; onClose
     await (projectModel ? sdk.client.config.update(body, options) : server.client.global.config.update(body, options))
       .then(refresh)
       .then(() => {
-        if (["memory", "create-model", "edit"].includes(state.page))
-          setAppearances("roles", name, { portrait: state.portrait, color: state.color })
         if (state.alive) setState({ selected: name, page: "menu" })
       })
       .catch((error: unknown) => {
@@ -225,11 +221,21 @@ export default function WebAgentManager(props: { userDirectory?: string; onClose
     if ((project?.sync.data.config ?? serverSync.data.config).autoMemoryEnabled === false) return void create()
     go("memory")
   }
+  const visibleAgents = createMemo(() => agents().filter(agent =>
+    [displayName(agent), description(agent), agent.name].some(value => value?.toLowerCase().includes(state.query.trim().toLowerCase())),
+  ))
   const groups = createMemo(() => [
+    {
+      kind: "custom",
+      title: language.t("web.agents.manager.personal"),
+      items: visibleAgents()
+        .filter((agent) => !agent.native && !staticNames.includes(agent.name))
+        .toSorted((a, b) => a.name.localeCompare(b.name)),
+    },
     {
       kind: "builtin",
       title: language.t("web.agents.manager.builtin"),
-      items: agents()
+      items: visibleAgents()
         .filter((agent) => agent.native && !staticNames.includes(agent.name))
         .toSorted(
           (a, b) =>
@@ -238,16 +244,9 @@ export default function WebAgentManager(props: { userDirectory?: string; onClose
         ),
     },
     {
-      kind: "custom",
-      title: language.t("web.agents.manager.personal"),
-      items: agents()
-        .filter((agent) => !agent.native && !staticNames.includes(agent.name))
-        .toSorted((a, b) => a.name.localeCompare(b.name)),
-    },
-    {
       kind: "static",
       title: language.t("web.agents.manager.static"),
-      items: agents()
+      items: visibleAgents()
         .filter((agent) => staticNames.includes(agent.name))
         .toSorted((a, b) => staticNames.indexOf(a.name) - staticNames.indexOf(b.name)),
     },
@@ -274,40 +273,6 @@ export default function WebAgentManager(props: { userDirectory?: string; onClose
     }
     go(page === "name" ? "description" : page === "description" ? "prompt" : "create-model")
   }
-  const CharacterPicker = () => (
-    <fieldset class="agent-character-picker" disabled={state.saving}>
-      <legend>{language.t("web.agents.character.choose")}</legend>
-      <div class="agent-character-options">
-        <For each={Object.entries(agentCharacters)}>
-          {([key, character]) => (
-            <button
-              type="button"
-              data-character={key}
-              aria-label={language.t("web.agents.character.portrait", { name: key })}
-              aria-pressed={state.portrait === key}
-              onClick={() => setState({ portrait: key as AgentCharacter, color: character.pale })}
-            >
-              <img src={character.image} alt="" width="72" height="80" />
-            </button>
-          )}
-        </For>
-      </div>
-      <div class="agent-character-colors" role="group" aria-label={language.t("web.agents.character.background")}>
-        <For each={agentCharacterColors}>
-          {(color, index) => (
-            <button
-              type="button"
-              data-character-color={color}
-              aria-label={language.t("web.agents.character.color", { count: index() + 1 })}
-              aria-pressed={state.color === color}
-              style={{ "--swatch": color }}
-              onClick={() => setState("color", color)}
-            />
-          )}
-        </For>
-      </div>
-    </fieldset>
-  )
   return (
     <section
       ref={panel}
@@ -336,11 +301,11 @@ export default function WebAgentManager(props: { userDirectory?: string; onClose
       <div
         ref={content}
         tabindex={-1}
-        class="web-agent-manager"
+        class="web-agent-manager resource-library"
         data-component="web-agent-manager"
         data-scope={project ? "project" : "user"}
         data-page={state.page}
-        data-loading={state.loading || !appearancesReady()}
+        data-loading={state.loading}
         onKeyDown={(event) => {
           if ((event.key === "ArrowDown" || event.key === "ArrowUp") && event.target instanceof HTMLButtonElement) {
             const buttons = Array.from(content?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])
@@ -368,82 +333,74 @@ export default function WebAgentManager(props: { userDirectory?: string; onClose
         <Show when={state.error}>
           <p role="alert">{state.error}</p>
         </Show>
-        <div class="web-agent-manager-content" aria-busy={state.saving || state.loading || !appearancesReady()}>
+        <div class="web-agent-manager-content" aria-busy={state.saving || state.loading}>
           <Show when={state.page === "list"}>
-            <button
-              class="web-agent-manager-primary"
-              autofocus
-              disabled={state.loading || !appearancesReady()}
-              onClick={startCreate}
-            >
-              <Icon name="plus-small" size="small" />
-              {language.t("web.agents.manager.create")}
-            </button>
-            <Show when={state.loading || !appearancesReady()}>
-              <section class="agent-directory-loading" aria-label={language.t("common.loading")}>
-                <span class="sr-only" role="status">
-                  {language.t("common.loading")}
-                </span>
-                <div class="agent-directory" aria-hidden="true">
-                  <For each={[0, 1, 2, 3]}>
-                    {() => (
-                      <div class="agent-character-placeholder">
-                        <span />
-                        <span />
-                      </div>
-                    )}
-                  </For>
-                </div>
-              </section>
+            <div class="resource-toolbar">
+              <div>
+                <button class="resource-primary" autofocus disabled={state.loading} onClick={startCreate}>
+                  <InterfaceIcon name="plus" />
+                  {language.t("web.agents.manager.create")}
+                </button>
+                <span class="resource-total">{language.t("web.agents.manager.title")} {agents().length}</span>
+              </div>
+              <label class="resource-search">
+                <InterfaceIcon name="search" />
+                <input
+                  type="search"
+                  aria-label={language.t("web.agents.manager.search")}
+                  placeholder={language.t("web.agents.manager.search")}
+                  value={state.query}
+                  onInput={(event) => setState("query", event.currentTarget.value)}
+                />
+              </label>
+            </div>
+            <Show when={state.loading}>
+              <div class="resource-empty agent-directory-loading" role="status">
+                {language.t("common.loading")}
+              </div>
             </Show>
-            <For each={state.loading || !appearancesReady() ? [] : groups()}>
+            <Show when={!state.loading && state.query && !groups().some(group => group.items.length)}>
+              <div class="resource-empty" role="status">{language.t("web.agents.manager.searchEmpty")}</div>
+            </Show>
+            <For each={state.loading ? [] : groups()}>
               {(group) => (
-                <Show when={group.items.length || group.kind === "custom"}>
-                  <section data-agent-group={group.kind}>
-                    <h3>{group.title}</h3>
+                <Show when={group.items.length || (group.kind === "custom" && !state.query)}>
+                  <section class="resource-group" data-agent-group={group.kind}>
+                    <h2>{group.title} <small>{group.items.length}</small></h2>
                     <Show when={group.kind === "custom" && !group.items.length}>
-                      <div class="agent-character-empty">
-                        <button onClick={startCreate} aria-label={language.t("web.agents.character.addPartner")}>
-                          <Icon name="plus-small" />
-                        </button>
+                      <div class="resource-empty">
                         <p class="web-agent-manager-empty">{language.t("web.agents.manager.personalEmpty")}</p>
                       </div>
                     </Show>
-                    <div class="agent-directory">
+                    <div class="resource-rows agent-directory">
                       <For each={group.items}>
                         {(agent) => (
-                          <button
-                            class="agent-character-card"
-                            data-agent-name={agent.name}
-                            style={{
-                              "--role-accent": appearance(agent.name).accent,
-                              "--role-pale": appearance(agent.name).pale,
-                            }}
-                            onClick={() => {
-                              setState("selected", agent.name)
-                              go("menu")
-                            }}
-                          >
-                            <span class="web-agent-manager-summary">
-                              <strong>{displayName(agent)}</strong>
-                              <Show when={description(agent)}>
-                                <small title={agent.description}>{description(agent)}</small>
-                              </Show>
-                              <span class="agent-card-open">
-                                {language.t("web.agents.character.learnMore")}
-                                <Icon name="chevron-right" size="small" />
+                          <div class="resource-row">
+                            <button
+                              class="resource-summary"
+                              data-agent-name={agent.name}
+                              onClick={() => {
+                                setState("selected", agent.name)
+                                go("menu")
+                              }}
+                            >
+                              <span class="resource-mark">
+                                <Tile item={agent.native
+                                  ? { icon: "package", color: "slate", letters: "S" }
+                                  : pluginMark(webAgentDisplay(agent.name).namespace ?? agent.name)} />
                               </span>
-                            </span>
-                            <span class="agent-character-art" aria-hidden="true">
-                              <img
-                                src={appearance(agent.name).image}
-                                alt=""
-                                width="180"
-                                height="200"
-                                decoding="async"
-                              />
-                            </span>
-                          </button>
+                              <span class="resource-text">
+                                <span>
+                                  <strong title={displayName(agent)}>{wrapName(agent)}</strong>
+                                  <small>{label(agent)} · {language.t(agent.model
+                                    ? "web.agents.character.selectedModel"
+                                    : "web.agents.manager.inherited")}</small>
+                                </span>
+                                <span title={description(agent)}>{description(agent) || language.t("web.agents.manager.standardPrompt")}</span>
+                              </span>
+                              <InterfaceIcon name="chevron-right" />
+                            </button>
+                          </div>
                         )}
                       </For>
                     </div>
@@ -454,52 +411,22 @@ export default function WebAgentManager(props: { userDirectory?: string; onClose
           </Show>
           <Show when={state.page === "menu" && selected()}>
             {(agent) => (
-              <div
-                class="agent-detail-overview"
-                style={{
-                  "--role-accent": appearance(agent().name).accent,
-                  "--role-pale": appearance(agent().name).pale,
-                }}
-              >
-                <header class="agent-detail-hero">
-                  <div class="agent-detail-identity">
-                    <small>
-                      {language.t(
-                        staticNames.includes(agent().name)
-                          ? "web.agents.character.staticRole"
-                          : agent().native
-                            ? "web.agents.character.builtinRole"
-                            : "web.agents.character.customRole",
-                      )}
-                    </small>
-                    <h1>{displayName(agent())}</h1>
-                    <Show when={displayName(agent()) !== (displayNames[agent().name] ?? agent().name)}>
-                      <span class="agent-detail-id" lang="en">
-                        {displayNames[agent().name] ?? agent().name}
-                      </span>
-                    </Show>
-                    <Show when={description(agent())}>
-                      <p class="agent-detail-description">{description(agent())}</p>
-                    </Show>
-                  </div>
-                  <div class="agent-detail-illustration" aria-hidden="true">
-                    <svg
-                      class="agent-detail-contours"
-                      viewBox="0 0 400 290"
-                      preserveAspectRatio="xMidYMid slice"
-                      fill="none"
-                      stroke="currentColor"
-                    >
-                      <path d="M110 -30C160 32 102 68 147 95S232 99 215 167 277 256 338 235 398 251 450 279" />
-                      <path d="M129 -30C180 37 120 61 162 82S254 91 236 165 280 234 338 217 409 240 450 259" />
-                      <path d="M150 -30C199 36 141 57 181 70S278 86 256 160 286 212 339 200 412 221 450 239" />
-                      <path d="M174 -30C222 42 166 50 199 59S301 79 275 157 296 190 344 184 411 202 450 218" />
-                    </svg>
-                    <img src={appearance(agent().name).image} alt="" width="250" height="285" />
-                  </div>
+              <div class="agent-detail-overview">
+                <header class="agent-detail-identity">
+                  <small>{language.t(
+                    staticNames.includes(agent().name)
+                      ? "web.agents.character.staticRole"
+                      : agent().native
+                        ? "web.agents.character.builtinRole"
+                        : "web.agents.character.customRole",
+                  )}</small>
+                  <h1>{wrapName(agent())}</h1>
+                  <Show when={description(agent())}>
+                    <p class="agent-detail-description">{description(agent())}</p>
+                  </Show>
                 </header>
                 <div class="agent-detail-sections">
-                  <section class="agent-detail-instructions">
+                  <section class="resource-group agent-detail-instructions">
                     <h2>{language.t("web.agents.character.instructions")}</h2>
                     <Show
                       when={agent().native && characterTasks[agent().name as keyof typeof characterTasks]}
@@ -510,16 +437,15 @@ export default function WebAgentManager(props: { userDirectory?: string; onClose
                       }
                     >
                       {(tasks) => (
-                        <ul class="agent-detail-tasks">
+                        <ul class="resource-rows agent-detail-tasks">
                           <For each={tasks()}>
-                            {(key, index) => (
-                              <li>
-                                <span class="agent-detail-task-icon" aria-hidden="true">
-                                  <Icon name={index() === 0 ? "magnifying-glass" : "bullet-list"} size="small" />
-                                </span>
-                                <div>
-                                  <strong>{language.t(key)}</strong>
-                                  <p>{language.t(`${key}Description`)}</p>
+                            {(key) => (
+                              <li class="resource-row">
+                                <div class="resource-summary">
+                                  <div class="resource-text">
+                                    <span><strong>{language.t(key)}</strong></span>
+                                    <span>{language.t(`${key}Description`)}</span>
+                                  </div>
                                 </div>
                               </li>
                             )}
@@ -528,51 +454,50 @@ export default function WebAgentManager(props: { userDirectory?: string; onClose
                       )}
                     </Show>
                   </section>
-                  <section class="agent-detail-model">
+                  <section class="resource-group agent-detail-model">
                     <h2>{language.t("web.agents.manager.current")}</h2>
-                    <p class="agent-detail-model-name">
-                      <Icon name="models" size="small" />
-                      {label(agent())}
-                    </p>
-                    <p class="agent-detail-model-source">
-                      {language.t(
-                        agent().model ? "web.agents.character.selectedModel" : "web.agents.manager.inherited",
-                      )}
-                    </p>
-                    <button ref={modelButton} type="button" onClick={() => go("model")}>
-                      {language.t("web.agents.manager.editModel")}
-                    </button>
-                    <Show when={agent().memory}>
+                    <div class="resource-rows">
+                      <div class="resource-summary agent-detail-model-row">
+                        <div class="resource-text">
+                          <span class="agent-detail-model-name"><strong>{label(agent())}</strong></span>
+                          <span class="agent-detail-model-source">{language.t(
+                            agent().model ? "web.agents.character.selectedModel" : "web.agents.manager.inherited",
+                          )}</span>
+                        </div>
+                        <button class="resource-button" ref={modelButton} type="button" onClick={() => go("model")}>
+                          {language.t("web.agents.manager.editModel")}
+                        </button>
+                      </div>
+                    </div>
+                    <Show when={agent().memory}>{scope =>
                       <p class="agent-detail-memory">
-                        {language.t("web.agents.character.memoryScope")} · {agent().memory}
+                        {language.t("web.agents.character.memoryScope")} · {memoryLabel(scope())}
                       </p>
-                    </Show>
+                    }</Show>
                   </section>
                 </div>
                 <Show when={!agent().native && !staticNames.includes(agent().name)}>
                   <button
-                    class="agent-detail-edit"
+                    class="resource-button agent-detail-edit"
                     ref={editButton}
                     type="button"
                     onClick={() => {
                       setState({
                         description: agent().description ?? "",
                         prompt: agent().prompt ?? "",
-                        portrait: agentCharacter(agent().name, appearances.roles[agent().name]?.portrait),
-                        color: appearance(agent().name).pale,
                       })
                       go("edit")
                     }}
                   >
                     <Icon name="edit" size="small" />
-                    {language.t("web.agents.character.editRole")}
+                    {language.t("web.agents.manager.editDefinition")}
                   </button>
                 </Show>
               </div>
             )}
           </Show>
           <Show when={state.page === "edit" && selected()}>
-            <form
+            <form class="resource-form"
               onSubmit={(event) => {
                 event.preventDefault()
                 if (!state.description.trim() || !state.prompt.trim())
@@ -580,12 +505,6 @@ export default function WebAgentManager(props: { userDirectory?: string; onClose
                 void save(state.selected, { description: state.description.trim(), prompt: state.prompt.trim() })
               }}
             >
-              <div class="agent-edit-appearance">
-                <div class="agent-edit-preview" style={{ "--role-pale": state.color }}>
-                  <img src={agentCharacters[state.portrait].image} alt="" width="160" height="180" />
-                </div>
-                <CharacterPicker />
-              </div>
               <label for="agent-edit-use">{language.t("web.agents.manager.description")}</label>
               <textarea
                 id="agent-edit-use"
@@ -602,13 +521,13 @@ export default function WebAgentManager(props: { userDirectory?: string; onClose
                 disabled={state.saving}
                 onInput={(event) => setState("prompt", event.currentTarget.value)}
               />
-              <button class="web-agent-manager-primary" disabled={state.saving} type="submit">
+              <button class="resource-primary" disabled={state.saving} type="submit">
                 {language.t("common.save")}
               </button>
             </form>
           </Show>
           <Show when={["name", "description", "prompt"].includes(state.page)}>
-            <form
+            <form class="resource-form"
               onSubmit={(event) => {
                 event.preventDefault()
                 submitField()
@@ -640,22 +559,19 @@ export default function WebAgentManager(props: { userDirectory?: string; onClose
                   onInput={(event) => setState("prompt", event.currentTarget.value)}
                 />
               </Show>
-              <Show when={state.page === "name"}>
-                <CharacterPicker />
-              </Show>
-              <button class="web-agent-manager-primary" type="submit">
+              <button class="resource-primary" type="submit">
                 {language.t("web.agents.manager.continue")}
               </button>
             </form>
           </Show>
           <Show when={state.page === "model" || state.page === "create-model"}>
-            <input
+            <input class="agent-model-search"
               aria-label={language.t("dialog.model.search.placeholder")}
               placeholder={language.t("dialog.model.search.placeholder")}
               value={state.query}
               onInput={(event) => setState("query", event.currentTarget.value)}
             />
-            <button disabled={state.saving} onClick={() => chooseModel("inherit")}>
+            <button class="resource-choice" disabled={state.saving} onClick={() => chooseModel("inherit")}>
               {language.t("web.agents.manager.inherit")}
             </button>
             <For
@@ -664,7 +580,7 @@ export default function WebAgentManager(props: { userDirectory?: string; onClose
               )}
             >
               {(model) => (
-                <button disabled={state.saving} onClick={() => chooseModel(`${model.provider.id}/${model.id}`)}>
+                <button class="resource-choice" disabled={state.saving} onClick={() => chooseModel(`${model.provider.id}/${model.id}`)}>
                   <span>{model.name}</span>
                   <span class="web-agent-manager-model">{model.provider.name}</span>
                 </button>
@@ -673,16 +589,16 @@ export default function WebAgentManager(props: { userDirectory?: string; onClose
           </Show>
           <Show when={state.page === "memory"}>
             <p>{language.t("web.agents.manager.memory")}</p>
-            <button disabled={state.saving} onClick={() => void create("project")}>
+            <button class="resource-choice" disabled={state.saving} onClick={() => void create("project")}>
               {language.t("web.agents.manager.memoryProject")}
             </button>
-            <button disabled={state.saving} onClick={() => void create()}>
+            <button class="resource-choice" disabled={state.saving} onClick={() => void create()}>
               {language.t("web.agents.manager.memoryNone")}
             </button>
-            <button disabled={state.saving} onClick={() => void create("user")}>
+            <button class="resource-choice" disabled={state.saving} onClick={() => void create("user")}>
               {language.t("web.agents.manager.memoryUser")}
             </button>
-            <button disabled={state.saving} onClick={() => void create("local")}>
+            <button class="resource-choice" disabled={state.saving} onClick={() => void create("local")}>
               {language.t("web.agents.manager.memoryLocal")}
             </button>
           </Show>

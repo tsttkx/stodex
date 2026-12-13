@@ -23,7 +23,9 @@ export function LibraryMenu(props: {
           <WorkbenchIcon name="history" size={16} />{t("libraryHistory")}
         </MenuV2.Item>
         <Show when={!props.rootOnly}>
-          <MenuV2.Item disabled={props.disabled} onSelect={() => props.onAction("move")}>{t("libraryMove")}</MenuV2.Item>
+          <MenuV2.Item disabled={props.disabled} onSelect={() => props.onAction("move")}>
+            <WorkbenchIcon name="folder" size={16} />{t("libraryMove")}
+          </MenuV2.Item>
         </Show>
         <MenuV2.Separator />
         <MenuV2.Item disabled={props.disabled} onSelect={() => props.onAction("trash")}>

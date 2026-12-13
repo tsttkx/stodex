@@ -2,6 +2,7 @@ import { For, Show, onCleanup, onMount, type ComponentProps } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Icon } from "@stodex-ai/ui/icon"
 import { useLanguage } from "@/context/language"
+import { WorkbenchIcon } from "./icon"
 import { useWorkbenchText } from "./copy"
 import { libraryInlineMenuStyle, type LibraryInlineMenuPosition } from "./library-inline-menu"
 import "./library-slash-menu.css"
@@ -26,7 +27,7 @@ const groups = [
     label: ["Media", "媒体"],
     commands: [
       { id: "image", label: ["Image", "图像"], icon: "photo", hint: ["Upload an image", "上传图像"] },
-      { id: "video", label: ["Video", "视频"], icon: "review", hint: ["Upload a video", "上传视频"] },
+      { id: "video", label: ["Video", "视频"], glyph: "video", hint: ["Upload a video", "上传视频"] },
       { id: "audio", label: ["Audio", "音频"], icon: "status", hint: ["Upload audio", "上传音频"] },
       { id: "file", label: ["File", "文件"], icon: "open-file", hint: ["Attach a file", "上传文件"] },
     ],
@@ -127,7 +128,7 @@ export function LibrarySlashMenu(props: {
                 onPointerMove={() => set("active", command.id)}
                 onClick={() => props.onSelect(command.id)}>
                 <span class="wb-page-slash-icon" aria-hidden="true">
-                  <Show when={"icon" in command ? command.icon : undefined} fallback={"glyph" in command ? command.glyph : ""}>
+                  <Show when={"icon" in command ? command.icon : undefined} fallback={command.id === "video" ? <WorkbenchIcon name="video" size={16} /> : "glyph" in command ? command.glyph : ""}>
                     {(icon) => <Icon name={icon()} size="small" />}
                   </Show>
                 </span>

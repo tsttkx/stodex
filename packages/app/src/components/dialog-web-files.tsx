@@ -51,7 +51,7 @@ export function DialogWebFiles(props: { sdk: DirectorySDK; sessionID?: string; c
           </ButtonV2>
         </Show>
         <Show when={!state.loading && !state.error}>
-          <Show when={state.files.length} fallback={<p>{language.t("web.files.empty")}</p>}>
+          <Show when={state.files.length} fallback={<p class="web-command-description">{language.t("web.files.empty")}</p>}>
             <ul class="space-y-2">
               <For each={state.files}>
                 {(file) => (

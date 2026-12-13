@@ -35,6 +35,7 @@ const widthGroup = "colgroup[data-page-table-width-group]"
 export function libraryTableOption(table: HTMLTableElement, setting: Setting) {
   const saved = setting.options.find((option) => option.value === table.dataset[setting.key])
   if (saved) return saved
+  if (setting.key === "pageTableColumns" && table.dataset.pageTableWidth === "content") return setting.options[1]
   if (setting.key === "pageTableRowHeader") {
     const cells = Array.from(table.rows.item(0)?.cells ?? [])
     return visibility[cells.length && cells.every((cell) => cell.tagName === "TH" && cell.scope !== "row") ? 1 : 0]
@@ -48,13 +49,18 @@ export function libraryTableOption(table: HTMLTableElement, setting: Setting) {
 export function setLibraryTableOption(table: HTMLTableElement, setting: Setting, value: string) {
   if (!setting.options.some((option) => option.value === value)) return
   if (setting.key === "pageTableColumns") {
-    if (libraryTableOption(table, setting).value !== value) table.dataset[setting.key] = value
+    table.dataset[setting.key] = value
+    // A max-content table ignores fixed layout until given a definite width.
+    if (value === "equal" && table.dataset.pageTableWidth === "content" && distributeLibraryTableColumns(table)) return
     applyColumnWidths(table, [])
     return
   }
   if (libraryTableOption(table, setting).value === value) return
   if (setting.key !== "pageTableRowHeader" && setting.key !== "pageTableColumnHeader") {
     table.dataset[setting.key] = value
+    if (table.dataset.pageTableColumns === "equal" && value === "content" && !table.dataset.pageTableColumnWidths) {
+      distributeLibraryTableColumns(table)
+    }
     return
   }
   // Read both axes before changing the cells from which older tables infer their headers.
@@ -109,7 +115,8 @@ export function insertLibraryTableCells(table: HTMLTableElement, axis: CellAxis,
   }
   if (axis === "column") {
     const widths = columnWidths(table, size.columns)
-    widths.splice(index, 0, ...Array<Width>(count).fill(undefined))
+    const equal = table.dataset.pageTableColumns === "equal" && widths.every((width) => width === widths[0])
+    widths.splice(index, 0, ...Array<Width>(count).fill(equal ? widths[0] : undefined))
     Array.from(table.rows).forEach((row) => {
       Array.from({ length: count }, (_, offset) => insertBlankCell(row, index + offset))
     })
@@ -202,7 +209,12 @@ function setLibraryTableColumnWidth(table: HTMLTableElement, index: number, widt
 }
 
 export function restoreLibraryTableColumnWidths(table: HTMLTableElement) {
-  if (!table.hasAttribute("data-page-table-column-widths")) return
+  if (!table.hasAttribute("data-page-table-column-widths")) {
+    if (table.dataset.pageTableWidth === "content" && table.dataset.pageTableColumns === "equal") {
+      distributeLibraryTableColumns(table)
+    }
+    return
+  }
   const size = libraryTableShape(table)
   if (size.editable) applyColumnWidths(table, columnWidths(table, size.columns))
 }

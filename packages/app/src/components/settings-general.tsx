@@ -592,7 +592,7 @@ export const SettingsGeneral: Component = () => {
           title={language.t("settings.general.row.terminalFont.title")}
           description={language.t("settings.general.row.terminalFont.description")}
         >
-          <div class="w-full sm:w-[220px]">
+          <div class="w-full min-w-0 sm:w-[264px]" title={terminal() || terminalDefault}>
             <TextField
               data-action="settings-terminal-font"
               label={language.t("settings.general.row.terminalFont.title")}

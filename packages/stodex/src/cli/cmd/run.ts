@@ -1839,7 +1839,7 @@ export const RunCommand = effectCmd({
                 v2StepFailed.add(event.properties.assistantMessageID)
                 signalV2Step()
                 error = event.properties.error.message
-                if (!claudeJson && !legacyJsonEvents) UI.error(error)
+                if (!emit("error", { error: event.properties.error }) && !claudeJson) UI.error(error)
                 continue
               }
 
@@ -2092,6 +2092,7 @@ export const RunCommand = effectCmd({
                 if ("data" in props.error && props.error.data && "message" in props.error.data) {
                   err = String(props.error.data.message)
                 }
+                if (error === err) continue
                 error = error ? error + EOL + err : err
                 if (claudeJson) continue
                 if (emit("error", { error: props.error })) continue

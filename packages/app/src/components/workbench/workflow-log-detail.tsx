@@ -10,6 +10,7 @@ import { useSDK } from "@/context/sdk"
 import { useServerSDK } from "@/context/server-sdk"
 import { formatServerError } from "@/utils/server-errors"
 import { writeWebClipboard } from "@/utils/web-copy"
+import { useWorkbenchText } from "./copy"
 import { useWorkflowText } from "./workflow-copy"
 import { WorkflowIcon } from "./workflow-nodes"
 import { mediaResults } from "./workflow-media"
@@ -18,6 +19,22 @@ import { workflowTokenBudget } from "./workflow-run-error"
 import "./workflow-log-detail.css"
 
 const tabs = ["logInput", "logResult", "logDetails", "logTrace"] as const
+
+export function WorkflowLogLoadError(props: { error: unknown; fetching: boolean; retry: () => void }) {
+  const language = useLanguage()
+  const t = useWorkbenchText()
+  return <div class="wb-studio-notice wb-log-load-error" role="alert">
+    <span>{formatServerError(props.error, language.t)}</span>
+    <button type="button" class="wb-secondary" disabled={props.fetching} onClick={props.retry}>{t("retry")}</button>
+  </div>
+}
+
+function currentDetail(run: DynamicWorkflowRunProgress | null | undefined, summary: DynamicWorkflowRunProgress) {
+  if (!run || run.runId !== summary.runId) return
+  if (Number(run.startedAt) < Number(summary.startedAt)) return
+  if (run.startedAt === summary.startedAt && Number(run.updatedAt) < Number(summary.updatedAt)) return
+  return run
+}
 
 export function runDuration(ms: number) {
   return ms < 1000 ? Math.max(0, ms) + " ms" : Number((ms / 1000).toFixed(3)) + " s"
@@ -131,14 +148,18 @@ export function WorkflowLogDetail(props: {
     queryFn: async ({ signal }) => {
       const result = await sdk().client.workbench.runs({ id: props.summary.canvas?.itemID, runId: props.summary.runId }, { signal, throwOnError: true })
       const run = result.data.runs[0]
-      if (run && !signal.aborted) props.onSnapshot(run)
       return run ?? null
     },
     refetchInterval: (q) => props.summary.status === "running" || q.state.data?.status === "running" ? 1000 : false,
-    staleTime: q => q.state.data && q.state.data.status !== "running" ? Infinity : 0,
+    staleTime: q => currentDetail(q.state.data, props.summary) && q.state.data?.status !== "running" ? Infinity : 0,
+    refetchOnMount: true,
     retry: false,
     gcTime: 30_000,
   }))
+  const snapshot = createMemo(() => currentDetail(query.isSuccess || query.isRefetchError ? query.data : undefined, props.summary))
+  // The parent merges this detail into its summary. Notify only when the detail
+  // changes, not when that merge replaces the parent summary object.
+  createEffect(on(snapshot, run => { if (run) props.onSnapshot(run) }))
   // Resume can reuse the run ID. A terminal detail cache must not mask a newer
   // summary, or stop polling while that same run is executing again.
   const revision = createMemo(() => [props.summary.updatedAt, props.summary.status, props.summary.paused,
@@ -156,7 +177,7 @@ export function WorkflowLogDetail(props: {
     })
     onCleanup(stop)
   })
-  const run = () => (query.isSuccess && query.data ? query.data : props.summary)
+  const run = () => snapshot() ?? props.summary
   const started = () => run().nodeTrace?.find((step) => step.kind === "start" && step.scope === "root")
   const output = createMemo(() => run().returnValue === undefined ? undefined : JSON.stringify(run().returnValue, null, 2))
   const empty = () => w(run().status === "running" ? "logPending" : "logNone")
@@ -182,7 +203,7 @@ export function WorkflowLogDetail(props: {
       props.close()
     }
   }}>
-    <header class="wb-log-heading"><h2>{props.title ?? w("logDetail")}</h2>
+    <header class="wb-log-heading"><h2>{props.title ?? w("logDetail")}<Show when={status() === "paused"}> · {w("paused")}</Show></h2>
       {props.controls}
       <button type="button" aria-label={w("logClose")} title={w("logClose")} onClick={props.close}><WorkflowIcon name="close" /></button>
     </header>
@@ -192,7 +213,9 @@ export function WorkflowLogDetail(props: {
         aria-controls={id + "panel"} onClick={() => set("tab", tab)}>{w(tab)}</button>}</For>
     </div>
     {props.children}
-    <Show when={query.isError}><p class="wb-studio-notice" role="alert">{formatServerError(query.error, language.t)}</p></Show>
+    <Show when={query.isError}>
+      <WorkflowLogLoadError error={query.error} fetching={query.isFetching} retry={() => void query.refetch()} />
+    </Show>
     <div class="wb-log-body" data-tab={state.tab} id={id + "panel"} role="tabpanel" aria-labelledby={id + state.tab}>
       <Switch>
         <Match when={state.tab === "logInput"}>
@@ -201,12 +224,12 @@ export function WorkflowLogDetail(props: {
         </Match>
         <Match when={state.tab === "logResult"}>
           <Show when={run().error}>{message => <WorkflowError message={message()} />}</Show>
-          <Show when={run().archive}>{archive => <div class="wb-studio-notice" role="status">
-            <strong>{w(archive().status === "completed" ? "archiveCompleted" : archive().status === "partial" ? "archivePartial" : "archiveFailed")} · {archive().count}</strong>
+          <Show when={run().archive}>{archive => <div class="wb-studio-notice wb-archive-notice" role="status" data-state={archive().status}>
+            <strong><i class="wb-log-status" aria-hidden="true"><Show when={archive().status === "completed"} fallback="!"><WorkflowIcon name="check" /></Show></i>{w(archive().status === "completed" ? "archiveCompleted" : archive().status === "partial" ? "archivePartial" : "archiveFailed")} · {archive().count}</strong>
             <p>{archive().directory}</p><For each={archive().errors}>{error => <p>{error}</p>}</For>
             <Show when={archive().folderID}><button type="button" onClick={() => setSearchParams({ activity: "library", workbenchItem: archive().folderID, workbenchDirectory: undefined, canvasRun: undefined }, { scroll: false })}>{w("openArchivedOutputs")}</button></Show>
           </div>}</Show>
-          <MediaOutput value={run().returnValue} text={output()} title="OUTPUT" empty={empty()} directory={sdk().directory} />
+          <MediaOutput value={run().returnValue} text={output()} title={w("logOutput")} empty={empty()} directory={sdk().directory} />
         </Match>
         <Match when={state.tab === "logDetails"}>
           <dl class="wb-log-summary" data-state={status()}>
@@ -230,7 +253,11 @@ export function WorkflowLogDetail(props: {
           <Show when={run().nodeTrace?.length} fallback={<p class="wb-log-empty">{query.isPending ? "…" : w("logNoTrace")}</p>}>
             <ol class="wb-log-steps"><Index each={run().nodeTrace}>{(entry, index) => {
               const key = () => entry().address ?? String(index)
-              const nodeStatus = () => entry().status === "running" && ["failed", "killed"].includes(run().status) ? "killed" : entry().status
+              const nodeStatus = () => {
+                if (entry().status !== "running") return entry().status
+                if (status() === "paused") return "paused"
+                return ["failed", "killed"].includes(run().status) ? "killed" : entry().status
+              }
               const tokens = () => entry().tokenCount
               const elapsed = () => entry().startedAt === undefined || entry().status === "running"
                 ? undefined : runDuration(Number(entry().time) - Number(entry().startedAt))
@@ -249,7 +276,7 @@ export function WorkflowLogDetail(props: {
                   <Show when={elapsed()}>{duration => <span>{duration()}</span>}</Show>
                 </span>
                 <i class="wb-log-status" data-state={nodeStatus()} aria-label={w(nodeStatus())} title={w(nodeStatus())}>
-                  <Show when={nodeStatus() === "completed"} fallback={<span>{nodeStatus() === "failed" ? "!" : nodeStatus() === "running" ? "·" : "–"}</span>}><WorkflowIcon name="check" /></Show>
+                  <Show when={nodeStatus() === "completed"} fallback={<span>{nodeStatus() === "failed" ? "!" : nodeStatus() === "paused" ? "Ⅱ" : nodeStatus() === "running" ? "·" : "–"}</span>}><WorkflowIcon name="check" /></Show>
                 </i>
               </button>
               <DisclosurePanel open={!!state.open[key()]} id={id + "step" + index}><div class="wb-log-step-values">

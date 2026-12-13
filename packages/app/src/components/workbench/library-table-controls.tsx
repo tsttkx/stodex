@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import { Icon } from "@stodex-ai/ui/icon"
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { MenuV2 } from "@stodex-ai/ui/v2/menu-v2"
 import { useWorkbenchText } from "./copy"
 import { WorkbenchIcon } from "./icon"
@@ -50,11 +51,14 @@ export default function LibraryTableControls(props: Omit<Parameters<typeof Libra
     return cell?.parentElement instanceof HTMLTableRowElement ? cell.parentElement.rowIndex : 0
   }
   const length = (axis: "row" | "column") => axis === "row" ? shape().rows : shape().columns
+  let changed: "row" | "column" | undefined
   const run = (axis: "row" | "column", action: (index: number) => boolean, destination?: number) => {
     const index = cellIndex(axis)
     const row = axis === "row" ? destination ?? index : cellIndex("row")
     const column = axis === "column" ? destination ?? index : cellIndex("column")
-    if (action(index)) props.onMutation(row, column)
+    if (!action(index)) return
+    if (props.open === axis) changed = axis
+    props.onMutation(row, column)
   }
   const isVisible = (x: number, y: number, clip: DOMRect) => x >= clip.left + 4 && y >= clip.top + 5 && x <= clip.right - 4 && y <= clip.bottom - 5
   const changeOpen = (kind: LibraryTableMenuKind, open: boolean) => {
@@ -64,12 +68,23 @@ export default function LibraryTableControls(props: Omit<Parameters<typeof Libra
   const axisMenu = (axis: "row" | "column", x: () => number, y: () => number) => {
     const row = axis === "row"
     const index = () => cellIndex(axis)
+    let trigger: HTMLButtonElement | undefined
     return <div class="wb-page-table-control" data-table-control={axis} style={{ left: `${x()}px`, top: `${y()}px` }}>
       <MenuV2 modal={false} placement={row ? "left-start" : "bottom-start"} gutter={5} open={props.open === axis}
         onOpenChange={(open) => changeOpen(axis, open)}>
-        <MenuV2.Trigger aria-label={t(row ? "libraryTableRowActions" : "libraryTableColumnActions")} />
+        <MenuV2.Trigger ref={trigger} aria-label={t(row ? "libraryTableRowActions" : "libraryTableColumnActions")} />
         <MenuV2.Portal>
-          <MenuV2.Content class="web-file-actions-menu wb-library-menu wb-table-axis-menu">
+          <MenuV2.Content class="web-file-actions-menu wb-library-menu wb-table-axis-menu"
+            onCloseAutoFocus={() => {
+              if (changed !== axis) return
+              changed = undefined
+              const cell = props.cell
+              // The dropdown restores its trigger after this callback, even for a moved cell.
+              queueMicrotask(() => {
+                if (document.activeElement !== trigger || props.open || !cell?.isConnected || cell !== props.cell) return
+                cell.closest<HTMLElement>('[contenteditable="true"]')?.focus({ preventScroll: true })
+              })
+            }}>
             <MenuV2.Item onSelect={() => run(axis, (i) => insertLibraryTableCells(props.table, axis, i), index() + 1)}>
               <Icon name="plus-small" size="small" />{t(row ? "libraryTableRowAbove" : "libraryTableColumnBefore")}
             </MenuV2.Item>
@@ -88,9 +103,11 @@ export default function LibraryTableControls(props: Omit<Parameters<typeof Libra
             </MenuV2.Item>
             <Show when={!row}>
               <MenuV2.Separator />
-              <MenuV2.Item onSelect={() => run(axis, (i) => fitLibraryTableColumn(props.table, i))}>{t("libraryTableColumnFit")}</MenuV2.Item>
+              <MenuV2.Item onSelect={() => run(axis, (i) => fitLibraryTableColumn(props.table, i))}>
+                <InterfaceIcon name="columns-2" size={15} />{t("libraryTableColumnFit")}</MenuV2.Item>
               <MenuV2.Item disabled={props.columns.length < 2}
-                onSelect={() => run(axis, () => distributeLibraryTableColumns(props.table, props.columns))}>{t("libraryTableColumnDistribute")}</MenuV2.Item>
+                onSelect={() => run(axis, () => distributeLibraryTableColumns(props.table, props.columns))}>
+                <InterfaceIcon name="columns-3" size={15} />{t("libraryTableColumnDistribute")}</MenuV2.Item>
             </Show>
             <MenuV2.Separator />
             <MenuV2.Item class="wb-table-delete" disabled={length(axis) <= 1}

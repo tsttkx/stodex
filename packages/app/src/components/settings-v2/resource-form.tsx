@@ -1,4 +1,4 @@
-import { For, Show, createSignal } from "solid-js"
+import { For, Show, createSignal, onCleanup } from "solid-js"
 import { createStore } from "solid-js/store"
 import type { StodexClient } from "@stodex-ai/sdk/v2/client"
 import { Schema } from "effect"
@@ -9,9 +9,9 @@ import { useLanguage } from "@/context/language"
 import { usePlatform } from "@/context/platform"
 import { formatServerError } from "@/utils/server-errors"
 import { webHookEvents, type WebHook } from "@/utils/web-hooks"
+import { confirmMcpResources, type Resource } from "./mcp-confirmation"
 
 export type ResourceKind = "mcp" | "skill" | "command" | "hook"
-type Resource = NonNullable<NonNullable<Parameters<StodexClient["plugin"]["createResources"]>[0]>["resources"]>[number]
 const events = Object.keys(webHookEvents) as WebHook["event"][]
 export function ResourceForm(props: {
   kind: ResourceKind
@@ -40,6 +40,12 @@ export function ResourceForm(props: {
   })
   const [error, setError] = createSignal("")
   const [busy, setBusy] = createSignal(false)
+  const [checking, setChecking] = createSignal(false)
+  const [stored, setStored] = createSignal(false)
+  let closed = false
+  onCleanup(() => {
+    closed = true
+  })
   let file!: HTMLInputElement
   const pickDirectory = async () => {
     if (platform.platform !== "desktop") return
@@ -118,19 +124,40 @@ export function ResourceForm(props: {
   }
   const save = async (event: SubmitEvent) => {
     event.preventDefault()
-    if (busy()) return
+    const signal = props.signal
+    if (busy() || stored() || !props.directory || signal.aborted) return
+    const client = props.client
+    const scope = props.scope
+    const directory = props.directory
+    const active = () =>
+      !closed && !signal.aborted && props.signal === signal && props.scope === scope && props.directory === directory
     setBusy(true)
     setError("")
     try {
-      await props.client.plugin.createResources(
-        { scope: props.scope, resources: inputs() },
-        { signal: props.signal, throwOnError: true },
-      )
-      if (!props.signal.aborted) props.saved()
+      const resources = inputs()
+      await client.plugin.createResources({ scope, resources }, { signal, throwOnError: true }).catch(async (e: unknown) => {
+        if (!active()) return
+        if (!resources.every(row => row.kind === "mcp") ||
+          !(e instanceof Error && (e instanceof TypeError || ["AbortError", "TimeoutError", "NetworkError"].includes(e.name) ||
+            /signal is aborted|failed to fetch|network error|timed? ?out/i.test(e.message)))) throw e
+        setChecking(true)
+        const status = await confirmMcpResources(client, scope, resources, signal).catch(() => "unknown")
+        if (!active()) return
+        if (status === "confirmed") return
+        if (status === "unverified" && scope === "global") {
+          setStored(true)
+          throw new Error(l("配置已保存，连接状态尚未确认。请返回列表查看，无需重复创建。", "Configuration saved. Check connection status in the list instead of creating it again."))
+        }
+        throw new Error(l("连接中断，暂时无法确认保存结果。请先返回列表刷新，确认没有同名服务器后再试。", "Connection interrupted. Refresh the list and check for an existing server before retrying."))
+      })
+      if (active()) props.saved()
     } catch (e) {
-      if (!props.signal.aborted) setError(e instanceof Error ? e.message : formatServerError(e))
+      if (active()) setError(e instanceof Error ? e.message : formatServerError(e))
     } finally {
-      if (!props.signal.aborted) setBusy(false)
+      if (!closed) {
+        setChecking(false)
+        setBusy(false)
+      }
     }
   }
   const Choice = <T extends string>(p: {
@@ -301,9 +328,11 @@ export function ResourceForm(props: {
         <button class="resource-button" type="button" onClick={props.close}>
           {l("取消", "Cancel")}
         </button>
-        <button disabled={busy() || !form.body.trim()} class="resource-primary">
-          {busy() ? l("正在保存…", "Saving…") : props.importing ? l("导入", "Import") : l("创建", "Create")}
-        </button>
+        <Show when={!stored()} fallback={<button type="button" class="resource-primary" onClick={props.saved}>{l("返回列表", "Back to list")}</button>}>
+          <button disabled={busy() || !props.directory || !form.body.trim()} class="resource-primary">
+            {checking() ? l("正在核对…", "Checking…") : busy() ? l("正在保存…", "Saving…") : props.importing ? l("导入", "Import") : l("创建", "Create")}
+          </button>
+        </Show>
       </footer>
     </form>
   )

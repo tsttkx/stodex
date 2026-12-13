@@ -97,7 +97,7 @@ export function DialogWebTag(props: {
   return (
     <WebCommandDialog title={language.t(state.confirm ? "web.tag.removeTitle" : "web.tag.title")}>
       <div ref={content} data-component="web-tag" class="flex flex-col gap-4">
-        <p>
+        <p class="web-command-description">
           {language.t("web.tag.current")}: {state.tag ? `#${state.tag}` : language.t("web.tag.empty")}
         </p>
         <Show
@@ -113,6 +113,7 @@ export function DialogWebTag(props: {
               <label class="flex flex-col gap-2">
                 {language.t("web.tag.input")}
                 <TextInputV2
+                  appearance="large"
                   autofocus
                   value={state.name}
                   disabled={state.busy}
@@ -120,14 +121,16 @@ export function DialogWebTag(props: {
                   onInput={(event) => setState("name", event.currentTarget.value)}
                 />
               </label>
-              <ButtonV2 type="submit" disabled={state.busy}>
-                {state.busy ? <WebLoading /> : language.t("web.tag.save")}
-              </ButtonV2>
+              <div class="web-command-actions">
+                <ButtonV2 variant="contrast" type="submit" disabled={state.busy}>
+                  {state.busy ? <WebLoading /> : language.t("web.tag.save")}
+                </ButtonV2>
+              </div>
             </form>
           }
         >
           <p>{language.t("web.tag.removeDescription")}</p>
-          <div class="flex gap-2">
+          <div class="web-command-actions">
             <ButtonV2 disabled={state.busy} onClick={() => void apply(true)}>
               {state.busy ? <WebLoading /> : language.t("web.tag.remove")}
             </ButtonV2>

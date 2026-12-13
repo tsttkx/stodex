@@ -535,7 +535,7 @@ export function ModelSelectorPopoverV2(props: {
                                 }}
                                 onSelect={() => selectModel(item)}
                               >
-                                <span class="web-model-name min-w-0 truncate">{item.name}</span>
+                                <span class="web-model-name min-w-0 truncate" title={item.name}>{item.name}</span>
                                 <Show when={isFree(item.provider.id, item.cost)}>
                                   <TagV2 class="shrink-0">{language.t("model.tag.free")}</TagV2>
                                 </Show>

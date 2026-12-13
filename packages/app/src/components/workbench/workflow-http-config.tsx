@@ -88,7 +88,7 @@ export function WorkflowHttpConfig(props: {
           </Show>
         </div></Show>
         <Show when={local.open === "curl"}><div class="wb-http-expanded">
-          <textarea aria-label={w("httpCurl")} spellcheck={false} class="wb-code-input" value={local.curl}
+          <textarea aria-label={w("httpCurl")} spellcheck={false} class="wb-http-source" rows={4} value={local.curl}
             placeholder={`curl -X POST 'https://example.com/v1/items'`}
             onInput={(event) => setLocal({ curl: event.currentTarget.value, invalid: false })} />
           <Show when={local.invalid}><p class="wb-help" data-error="true" role="alert">{w("httpBadCurl")}</p></Show>
@@ -116,7 +116,7 @@ export function WorkflowHttpConfig(props: {
           {rows(() => body().fields ?? [], (fields) => change({ body: { ...body(), fields } }))}
         </Show>
         <Show when={body().type === "json" || body().type === "raw" || body().type === "binary"}>
-          <textarea aria-label={w("httpBody")} class="wb-code-input" spellcheck={false} value={body().text ?? ""}
+          <textarea aria-label={w("httpBody")} class="wb-http-source" rows={5} spellcheck={false} value={body().text ?? ""}
             placeholder="{{n_prepare.payload}}" onInput={(event) => change({ body: { ...body(), text: event.currentTarget.value } })} />
         </Show>
         <Show when={body().type !== "none"}>

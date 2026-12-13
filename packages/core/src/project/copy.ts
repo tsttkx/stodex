@@ -1,6 +1,6 @@
 export * as ProjectCopy from "./copy"
 
-import { Context, Effect, Layer, Schema } from "effect"
+import { Context, Effect, Fiber, Layer, Schema } from "effect"
 import path from "path"
 import { AbsolutePath } from "../schema"
 import { FSUtil } from "../fs-util"
@@ -214,6 +214,10 @@ const layer = Layer.effect(
                 Effect.catchCause((cause) =>
                   Effect.logWarning("Cancelled project copy retained", { directory: result.directory, cause }),
                 ),
+                // Concurrent Git discovery cannot run on an already interrupted
+                // fiber. Join the cleanup before acknowledging cancellation.
+                Effect.forkChild({ startImmediately: true }),
+                Effect.flatMap(Fiber.join),
               ),
             ),
           )

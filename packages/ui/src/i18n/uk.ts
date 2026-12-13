@@ -1,4 +1,13 @@
 export const dict: Record<string, string> = {
+  "ui.imagePreview.download": "Завантажити зображення",
+  "ui.imagePreview.previous": "Попереднє зображення",
+  "ui.imagePreview.next": "Наступне зображення",
+  "ui.imagePreview.zoomOut": "Зменшити",
+  "ui.imagePreview.zoomIn": "Збільшити",
+  "ui.imagePreview.fit": "Вписати зображення у вікно",
+  "ui.imagePreview.unavailable": "Не вдалося відкрити це зображення.",
+  "ui.imagePreview.downloadFailed": "Не вдалося завантажити зображення.",
+
   "ui.sessionReview.title": "Зміни сесії",
   "ui.sessionReview.title.git": "Зміни Git",
   "ui.sessionReview.title.branch": "Зміни гілки",

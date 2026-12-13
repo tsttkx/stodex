@@ -54,7 +54,13 @@ export function webTurnSummaryRows(
     if (active === turn.id) working = true
     for (const row of turn.rows) {
       if (row._tag === "DiffSummary") changes.push(row)
-      else if (row._tag === "Footer") footer = row
+      else if (row._tag === "Footer") {
+        // A later task receipt can replace the turn's copy action. Its memory
+        // files and the original answer's files still belong to the same turn.
+        footer = footer?.memoryPaths
+          ? new TimelineRow.Footer({ ...row, memoryPaths: [...new Set([...footer.memoryPaths, ...(row.memoryPaths ?? [])])] })
+          : row
+      }
       else result.push(row)
     }
   }

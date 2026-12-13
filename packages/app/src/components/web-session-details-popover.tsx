@@ -33,9 +33,9 @@ export function WebSessionDetailsPopover(
       placement="bottom-end"
       gutter={8}
       flip={false}
-      anchorRef={() => props.open ? conversation() ?? trigger : trigger}
+      anchorRef={() => conversation() ?? trigger}
       getAnchorRect={(element) => {
-        if (!props.open || !element) return
+        if (!element) return
         const rect = element.getBoundingClientRect()
         const bar = trigger?.closest("header")?.getBoundingClientRect()
         return {

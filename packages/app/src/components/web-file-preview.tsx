@@ -76,6 +76,7 @@ export default function WebFilePreview(props: {
         <Match when={state()?.error}>
           <div class="web-file-preview-notice" role="alert">
             <p>{state()?.error}</p>
+            <p>{props.path}</p>
             <button type="button" onClick={() => void file.preview(props.path)}>
               {language.t("web.settings.retry")}
             </button>

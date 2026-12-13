@@ -730,7 +730,13 @@ export function Titlebar(props: {
                         />
                       </Show>
                       <div class="web-conversation-heading">
-                        <span>{headingText() || <WebLoading />}</span>
+                        <span>
+                          {headingText() || (headingSession()
+                            ? language.t("command.session.new")
+                            : sessionRequest.loading
+                            ? <WebLoading />
+                            : language.t("web.connection.failed"))}
+                        </span>
                         <Show when={!managingAgents() && headingSession()?.directory}>
                           <small title={headingSession()?.directory}>{headingDirectory()} · Stodex</small>
                         </Show>

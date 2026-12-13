@@ -1,4 +1,13 @@
 export const dict = {
+  "ui.imagePreview.download": "이미지 다운로드",
+  "ui.imagePreview.previous": "이전 이미지",
+  "ui.imagePreview.next": "다음 이미지",
+  "ui.imagePreview.zoomOut": "축소",
+  "ui.imagePreview.zoomIn": "확대",
+  "ui.imagePreview.fit": "이미지를 창 크기에 맞추기",
+  "ui.imagePreview.unavailable": "이 이미지를 불러올 수 없습니다.",
+  "ui.imagePreview.downloadFailed": "이미지를 다운로드할 수 없습니다.",
+
   "ui.sessionReview.title": "세션 변경 사항",
   "ui.sessionReview.title.lastTurn": "마지막 턴 변경 사항",
   "ui.sessionReview.diffStyle.unified": "통합 보기",

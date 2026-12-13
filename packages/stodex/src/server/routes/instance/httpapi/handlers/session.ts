@@ -2,6 +2,8 @@ import { PermissionV1 } from "@stodex-ai/core/v1/permission"
 import { SessionV1 } from "@stodex-ai/core/v1/session"
 import { LocationServiceMap } from "@stodex-ai/core/location-service-map"
 import { SessionV2 } from "@stodex-ai/core/session"
+import { ModelV2 } from "@stodex-ai/core/model"
+import { ProviderV2 } from "@stodex-ai/core/provider"
 import { SessionExecution } from "@stodex-ai/core/session/execution"
 import { SessionGoal } from "@stodex-ai/core/session/goal"
 import { SkillV2 } from "@stodex-ai/core/skill"
@@ -451,9 +453,12 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       messageID?: MessageID,
     ) {
       const current = yield* sessionV2.get(SessionV2.ID.make(sessionID)).pipe(Effect.orDie)
-      const model = current.model
-        ? { providerID: current.model.providerID, modelID: current.model.id }
-        : yield* SessionCommandV2.model(sessionID, sessionV2, locations)
+      // Synthetic local output needs only the same compatibility fields as replay.
+      // Resolving a provider here would make offline diagnostics depend on a model.
+      const model = {
+        providerID: current.model?.providerID ?? ProviderV2.ID.make("unknown"),
+        modelID: current.model?.id ?? ModelV2.ID.make("unknown"),
+      }
       return yield* SessionCommandV2.result(
         {
           sessionID,
@@ -517,7 +522,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
           }
           if (local.name === "doctor") {
             const data = yield* runDoctor()
-            return [
+            const lines = [
               `Stodex ${data.version} (${data.installationType})`,
               `Installation: ${data.installationPath}`,
               `Invoked binary: ${data.invokedBinary}`,
@@ -528,6 +533,8 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
               ...data.pluginErrors.map((error) => `Plugin: ${error}`),
               ...data.agentParseErrors.map((item) => `Agent ${item.path}: ${item.error}`),
             ].join("\n")
+            const fence = "`".repeat(Math.max(3, ...Array.from(lines.matchAll(/`+/g), (match) => match[0].length + 1)))
+            return `${fence}text\n${lines}\n${fence}`
           }
           if (local.name === "reload-plugins") {
             yield* reloadConfiguredPlugins()

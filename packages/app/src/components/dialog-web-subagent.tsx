@@ -101,7 +101,7 @@ export function WebSubagentConversation(props: {
           seed={selected()?.name || info()?.title || sessionID()}
           name={selected()?.name || info()?.title || language.t("web.subagents.title")}
           description={selected()?.description}
-          model={info()?.model?.id || selected()?.model || selected()?.agent || info()?.agent}
+          model={info()?.model?.id || selected()?.model}
           variant={info()?.model?.variant}
           status={status()}
           onBack={() => {
@@ -129,7 +129,7 @@ export function WebSubagentConversation(props: {
             </button>
           </Show>
           <Show when={!state.loading && !state.error && !messages().length}>
-            <p>{language.t("web.workflow.noTranscript")}</p>
+            <p class="web-subagent-empty">{language.t("web.workflow.noTranscript")}</p>
           </Show>
           <DataProvider
             directory={props.sdk.directory}

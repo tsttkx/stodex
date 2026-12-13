@@ -11,6 +11,19 @@ import { useLanguage } from "@/context/language"
 import { formatServerError } from "@/utils/server-errors"
 import "./dialog-web-context.css"
 
+const categoryLabels = new Map([
+  ["System prompt & tools", "系统提示词与工具"],
+  ["System prompt", "系统提示词"],
+  ["System tools", "系统工具"],
+  ["MCP tools", "MCP 工具"],
+  ["Custom agents", "自定义智能体"],
+  ["Memory files", "记忆文件"],
+  ["Skills", "技能"],
+  ["Messages", "会话消息"],
+  ["Free space", "可用空间"],
+  ["Autocompact buffer", "自动压缩预留空间"],
+])
+
 // CCB ContextVisualization grid/categories/source groups, with the CLI's server-side report.
 export function DialogWebContext(props: {
   sdk: DirectorySDK
@@ -23,6 +36,7 @@ export function DialogWebContext(props: {
   const sdk = props.sdk
   const language = useLanguage()
   const l = (zh: string, en: string) => (language.locale().startsWith("zh") ? zh : en)
+  const label = (name: string) => l(categoryLabels.get(name) ?? name, name)
   const controller = new AbortController()
   const [state, setState] = createStore({
     loading: true,
@@ -74,33 +88,34 @@ export function DialogWebContext(props: {
                 <div data-slot="context-grid" aria-label={l("上下文用量分布", "Context token distribution")}>
                   <For each={data().gridRows}>
                     {(row) => (
-                      <div>
+                      <div data-slot="context-grid-row" style={{ "--context-columns": row.length }}>
                         <For each={row}>
                           {(square) => (
                             <span
+                              data-slot="context-cell"
                               data-color={square.color}
-                              title={`${square.categoryName}: ${formatContextTokens(square.tokens)} tokens`}
-                            >
-                              {square.categoryName === "Free space"
-                                ? "⛶ "
-                                : square.categoryName === "Autocompact buffer"
-                                  ? "⛝ "
-                                  : square.squareFullness >= 0.7
-                                    ? "⛁ "
-                                    : "⛀ "}
-                            </span>
+                              data-state={
+                                square.categoryName === "Free space"
+                                  ? "free"
+                                  : square.categoryName === "Autocompact buffer"
+                                    ? "reserved"
+                                    : "used"
+                              }
+                              style={{ "--context-fill": `${Math.max(0, Math.min(1, square.squareFullness)) * 100}%` }}
+                              title={`${label(square.categoryName)} · ${formatContextTokens(square.tokens)} tokens`}
+                            />
                           )}
                         </For>
                       </div>
                     )}
                   </For>
                 </div>
-                <div class="space-y-1 min-w-0">
-                  <p>{data().model}</p>
+                <div data-slot="context-summary">
+                  <p data-slot="context-model">{data().model}</p>
                   <Show when={data().modelID}>
-                    <p class="text-text-weak break-all">{data().modelID}</p>
+                    <p data-slot="context-model-id">{data().modelID}</p>
                   </Show>
-                  <p>
+                  <p data-slot="context-usage">
                     {data().rawMaxTokens > 0
                       ? `${!data().apiUsage || data().previousUsageModel ? "~" : ""}${formatContextTokens(data().totalTokens)}/${formatContextTokens(data().rawMaxTokens)} tokens (${data().percentage}%)`
                       : l("上下文容量：未知", "Context window: unknown")}
@@ -159,15 +174,35 @@ export function DialogWebContext(props: {
                       </div>
                     )}
                   </Show>
-                  <p class="text-text-weak italic">{l("各类内容的估算用量", "Estimated usage by category")}</p>
-                  <For each={data().categories.filter((category) => category.tokens > 0 && !category.isDeferred)}>
-                    {(category) => (
-                      <p data-color={category.color}>
-                        {category.name}: {formatContextTokens(category.tokens)} tokens (
-                        {((category.tokens / Math.max(1, data().rawMaxTokens)) * 100).toFixed(1)}%)
-                      </p>
-                    )}
-                  </For>
+                  <p data-slot="context-category-heading">{l("各类内容的估算用量", "Estimated usage by category")}</p>
+                  <dl data-slot="context-categories">
+                    <For each={data().categories.filter((category) => category.tokens > 0 && !category.isDeferred && category.name !== "Autocompact buffer" && category.name !== "Free space")}>
+                      {(category) => (
+                        <div>
+                          <dt><span data-slot="context-category-marker" data-color={category.color} aria-hidden="true" />{label(category.name)}</dt>
+                          <dd>
+                            {formatContextTokens(category.tokens)} tokens (
+                            {((category.tokens / Math.max(1, data().rawMaxTokens)) * 100).toFixed(1)}%)
+                          </dd>
+                        </div>
+                      )}
+                    </For>
+                  </dl>
+                  <Show when={data().categories.filter((category) => category.tokens > 0 && (category.name === "Autocompact buffer" || category.name === "Free space"))}>
+                    {(capacity) => <Show when={capacity().length > 0}>
+                      <p data-slot="context-category-heading">{l("可用与预留空间（未计入已用）", "Available and reserved space (excluded from usage)")}</p>
+                      <dl data-slot="context-categories" data-capacity>
+                        <For each={capacity()}>
+                          {(category) => (
+                            <div>
+                              <dt>{label(category.name)}</dt>
+                              <dd>{formatContextTokens(category.tokens)} tokens</dd>
+                            </div>
+                          )}
+                        </For>
+                      </dl>
+                    </Show>}
+                  </Show>
                 </div>
               </div>
               <Show when={data().mcpTools.length}>
@@ -177,7 +212,7 @@ export function DialogWebContext(props: {
                     when={state.detailed}
                     fallback={
                       <p>
-                        {data().mcpTools.length} tools ·{" "}
+                        {data().mcpTools.length} {l("个工具", "tools")} ·{" "}
                         {formatContextTokens(data().mcpTools.reduce((sum, tool) => sum + tool.tokens, 0))} tokens
                       </p>
                     }
@@ -215,7 +250,7 @@ export function DialogWebContext(props: {
                     when={state.detailed}
                     fallback={
                       <p>
-                        {data().agents.length} agents ·{" "}
+                        {data().agents.length} {l("个智能体", "agents")} ·{" "}
                         {formatContextTokens(data().agents.reduce((sum, item) => sum + item.tokens, 0))} tokens
                       </p>
                     }
@@ -244,7 +279,7 @@ export function DialogWebContext(props: {
                     when={state.detailed}
                     fallback={
                       <p>
-                        {data().memoryFiles.length} files ·{" "}
+                        {data().memoryFiles.length} {l("个文件", "files")} ·{" "}
                         {formatContextTokens(data().memoryFiles.reduce((sum, item) => sum + item.tokens, 0))} tokens
                       </p>
                     }
@@ -267,7 +302,7 @@ export function DialogWebContext(props: {
                       when={state.detailed}
                       fallback={
                         <p>
-                          {skills().skillFrontmatter.length} skills · {formatContextTokens(skills().tokens)} tokens
+                          {skills().skillFrontmatter.length} {l("个技能", "skills")} · {formatContextTokens(skills().tokens)} tokens
                         </p>
                       }
                     >

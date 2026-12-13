@@ -121,6 +121,7 @@ const isAssistantRow = (row: TimelineRow.TimelineRow) =>
 const timelineFallbackItemSize = 60
 // Enough room for the 16px loading ring and 8px on each side.
 const historyGutter = 32
+const historyLead = 0.4
 type ReadingPosition = { key: VirtualItem["key"]; top: number; offset: number }
 const timelineCache = new Map<
   string,
@@ -240,7 +241,9 @@ function TimelineDiffSummaryRow(props: {
               >
                 {showAll()
                   ? i18n.t("ui.sessionTurn.diffs.showLess")
-                  : language.t("web.changes.moreFiles", { count: overflow() })}
+                  : overflow() === 1
+                    ? language.t("web.changes.oneMoreFile")
+                    : language.t("web.changes.moreFiles", { count: overflow() })}
                 <InterfaceIcon name="chevron-down" classList={{ "rotate-180": showAll() }} />
               </button>
             </Show>
@@ -369,6 +372,7 @@ export function MessageTimeline(props: {
   renderCanvas?: (id: string, open: Accessor<boolean>, change: (open: boolean) => void) => JSX.Element
   bindViewport: (el: HTMLDivElement, controls: TimelineControls | undefined) => void
   onScheduleScrollState: (el: HTMLDivElement) => void
+  onContentResize: () => void
   onAutoScrollHandleScroll: (top: number) => void
   onMarkScrollGesture: (target?: EventTarget | null) => void
   hasScrollGesture: () => boolean
@@ -571,9 +575,11 @@ export function MessageTimeline(props: {
   })
   const historySpace = createMemo(() => {
     const id = sessionID()
-    // A small head refresh can have a next cursor into already displayed history.
-    // Only an initial load of older history needs room above the conversation.
-    return webLayout() && id && !sync().session.history.reachedStart(id) && sync().session.history.more(id) ? historyGutter : 0
+    // A cursor can point at an empty page, even on the first send. Only reserve
+    // a loader gutter when the reader can actually scroll up. Paging itself
+    // is independent of this space and still fills short history pages.
+    return webLayout() && id && props.scroll.overflow &&
+      !sync().session.history.reachedStart(id) && sync().session.history.more(id) ? historyGutter : 0
   })
   let firstReadingTurn: string | undefined
 
@@ -801,12 +807,19 @@ export function MessageTimeline(props: {
       // during an earlier visit.
       const retainMeasured = height && range.count <= 64 && virtualizer.getTotalSize() <= height * 6
       const window = defaultRangeExtractor(retainMeasured ? { ...range, overscan: range.count } : range)
-      // Reserve a viewport on each side for native wheel scrolling. A run of
-      // short tool rows needs more neighbours than a run of tall Markdown blocks.
+      // A page can complete a long tool turn with several large tables.
+      // Mount only the near edge above the reader on arrival, retaining
+      // already painted rows. Subsequent scrolling uses the normal buffer.
       const indexes = height
         ? window.filter((index) => {
-            if (index >= range.startIndex - 3 && index <= range.endIndex + 3) return true
+            if (index >= range.startIndex && index <= range.endIndex + 3) return true
             const item = virtualizer.measurementsCache[index]
+            if (firstReadingTurn && index < range.startIndex && item &&
+              !virtualizer.elementsCache.get(item.key)?.isConnected) {
+              const start = virtualizer.measurementsCache[range.startIndex]?.start
+              if (start !== undefined) return start - item.end < height * historyLead
+            }
+            if (index >= range.startIndex - 3 && index < range.startIndex) return true
             if (retainMeasured && item && virtualizer.elementsCache.get(item.key)?.isConnected) return true
             if (index < range.startIndex - range.overscan || index > range.endIndex + range.overscan) return false
             const edge = virtualizer.measurementsCache[index < range.startIndex ? range.startIndex : range.endIndex]
@@ -1084,12 +1097,19 @@ export function MessageTimeline(props: {
     }
   }
 
+  const virtualHeight = createMemo(() => webLayout() ? virtualizer.getTotalSize() : undefined)
+  createEffect(on(virtualHeight, height => {
+    if (height !== undefined && listRoot()?.isConnected) props.onContentResize()
+  }, { defer: true }))
   createEffect(on(listRoot, root => {
     if (root && virtualContent) {
       bindViewport()
       const observer = new ResizeObserver(() => {
         bindViewport()
-        if (webLayout()) anchorResizedBottom()
+        if (webLayout()) {
+          props.onContentResize()
+          anchorResizedBottom()
+        }
       })
       observer.observe(root)
       onCleanup(() => observer.disconnect())
@@ -1177,22 +1197,25 @@ export function MessageTimeline(props: {
     if (!delta || event.ctrlKey || event.defaultPrevented || !markListGesture(root, delta, event.target)) return
     const height = virtualizer.scrollRect?.height
     if (!webLayout() || !height || !event.cancelable || event.shiftKey ||
-      Math.abs(event.deltaX) > 0 || Math.abs(delta) < height * 0.7) return
+      Math.abs(event.deltaX) > 0 || Math.abs(delta) < height * (delta < 0 ? historyLead : 0.7)) return
     // The last row may have grown while unmounted. A wheel jump to the end
     // must keep following as that row is measured, not stop at its old estimate.
-    if (delta > 0 && observedOffset + delta >= virtualizer.getTotalSize() - height) {
+    const next = root.scrollTop + delta
+    if (delta > 0 && next >= virtualizer.getTotalSize() - height) {
       event.preventDefault()
       props.onResumeScroll()
       return
     }
-    // A fast wheel step still belongs to the compositor when the destination
-    // is mounted. Only synchronize a jump that would expose a virtual spacer.
-    const top = Math.max(0, Math.min(virtualizer.getTotalSize() - height, observedOffset + delta))
-    const middle = virtualizer.getVirtualItemForOffset(top + height / 2)
-    if (middle && virtualizer.elementsCache.get(middle.key)?.isConnected) return
+    // The middle row can be mounted while the leading edge is still a spacer.
+    // For disjoint viewports commit the offset and new rows in the same turn.
+    if (Math.abs(delta) < height) {
+      const edge = virtualizer.getVirtualItemForOffset(delta < 0 ? Math.max(0, next) : next + height - 1)
+      if (edge && virtualizer.elementsCache.get(edge.key)?.isConnected) return
+    }
     event.preventDefault()
-    root.scrollBy({ top: delta, behavior: "instant" })
-    if (Math.abs(root.scrollTop - observedOffset) > 1) publishOffset?.(root.scrollTop, true)
+    root.scrollTo({ top: next, behavior: "instant" })
+    const actual = root.scrollTop
+    if (Math.abs(actual - observedOffset) > 1) publishOffset?.(actual, true)
   }
 
   const handleListTouchStart = (event: TouchEvent) => {
@@ -2008,17 +2031,7 @@ export function MessageTimeline(props: {
                       images={images().map((file) => ({ url: file.url, name: file.filename || file.mime }))}
                       open={!!toolOpen[imageKey()]}
                       onOpenChange={(open) => changeWebToolOpen(imageKey(), open)}
-                      sent={
-                        !(assistantMessagesByParent().get(userMessageRow().userMessageID) ?? []).some(
-                          (reply) =>
-                            !reply.error &&
-                            (reply.time.completed !== undefined ||
-                              reply.tokens.output > 0 ||
-                              getMsgParts(reply.id).some(
-                                (part) => part.type === "tool" || (part.type === "text" && !!part.text.trim()),
-                              )),
-                        )
-                      }
+                      sent
                     />
                   </Show>
                   <Show when={timing() || (webLayout() && !notification() && isIndexedPrompt(message(), parts()))}>
@@ -2165,6 +2178,9 @@ export function MessageTimeline(props: {
                       )}
                     </Show>
                   )}
+                </Show>
+                <Show when={!footer().pending && footer().memoryPaths}>
+                  {(paths) => <WebMemoryNotice paths={paths()} />}
                 </Show>
               </div>
             </div>
@@ -2764,6 +2780,7 @@ export function MessageTimeline(props: {
       </div>
       <ScrollView
         thumbMetrics={viewportMetrics}
+        virtualHeight={virtualHeight()}
         viewportRef={bindListRoot}
         passiveWheel={!webLayout()}
         onThumbDragChange={(active) => {
@@ -2897,7 +2914,6 @@ export function MessageTimeline(props: {
           }}
           style={{
             height: `${virtualizer.getTotalSize()}px`,
-            "min-height": historySpace() ? `calc(100% - ${showHeader() ? 64 : 0}px)` : undefined,
             position: "relative",
             width: "100%",
             contain: webLayout() ? "size layout" : undefined,
@@ -2922,7 +2938,7 @@ export function MessageTimeline(props: {
                     position: "absolute",
                     // All consecutive rows share this origin. Prepending a page or measuring
                     // a tall reply moves the group once without repositioning every sibling.
-                    top: `calc(${(virtualizer.getVirtualItems()[0]?.start ?? 0) - (showHeader() ? 64 : 0)}px + max(0px, 100% - ${virtualizer.getTotalSize()}px))`,
+                    top: `${(virtualizer.getVirtualItems()[0]?.start ?? 0) - (showHeader() ? 64 : 0)}px`,
                     left: "0",
                     right: "0",
                   }

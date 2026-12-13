@@ -213,9 +213,9 @@ export function WorkflowNodeConfig(props: {
         <label>
           {t("role")}
           <SelectV2 class="wb-node-select" aria-label={t("role")} disabled={props.disabled} allowDuplicateSelectionEvents={false}
-            options={[...new Set(["", ...(props.node.agent ? [props.node.agent] : []), ...props.agents.map(agent => agent.name)])]}
-            current={props.node.agent ?? ""} label={value => value || w("defaultAgent")}
-            onSelect={agent => { if (agent !== null) props.onChange({ agent }) }} />
+            options={[...new Set([":default", props.node.agent, ...props.agents.map(agent => agent.name)].filter((name): name is string => !!name))]}
+            current={props.node.agent || ":default"} label={value => value === ":default" ? w("defaultAgent") : value}
+            onSelect={agent => { if (agent !== null) props.onChange({ agent: agent === ":default" ? "" : agent }) }} />
         </label>
         <div class="wb-choice-field"><span>{w("modelID")}</span>
           <SelectV2 class="wb-node-select" aria-label={w("modelID")} disabled={props.disabled} allowDuplicateSelectionEvents={false}
@@ -232,9 +232,9 @@ export function WorkflowNodeConfig(props: {
         </div>
         <div class="wb-choice-field"><span>{w("effort")}</span>
           <SelectV2 class="wb-node-select" aria-label={w("effort")} disabled={props.disabled} allowDuplicateSelectionEvents={false}
-            options={["", ...effortOptions()]} current={config().effort ?? ""}
-            label={value => value ? value : w("effortDefault")}
-            onSelect={value => patch({ effort: value || undefined, sampling: undefined })} />
+            options={[":default", ...effortOptions()]} current={config().effort || ":default"}
+            label={value => value === ":default" ? w("effortDefault") : value}
+            onSelect={value => { if (value !== null) patch({ effort: value === ":default" ? undefined : value, sampling: undefined }) }} />
         </div>
         <label>{w("maxTokens")}
           <input type="number" min="1" step="1" max={Number.MAX_SAFE_INTEGER} disabled={props.disabled}
@@ -489,10 +489,10 @@ export function WorkflowNodeConfig(props: {
       </Show>
       <Show when={kind() === "aggregate"}>
         <Show when={!config().groups}>
-          <label>{w("aggregateType")}<SelectV2<"" | NonNullable<Workbench.NodeConfig["aggregateType"]>> class="wb-node-select" aria-label={w("aggregateType")} disabled={props.disabled} allowDuplicateSelectionEvents={false}
-            options={["", "string", "number", "boolean", "object", "array"] as const} current={config().aggregateType ?? ""}
-            label={value => value || w("aggregateInferred")}
-            onSelect={value => { if (value !== null) patch({ aggregateType: value || undefined }) }} /></label>
+          <label>{w("aggregateType")}<SelectV2<":infer" | NonNullable<Workbench.NodeConfig["aggregateType"]>> class="wb-node-select" aria-label={w("aggregateType")} disabled={props.disabled} allowDuplicateSelectionEvents={false}
+            options={[":infer", "string", "number", "boolean", "object", "array"] as const} current={config().aggregateType ?? ":infer"}
+            label={value => value === ":infer" ? w("aggregateInferred") : value}
+            onSelect={value => { if (value !== null) patch({ aggregateType: value === ":infer" ? undefined : value }) }} /></label>
         </Show>
         <label class="wb-flow-checkbox"><input type="checkbox" checked={!!config().groups} onChange={(event) =>
           patch({ groups: event.currentTarget.checked ? [{ name: "group_1", type: "string", inputs: ["task"] }] : undefined })} />{w("groupVariables")}</label>
@@ -589,10 +589,10 @@ export function WorkflowNodeConfig(props: {
         <Show when={config().method === "combined"}>
           <label>{w("serial")}<input type="number" min={1} value={config().serial ?? ""}
             onChange={(event) => patch({ serial: event.currentTarget.valueAsNumber || undefined })} /></label>
-          <label>{w("ordering")}<SelectV2<"" | "asc" | "desc"> class="wb-node-select" aria-label={w("ordering")} disabled={props.disabled} allowDuplicateSelectionEvents={false}
-            options={["", "asc", "desc"] as const} current={config().sort ?? ""}
+          <label>{w("ordering")}<SelectV2<":none" | "asc" | "desc"> class="wb-node-select" aria-label={w("ordering")} disabled={props.disabled} allowDuplicateSelectionEvents={false}
+            options={[":none", "asc", "desc"] as const} current={config().sort ?? ":none"}
             label={value => w(value === "asc" ? "sort-asc" : value === "desc" ? "sort-desc" : "noOrder")}
-            onSelect={value => { if (value !== null) patch({ sort: value || undefined }) }} /></label>
+            onSelect={value => { if (value !== null) patch({ sort: value === ":none" ? undefined : value }) }} /></label>
         </Show>
         <Show when={config().method?.startsWith("sort") || config().method === "combined" && config().sort}>
           <label>{w("sortField")}<input value={config().variable ?? ""} onInput={(event) => patch({ variable: event.currentTarget.value })} /></label>

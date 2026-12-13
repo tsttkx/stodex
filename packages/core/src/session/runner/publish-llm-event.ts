@@ -470,6 +470,7 @@ export const createLLMEventPublisher = (events: EventV2.Interface, input: Input)
     hasActiveAssistant: () => assistantActive,
     hasAssistantStarted: () => assistantMessageID !== undefined,
     hasProviderError: () => providerFailed,
+    isProviderExecuted: (callID: string) => tools.get(callID)?.providerExecuted === true,
     messageID: () => assistantMessageID,
     stepSettlement: () => stepSettlement,
     startAssistant,

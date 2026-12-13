@@ -1,6 +1,7 @@
 import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { createEffect, createMemo, createSignal, For, lazy, on, onCleanup, onMount, Show, Suspense, untrack, type ParentProps } from "solid-js"
 import { createStore } from "solid-js/store"
+import { useQueryClient } from "@tanstack/solid-query"
 import { base64Encode } from "@stodex-ai/core/util/encode"
 import { createMediaQuery } from "@solid-primitives/media"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
@@ -16,6 +17,7 @@ import { useLayout } from "@/context/layout"
 import { useWebHomeWorkspace } from "@/pages/web-home-workspace"
 import { usePlatform } from "@/context/platform"
 import { useGlobal } from "@/context/global"
+import { PermissionProvider } from "@/context/permission"
 import { ServerConnection, useServer } from "@/context/server"
 import { ServerSDKProvider } from "@/context/server-sdk"
 import { ServerSyncProvider } from "@/context/server-sync"
@@ -56,6 +58,7 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
     })
   })
   const language = useLanguage()
+  const queryClient = useQueryClient()
   const workbenchText = useWorkbenchText()
   const platform = usePlatform()
   const nativeToolbar = () =>
@@ -305,7 +308,7 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
   createEffect(on(openedLibrary, (connection) => {
     if (!connection) return
     const context = global.ensureServerCtx(connection)
-    void context.queryClient.prefetchQuery(personalLibraryQuery(context.sdk))
+    void queryClient.prefetchQuery(personalLibraryQuery(context.sdk))
   }))
   const [tableLink, setTableLink] = createSignal<ReturnType<typeof parseLibraryTableDeepLink>>()
   onMount(() => {
@@ -542,7 +545,11 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
             {(page) => <div class="canvas-rail-wrap"><IconButtonV2 data-action={`activity-${page}`} size="large" variant="ghost-muted"
               icon={<WorkbenchIcon name={page} size={20} />}
               onPointerEnter={() => void Library.preload()} onFocus={() => void Library.preload()}
-              aria-label={language.t(`web.workspace.${page}`)} title={language.t(`web.workspace.${page}`)} aria-pressed={query.activity === page}
+              aria-label={language.t(`web.workspace.${page}`)} title={page === "workflows" ? [
+                language.t("web.workspace.workflows"),
+                canvasActivity()?.runningCount() && `${workbenchText("canvasRunningWorkflows")} ${canvasActivity()?.runningCount()}`,
+                canvasActivity()?.unread() && workbenchText("canvasUnread"),
+              ].filter(Boolean).join(" · ") : language.t(`web.workspace.${page}`)} aria-pressed={query.activity === page}
                disabled={!resolvingRoute() && !(page === "library" ? libraryServer() : managementServer())} onClick={() => {
                 close()
                  if (page === "library" && query.activity === page) return
@@ -550,7 +557,7 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
               }} />
               <Show when={page === "workflows" && canvasActivity()}>
                 {(activity) => <>
-                  <Show when={activity().count()}>{(count) => <span class="canvas-rail-badge" role="status" aria-label={`${workbenchText("canvasActive")} ${count()}`}>{count() > 99 ? "99+" : count()}</span>}</Show>
+                  <Show when={activity().runningCount()}>{(count) => <span class="canvas-rail-badge" role="status" title={`${workbenchText("canvasRunningWorkflows")} ${count()}`} aria-label={`${workbenchText("canvasRunningWorkflows")} ${count()}`}>{count() > 99 ? "99+" : count()}</span>}</Show>
                   <Show when={activity().unread()}><span class="canvas-unread" role="status" aria-label={workbenchText("canvasUnread")} /></Show>
                 </>}
               </Show>
@@ -732,7 +739,11 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
                     }</Show>
                   </Show>
                   <Show when={displayed() === "settings"}>
-                    <SettingsPage sessionID={currentSessionID()} projectDirectory={activityDirectory()} defaultValue={query.settingsTab} onClose={home} />
+                    <Show when={agentServer() ?? ctx.sdk.server} keyed>{server =>
+                      <PermissionProvider settings={global.ensureServerCtx(server)}>
+                        <SettingsPage sessionID={agentServer() ? currentSessionID() : undefined} projectDirectory={activityDirectory()} defaultValue={query.settingsTab} onClose={home} />
+                      </PermissionProvider>
+                    }</Show>
                   </Show>
                 </Suspense>
               </div>

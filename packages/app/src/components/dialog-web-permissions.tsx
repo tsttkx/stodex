@@ -3,7 +3,7 @@ import { createEffect, createMemo, For, onCleanup, onMount, Show } from "solid-j
 import { createStore, reconcile } from "solid-js/store"
 import type { ConfigPermissionSourceGetResponse, PermissionActionConfig, PermissionSavedInfo } from "@stodex-ai/sdk/v2"
 import { useDialogContext } from "@kobalte/core/dialog"
-import { DialogV2, DialogHeader, DialogTitle, DialogBody } from "@stodex-ai/ui/v2/dialog-v2"
+import { DialogV2, DialogHeader, DialogTitleGroup, DialogBody } from "@stodex-ai/ui/v2/dialog-v2"
 import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
 import { TextInputV2 } from "@stodex-ai/ui/v2/text-input-v2"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
@@ -23,6 +23,7 @@ import {
   type WebPermissionRule,
   type WebPermissionSource,
 } from "@/utils/web-permission-rules"
+import "./management-dialog.css"
 import "./dialog-web-permissions.css"
 
 type Tab = PermissionActionConfig | "workspace"
@@ -226,9 +227,9 @@ export function DialogWebPermissions(props: { sdk: DirectorySDK; server: ServerS
     go("source")
   }
   return (
-    <DialogV2 class="web-permissions-dialog">
+    <DialogV2 class="management-dialog-v2 web-permissions-dialog">
       <DialogHeader closeLabel={language.t("common.close")}>
-        <DialogTitle>{language.t("web.permissions.title")}</DialogTitle>
+        <DialogTitleGroup title={language.t("web.permissions.title")} description={undefined} />
       </DialogHeader>
       <DialogBody>
       <div
@@ -270,7 +271,7 @@ export function DialogWebPermissions(props: { sdk: DirectorySDK; server: ServerS
           }
         }}
       >
-        <p class="web-permissions-directory">{sdk.directory}</p>
+        <p class="web-permissions-directory" title={sdk.directory}>{sdk.directory}</p>
         <Show when={state.error}>
           <p role="alert">{state.error}</p>
         </Show>
@@ -298,22 +299,15 @@ export function DialogWebPermissions(props: { sdk: DirectorySDK; server: ServerS
               </For>
             </div>
             <p>{language.t(`web.permissions.description.${state.tab}`)}</p>
-            <TextInputV2 appearance="large"
-              aria-label={language.t("web.permissions.search")}
-              placeholder={language.t("web.permissions.search")}
-              value={state.query}
-              onInput={(event) => setState("query", event.currentTarget.value)}
-            />
-            <div class="web-permissions-list" role="tabpanel">
-              <Show
-                when={state.tab !== "workspace"}
-                fallback={
-                  <p>
-                    {sdk.directory} · {language.t("web.permissions.originalDirectory")}
-                  </p>
-                }
-              >
-                <ButtonV2 variant="ghost"
+            <div class="web-permissions-search">
+              <TextInputV2 appearance="large"
+                aria-label={language.t("web.permissions.search")}
+                placeholder={language.t("web.permissions.search")}
+                value={state.query}
+                onInput={(event) => setState("query", event.currentTarget.value)}
+              />
+              <Show when={state.tab !== "workspace"}>
+                <ButtonV2 variant="outline"
                   data-action="permission-add"
                   onClick={() => {
                     setState("input", "")
@@ -322,6 +316,11 @@ export function DialogWebPermissions(props: { sdk: DirectorySDK; server: ServerS
                 >
                   {language.t("web.permissions.add")}
                 </ButtonV2>
+              </Show>
+            </div>
+            <div class="web-permissions-list" role="tabpanel">
+              <Show when={state.tab === "workspace"}>
+                <p>{sdk.directory} · {language.t("web.permissions.originalDirectory")}</p>
               </Show>
               <For each={displayed()}>
                 {(rule) => (

@@ -42,6 +42,11 @@ export function visitEditorDOM(
     }
     if (node.nodeType !== Node.ELEMENT_NODE) return
     const element = node as HTMLElement
+    if (element.dataset.type === "command" && element.dataset.command) {
+      // Friendly command labels must not replace the stable dispatch ID in a draft.
+      visitor.text(element.dataset.command)
+      return
+    }
     if (element.dataset.type === "file" || element.dataset.type === "agent") {
       visitor.pill(element)
       return
@@ -65,6 +70,8 @@ export function visitEditorDOM(
 
 export function getNodeLength(node: Node): number {
   if (node.nodeType === Node.ELEMENT_NODE && (node as HTMLElement).tagName === "BR") return 1
+  if (node.nodeType === Node.ELEMENT_NODE && (node as HTMLElement).dataset.type === "command")
+    return ((node as HTMLElement).dataset.command ?? node.textContent ?? "").length
   return (node.textContent ?? "").replace(/\u200B/g, "").length
 }
 

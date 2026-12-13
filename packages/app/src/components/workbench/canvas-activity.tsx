@@ -38,7 +38,9 @@ export function conversationCanvasEntries(activity: CanvasActivity | undefined, 
     const id = run.canvas.itemID
     const at = Number(run.startedAt)
     const entry = entries.get(id) ?? { id, at, item: activity.items().find((item) => item.id === id) }
-    const primary = entry.run && (ongoing(entry.run) || !ongoing(run)) ? entry.run : run
+    const primary = entry.run && (ongoing(entry.run) === ongoing(run)
+      ? Number(entry.run.startedAt) >= at
+      : ongoing(entry.run)) ? entry.run : run
     entries.set(id, { ...entry, at: Math.min(entry.at, at), run: primary })
   }
   return entries
@@ -86,7 +88,12 @@ export function CanvasConversationCard(props: {
   const value = createMemo(() => run() ? progress(run()!) : undefined)
   const title = () => props.entry.item?.title || (run() ? runTitle(run()!) : t("canvasWorkflow"))
   const subtitle = () => props.entry.item?.description || run()?.description
-  const status = () => run() ? t(runLabel(run()!)) : t(props.entry.draft ? "canvasDrafting" : "canvasPublished")
+  const status = () => {
+    const latest = run()
+    if (!latest) return t(props.entry.draft ? "canvasDrafting" : "canvasPublished")
+    const state = t(runLabel(latest))
+    return props.entry.at < Number(latest.startedAt) ? `${t("canvasLatestRun")} · ${state}` : state
+  }
   return (
     <section class="assistant-process canvas-conversation-card" data-canvas-card={props.entry.id} aria-label={title()}>
       <button class="assistant-process-header canvas-card-heading" type="button" aria-expanded={props.expanded} aria-controls={id}
@@ -159,9 +166,18 @@ export function CanvasWorkflowPanel(props: {
     ...props.activity.finished().map((run) => ({ status: "canvasFinished" as const, run })),
     ...published().map((item) => ({ status: "canvasPublished" as const, item })),
   ])
+  const duplicates = createMemo(() => {
+    const titles = new Set<string>()
+    const repeated = new Set<string>()
+    for (const row of rows()) {
+      const name = "item" in row ? row.item.title : runTitle(row.run)
+      if (titles.has(name)) repeated.add(name)
+      titles.add(name)
+    }
+    return repeated
+  })
   const byKey = createMemo(() => new Map(rows().map((row) => ["item" in row ? row.item.id : row.run.runId, row] as const)))
   const choose = (run: Run) => {
-    props.activity.markRun(run)
     setError("")
     props.selectRun(run.runId)
   }
@@ -229,21 +245,25 @@ export function CanvasWorkflowPanel(props: {
                     const item = () => { const entry = row(); return entry && "item" in entry ? entry.item : undefined }
                     const run = () => { const entry = row(); return entry && "run" in entry ? entry.run : undefined }
                     const name = () => item()?.title ?? (run() ? runTitle(run()!) : "")
+                    const revision = () => item()?.revision ?? run()?.canvas?.revision
                     const at = () => Number(item()?.updatedAt ?? run()?.updatedAt)
                     const iso = () => Number.isFinite(at()) ? new Date(at()).toISOString() : undefined
                     const steps = createMemo(() => run()?.status === "running" ? progress(run()!) : undefined)
                     const detail = () => run()?.paused || run()?.status === "failed" || run()?.status === "killed" ? t(runLabel(run()!)) :
                       steps()?.total ? `${steps()!.position}/${steps()!.total}` : undefined
                     return <button type="button" class="web-subagents-row canvas-panel-item" data-state={run()?.paused ? "paused" : run()?.status ?? "draft"}
-                      title={`${name()} · ${run() ? t(runLabel(run()!)) : t(state)}`} onClick={() => {
+                      title={[name(), run() ? t(runLabel(run()!)) : t(state), revision(), stamp(at())].filter(Boolean).join(" · ")} onClick={() => {
                         const draft = item()
-                        if (draft) { props.activity.markItem(draft); props.openCanvas(draft.id); return }
+                        if (draft) { props.openCanvas(draft.id); return }
                         if (run()) choose(run()!)
                       }}>
                       <span class="canvas-list-icon" aria-hidden="true"><Show when={run()} fallback={<WorkbenchIcon name={state === "canvasPublished" ? "published" : "draft"} />}>{(r) => <RunStatusIcon run={r()} />}</Show></span>
                       <strong>{name()}</strong>
+                      <Show when={revision() && duplicates().has(name())}>
+                        <span class="web-subagents-state">{revision()?.slice(0, 8)}</span>
+                      </Show>
                       <Show when={detail()}><span class="web-subagents-state">{detail()}</span></Show>
-                      <Show when={iso()}>{(date) => <time dateTime={date()} title={stamp(at())}>{getRelativeTime(date(), language.t)}</time>}</Show>
+                      <Show when={iso()}>{(date) => <time dateTime={date()} title={stamp(at())}>{Date.now() - at() >= 7 * 86_400_000 ? new Date(at()).toLocaleDateString(language.intl()) : getRelativeTime(date(), language.t)}</time>}</Show>
                       <Show when={item() ? props.activity.itemUnread(item()!) : run() && props.activity.runUnread(run()!)}><i class="canvas-unread" role="img" aria-label={t("canvasUnread")} /></Show>
                     </button>
                   }}</For>

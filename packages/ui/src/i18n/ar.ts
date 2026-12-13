@@ -1,4 +1,13 @@
 export const dict = {
+  "ui.imagePreview.download": "تنزيل الصورة",
+  "ui.imagePreview.previous": "الصورة السابقة",
+  "ui.imagePreview.next": "الصورة التالية",
+  "ui.imagePreview.zoomOut": "تصغير",
+  "ui.imagePreview.zoomIn": "تكبير",
+  "ui.imagePreview.fit": "ملاءمة الصورة للنافذة",
+  "ui.imagePreview.unavailable": "تعذّر تحميل هذه الصورة.",
+  "ui.imagePreview.downloadFailed": "تعذّر تنزيل الصورة.",
+
   "ui.sessionReview.title": "تغييرات الجلسة",
   "ui.sessionReview.title.git": "تغييرات Git",
   "ui.sessionReview.title.branch": "تغييرات الفرع",

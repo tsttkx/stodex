@@ -92,9 +92,10 @@ export function SettingsCapabilities(props: {
     if (!confirmed) throw new Error(language.t("common.requestFailed"))
     // The backend returns effective modes, including skill-frontmatter restrictions.
     skillActions.mutate((current) => current && { ...current, items: confirmed.data })
-    const commands = await owner.client.command.list({}, options)
-    if (!current() || capabilityScope() !== owner) return
-    owner.sync.child(owner.directory)[1]("command", commands.data ?? [])
+    await owner.sync.refreshCommands({
+      directory: owner.scope === "global" ? undefined : owner.directory,
+      signal: controller.signal,
+    })
   }
   const [mcp, mcpActions] = createResource(
     () => props.kind !== "skills" && (props.kind === "mcp" || !!directory()) && client(),

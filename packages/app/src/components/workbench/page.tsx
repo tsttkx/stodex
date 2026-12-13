@@ -1,5 +1,6 @@
 import { libraryAutosave, type LibraryAutosave } from "./library-autosave"
 import { WebApplicationLoading } from "../web-application-loading"
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { batch, createEffect, createMemo, createSignal, createUniqueId, For, lazy, on, onCleanup, onMount, Show, Suspense, untrack, useContext } from "solid-js"
 import { libraryEntryPending, requestedWorkbenchItem, WorkbenchContentReady, WorkbenchPresentation, type WorkbenchPage } from "./presentation"
 import { createStore, unwrap } from "solid-js/store"
@@ -10,7 +11,7 @@ import { getFilename } from "@stodex-ai/core/util/path"
 import { PromptProvider, usePrompt, type WorkspaceContextItem } from "@/context/prompt"
 import { Schema } from "effect"
 import { Workbench } from "@stodex-ai/schema/workbench"
-import type { WorkbenchSave } from "@stodex-ai/sdk/v2"
+import type { DynamicWorkflowRunProgress, WorkbenchSave } from "@stodex-ai/sdk/v2"
 import { FileProvider } from "@/context/file"
 import { ModelsProvider } from "@/context/models"
 import { SDKProvider, useSDK } from "@/context/sdk"
@@ -22,6 +23,7 @@ import { ServerConnection } from "@/context/server"
 import { useLanguage } from "@/context/language"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { MenuV2 } from "@stodex-ai/ui/v2/menu-v2"
+import { DialogV2, DialogHeader, DialogTitle, DialogBody } from "@stodex-ai/ui/v2/dialog-v2"
 import { Icon } from "@stodex-ai/ui/icon"
 import { Persist, persisted } from "@/utils/persist"
 import { formatServerError, isConflictError } from "@/utils/server-errors"
@@ -49,13 +51,14 @@ import "./library-appearance.css"
 import "./library-markdown.css"
 
 const WorkflowStudio = lazy(() => import("./workflow-studio"))
+const WorkflowLogDetail = lazy(() => import("./workflow-log-detail").then(module => ({ default: module.WorkflowLogDetail })))
 const LibraryEditor = lazy(() => import("./library-editor"))
 const LibraryFile = lazy(() => import("./library-file"))
 const ExperienceEditor = lazy(() => import("./experience-editor"))
 const ImportFile = lazy(() => import("./import-file"))
 const MemoryImport = lazy(() => import("./memory-import"))
 const recentPreviewCount = 5
-type LibraryCatalog = "all" | "page" | "slides" | "images"
+type LibraryCatalog = "all" | "page" | "slides" | "images" | "sheets"
 const spaceTypes = [
   ["all", "all"], ["page", "pages"], ["slides", "slides"], ["sheets", "librarySpaceSpreadsheet"],
   ["images", "images"], ["markdown", "libraryMarkdown"], ["word", "libraryWordFiles"],
@@ -182,8 +185,8 @@ export default function WorkbenchPage(props: { page: WorkbenchPage; active?: boo
       {(directory) => <SDKProvider directory={() => hostDirectory() ?? directory}>
         <PromptProvider>
           <SDKProvider directory={directory}>
-          <ModelsProvider directory={() => hostDirectory() ?? directory}>
-          <FileProvider>
+          <ModelsProvider directory={() => hostDirectory() ?? (props.page === "library" ? sync().data.path.home : directory)}>
+          <FileProvider library={props.page === "library"}>
             <WorkbenchContent {...props} projects={projects} hostDirectory={hostDirectory} legacyProjects={() => props.page === "library"
               ? projects().filter((project) => migration[historyDirectoryKey(project)] === "done") : projects()}
               legacyPending={() => {
@@ -217,6 +220,10 @@ function WorkbenchContent(props: {
   const [query, setQuery] = useSearchParams<{ workbenchItem?: string; workbenchTable?: string; workbenchDirectory?: string; workbenchCreate?: string; draftId?: string }>()
   const cache = useQueryClient()
   const canvasActivity = useCanvasActivity()
+  const workflowActivity = () => {
+    const activity = props.page === "workflows" ? canvasActivity() : undefined
+    return activity?.sdk.scope === sdk.scope ? activity : undefined
+  }
   const presentation = useContext(WorkbenchPresentation)
   const hostSession = () => props.hostSessionID?.()
   const prompt = usePrompt()
@@ -268,6 +275,7 @@ function WorkbenchContent(props: {
     creatingWorkbook: false,
     loading: false,
     openingWorkflow: "",
+    requestedWorkflowRun: undefined as { itemID: string; runID: string } | undefined,
     error: "",
     importing: "",
     using: false,
@@ -376,6 +384,13 @@ function WorkbenchContent(props: {
     staleTime: 10_000,
     retry: false,
   }))
+  const orphanWorkflowRuns = createMemo(() => {
+    const activity = workflowActivity()
+    if (!activity || !(workflows.isSuccess || workflows.isRefetchError)) return []
+    const ids = new Set(workflows.data?.map(item => item.id))
+    return activity.runs().filter(run => run.canvas && !ids.has(run.canvas.itemID) &&
+      (run.status === "running" || activity.runUnread(run)))
+  })
   const draft = () => drafts.items[state.selected]
   const value = () => draft()?.value
   const isSaving = (key = state.selected) => (key ? !!savingDrafts[key] : false) || state.saving
@@ -417,7 +432,7 @@ function WorkbenchContent(props: {
   const listPending = () => props.page === "workflows" ? workflows.isPending : visibleList().isLoading
   const listError = () => props.page === "workflows" ? workflows.error : visibleList().error
   const stored = () => props.page === "workflows"
-    ? (workflows.isSuccess ? workflows.data : []).map(item => ({ ...item, directory: sdk.directory })).sort((a, b) => b.updatedAt - a.updatedAt)
+    ? (workflows.isSuccess || workflows.isRefetchError ? workflows.data ?? [] : []).map(item => ({ ...item, directory: sdk.directory })).sort((a, b) => b.updatedAt - a.updatedAt)
     : (list.isSuccess ? list.data.pages.flatMap((page) => page.items) : []).map((item) => ({ ...item, directory: sdk.directory }))
   const spaces = createMemo(() => (spaceListing.isSuccess ? spaceListing.data : stored()).filter((item) => item.kind === "space"))
   const librarySummaries = createMemo(() => props.page === "library"
@@ -433,10 +448,10 @@ function WorkbenchContent(props: {
   const catalog = (): LibraryCatalog | undefined => {
     if (props.page !== "library" || state.folder) return
     const category = state.category
-    if (category === "all" || category === "page" || category === "slides" || category === "images") return category
+    if (category === "all" || category === "page" || category === "slides" || category === "images" || category === "sheets") return category
   }
   const [catalogTab, setCatalogTab] = createStore({
-    current: "all" as "all" | "favorite" | "owned" | "shared" | "uploaded",
+    current: "all" as "all" | "favorite" | "owned" | "uploaded",
     ownedType: "all" as (typeof spaceTypes)[number][0] | "favorite",
     sort: "recent" as "recent" | "title",
     hideTemplates: false,
@@ -499,7 +514,6 @@ function WorkbenchContent(props: {
           if (state.category === "all" && state.folder &&
             (item.parentID ?? "") !== state.folder) return false
           if (activeSpace() && state.spaceType !== "all" && libraryContentType(item) !== state.spaceType) return false
-          if (catalog() && catalogTab.current === "shared") return false
           if (catalog() && catalogTab.current === "favorite" && !isFavorite(item.id)) return false
           if (catalog() === "all" && catalogTab.current === "owned") {
             const filter = catalogTab.ownedType
@@ -582,6 +596,9 @@ function WorkbenchContent(props: {
     const entry = drafts.items[key]
     return entry?.value.id === id || entry?.pending?.id === id
   })
+  const markWorkflowItem = (id: string, revision?: string) => {
+    if (revision) workflowActivity()?.markItem({ id, revision })
+  }
   const open = async (item: { id: string; local?: boolean; revision?: string }, reload = false) => {
     if (props.active === false) return
     if (!reload && !state.loading && value()?.id === item.id) return
@@ -592,11 +609,6 @@ function WorkbenchContent(props: {
       workbenchItem: item.id,
       workbenchTable: query.workbenchItem === item.id ? query.workbenchTable : undefined,
     }, { replace: true, scroll: false })
-    const activity = props.page === "workflows" ? canvasActivity() : undefined
-    if (activity?.sdk.scope === sdk.scope) {
-      const summary = activity.items().find((entry) => entry.id === item.id)
-      if (summary) activity.markItem(summary)
-    }
     set({ error: "", using: false, importing: "", remoteChange: false, preview: undefined, navigationOpen: false })
     const cachedKey = draftKeyFor(item.id)
     const cached = cachedKey ? drafts.items[cachedKey] : undefined
@@ -621,6 +633,7 @@ function WorkbenchContent(props: {
       }
       set({ selected: cachedKey, loading: false, openingWorkflow: "" })
       selectRoute()
+      markWorkflowItem(item.id, cached.value.expectedRevision)
       if (props.page === "library" && cached.value.id) {
         const item = cached.value
         recordRecent({ id: item.id!, title: item.title, path: item.data.kind === "file" ? item.data.path : undefined })
@@ -646,6 +659,7 @@ function WorkbenchContent(props: {
         write("items", cachedKey ?? item.id, { value: next, base: JSON.stringify(next), updatedAt: loaded.updatedAt, sourceRun: loaded.sourceRun, pending: undefined })
         set("selected", cachedKey ?? item.id)
         selectRoute()
+        markWorkflowItem(loaded.id, loaded.revision)
         if (props.page === "library") {
           recordRecent({ id: item.id, title: next.title, path: next.data.kind === "file" ? next.data.path : undefined })
         }
@@ -932,11 +946,35 @@ function WorkbenchContent(props: {
     navigate(sessionHref(ServerConnection.key(server), id) + (runId ? "?" + new URLSearchParams({ canvasRun: runId }) : ""))
   }
   const source = () => openConversation(value()?.sourceSessionID)
+  const workflowRunLabel = (run: DynamicWorkflowRunProgress) => t(run.status === "running"
+    ? run.paused ? "canvasPaused" : "canvasRunning"
+    : run.status === "completed" ? "canvasSucceeded" : run.status === "failed" ? "canvasFailed" : "canvasStopped")
+  const showWorkflowRun = (item: { id: string; local?: boolean; revision?: string }, run: DynamicWorkflowRunProgress) => {
+    set("requestedWorkflowRun", { itemID: item.id, runID: run.runId })
+    void open(item)
+  }
+  const showOrphanWorkflowRun = (run: DynamicWorkflowRunProgress) => {
+    const activity = workflowActivity()
+    if (!activity) return
+    dialog.show(() => <DialogV2 class="wb-orphan-run-dialog" size="large">
+      <DialogHeader hideClose><DialogTitle>{t("canvasRunDetails")}</DialogTitle></DialogHeader>
+      <DialogBody class="canvas-panel wb-orphan-run-body">
+        <Suspense fallback={<WebLoading fill />}>
+          <WorkflowLogDetail directory={run.runDirectory ?? activity.sdk.directory} summary={run}
+            onSnapshot={snapshot => activity.markRun(snapshot)}
+            stamp={at => new Intl.DateTimeFormat(language.intl(), { dateStyle: "short", timeStyle: "short" }).format(Number(at))}
+            close={dialog.close} openChat={openConversation} busy={false}>
+            <span class="wb-orphan-run-title">{run.canvas?.title || run.workflowName}</span>
+          </WorkflowLogDetail>
+        </Suspense>
+      </DialogBody>
+    </DialogV2>)
+  }
   const clearDetail = () => {
     ++lifetime.request
     setQuery({ workbenchItem: props.page === "library" ? state.folder || undefined : undefined, workbenchTable: undefined, workbenchDirectory: undefined },
       { replace: true, scroll: false })
-    set({ selected: "", error: "", remoteChange: false, preview: undefined, loading: false })
+    set({ selected: "", error: "", remoteChange: false, preview: undefined, loading: false, requestedWorkflowRun: undefined })
   }
   const back = async () => {
     const request = lifetime.request
@@ -1735,7 +1773,6 @@ function WorkbenchContent(props: {
   })
   createEffect(() => {
     if (props.active === false || props.page !== "library" || state.category === "trash" || !ready()) return
-    if (catalog() && catalogTab.current === "shared") return
     if (!state.query.trim() && !state.folder && state.category === "all" && catalogTab.current === "all" && catalogTab.sort === "recent" && !value()?.id) return
     if (list.hasNextPage && !list.isFetching && !list.isFetchNextPageError) void list.fetchNextPage()
   })
@@ -1793,7 +1830,7 @@ function WorkbenchContent(props: {
   const showContents = () => !activeSpace() || state.spaceTab === "contents"
   const templateCategory = () => {
     const category = catalog()
-    if (!category || category === "images" || catalogTab.hideTemplates || catalogTab.current !== "all" || state.query.trim()) return
+    if (!category || category === "images" || category === "sheets" || catalogTab.hideTemplates || catalogTab.current !== "all" || state.query.trim()) return
     return category
   }
   const catalogEntries = createMemo(() => {
@@ -1812,12 +1849,11 @@ function WorkbenchContent(props: {
   const emptyLibraryTitle = () => {
     if (state.query.trim()) return t("noMatch")
     if (state.category === "favorites" || catalogTab.current === "favorite" || (catalogTab.current === "owned" && catalogTab.ownedType === "favorite")) return t("libraryNoFavorites")
-    if (catalogTab.current === "shared") return t("libraryNoShared")
     if (catalog() === "images") return t(catalogTab.current === "uploaded" ? "libraryNoUploads" : "libraryNoImages")
     return t("empty")
   }
   const showTemplates = async () => {
-    if ((!catalog() || catalog() === "images") && !await libraryCategory("all")) return
+    if ((!catalog() || catalog() === "images" || catalog() === "sheets") && !await libraryCategory("all")) return
     set("query", "")
     setCatalogTab({ current: "all", hideTemplates: false })
     requestAnimationFrame(() => templates?.scrollIntoView({ block: "nearest" }))
@@ -1851,7 +1887,8 @@ function WorkbenchContent(props: {
   const librarySearch = () => (
     <label class="wb-search">
       <WorkbenchIcon name="search" />
-      <input ref={searchInput} type="search" aria-label={t("search")} placeholder={t(props.page === "library" ? "librarySearch" : "search")} value={state.query}
+      <input ref={searchInput} type="search" aria-label={t("search")} title={t(props.page === "library" ? "librarySearch" : "search")}
+        placeholder={t(props.page === "library" ? "librarySearchShort" : "search")} value={state.query}
         onInput={(event) => {
           const value = event.currentTarget.value
           set("query", value)
@@ -2139,21 +2176,17 @@ function WorkbenchContent(props: {
                     <WorkbenchIcon name="plus" />{t(props.page === "workflows" ? "newWorkflow" : "newExperience")}
                   </button>}>
                     <Show when={activeSpace()} fallback={
-                      <Show when={catalog()} fallback={
-                        <Show when={state.category === "sheets" && !state.folder} fallback={libraryCreate(false)}>
-                          <button type="button" class="wb-primary" disabled={state.creatingWorkbook || isSaving() || state.busy || state.uploading}
-                            onClick={() => void createWorkbook()}>{t("libraryCreateWorkbook")}</button>
-                        </Show>
-                      }>{(category) =>
+                      <Show when={catalog()} fallback={libraryCreate(false)}>{(category) =>
                         <div class="wb-space-heading-actions">
                           {librarySearch()}
                           <Show when={category() !== "all"} fallback={libraryCreate(false)}>
-                            <button type="button" class="wb-primary" disabled={isSaving() || state.uploading} onClick={() => {
+                            <button type="button" class="wb-primary" disabled={isSaving() || state.uploading || (category() === "sheets" && (state.creatingWorkbook || state.busy))} onClick={() => {
+                              if (category() === "sheets") return void createWorkbook()
                               if (category() === "page") return newItem()
                               if (category() === "slides") return launchSlides()
                               imageUploadInput?.click()
                             }}>
-                              {t(category() === "page" ? "createPage" : category() === "slides" ? "libraryCreateSlides" : "libraryUploadImage")}
+                              {t(category() === "sheets" ? "libraryCreateWorkbook" : category() === "page" ? "createPage" : category() === "slides" ? "libraryCreateSlides" : "libraryUploadImage")}
                             </button>
                           </Show>
                         </div>
@@ -2168,12 +2201,12 @@ function WorkbenchContent(props: {
                     <Show when={category() === "all" && catalogTab.current === "owned"} fallback={
                     <div class="wb-catalog-tabs" role="tablist" aria-label={t("library")}>
                       <For each={category() === "images" ? ["all", "uploaded"] as const
-                        : category() === "page" ? ["all", "owned", "shared"] as const
-                        : ["all", "favorite", "owned", "shared"] as const}>
+                        : category() === "page" ? ["all", "owned"] as const
+                        : ["all", "favorite", "owned"] as const}>
                         {(tab) => <button type="button" role="tab" aria-selected={catalogTab.current === tab}
                           onClick={() => setCatalogTab("current", tab)}>{t({
                             all: category() === "images" ? "libraryCatalogImages" : category() === "all" ? "libraryCatalogRecommended" : "all",
-                            favorite: "favorites", owned: "libraryCatalogOwned", shared: "libraryCatalogShared", uploaded: "libraryCatalogUploaded",
+                            favorite: "favorites", owned: "libraryCatalogOwned", uploaded: "libraryCatalogUploaded",
                           }[tab] as Parameters<typeof t>[0])}</button>}
                       </For>
                     </div>
@@ -2189,7 +2222,8 @@ function WorkbenchContent(props: {
                       <div class="wb-catalog-view">
                         <Show when={category() !== "page"}>
                           <MenuV2 placement="bottom-end" gutter={6}>
-                            <MenuV2.Trigger aria-label={t("librarySortRecent")}><WorkbenchIcon name="list" size={14} /></MenuV2.Trigger>
+                            <MenuV2.Trigger aria-label={t(catalogTab.sort === "recent" ? "librarySortRecent" : "librarySortTitle")}
+                            title={t(catalogTab.sort === "recent" ? "librarySortRecent" : "librarySortTitle")}><WorkbenchIcon name="sort" size={14} /></MenuV2.Trigger>
                             <MenuV2.Portal>
                               <MenuV2.Content class="web-file-actions-menu wb-library-menu">
                                 <MenuV2.RadioGroup value={catalogTab.sort} onChange={(value) => setCatalogTab("sort", value === "title" ? "title" : "recent")}>
@@ -2343,19 +2377,31 @@ function WorkbenchContent(props: {
                 </div>
                 </Show>
                 {errorNotice(true)}
+                <Show when={orphanWorkflowRuns().length}>
+                  <section class="wb-orphan-workflow-runs" aria-label={t("canvasRunDetails")}>
+                    <For each={orphanWorkflowRuns()}>{run =>
+                      <button type="button" data-workflow-run={run.runId} onClick={() => showOrphanWorkflowRun(run)}>
+                        <WorkbenchIcon name="workflows" size={16} />
+                        <strong>{run.canvas?.title || run.workflowName}</strong>
+                        <span>{workflowRunLabel(run)}</span>
+                        <Show when={workflowActivity()?.runUnread(run)}>
+                          <i class="canvas-unread" role="status" aria-label={t("canvasUnreadResults")} />
+                        </Show>
+                        <span>{t("canvasRunDetails")}</span>
+                      </button>
+                    }</For>
+                  </section>
+                </Show>
                 <Show when={props.page === "experience"}>
                   <div class="wb-experience-intro">
                     <WorkbenchIcon name="experience" />
-                    <div>
-                      <strong>{t("experienceIntro")}</strong>
-                      <p>{t("experienceHelp")}</p>
+                    <p>{t("experienceHelp")}</p>
+                    <div class="wb-inline-actions">
+                      <button type="button" onClick={() => set("importing", "memory")}><InterfaceIcon name="brain" size={15} />{t("importMemory")}</button>
+                      <Show when={params.id}>
+                        <button type="button" onClick={() => chatEdit("")}><InterfaceIcon name="message-square" size={15} />{t("extractChat")}</button>
+                      </Show>
                     </div>
-                  </div>
-                  <div class="wb-inline-actions">
-                    <button onClick={() => set("importing", "memory")}>{t("importMemory")} →</button>
-                    <Show when={params.id}>
-                      <button onClick={() => chatEdit("")}>{t("extractChat")} →</button>
-                    </Show>
                   </div>
                 </Show>
                 <Show when={showContents()}>
@@ -2390,10 +2436,8 @@ function WorkbenchContent(props: {
                             ? t("noMatchHelp")
                             : t(props.page === "workflows" ? "emptyWorkflows" : "emptyExperience")}
                         </p>
-                        <Show when={!catalog() && !(activeSpace() && state.spaceType !== "all")}><button class="wb-secondary" onClick={() => newItem()}>
-                          {t(
-                            props.page === "workflows" ? "newWorkflow" : "newExperience",
-                          )}
+                        <Show when={props.page === "workflows" && !catalog()}><button class="wb-secondary" onClick={() => newItem()}>
+                          {t("newWorkflow")}
                         </button></Show>
                       </div>
                       </Show>
@@ -2408,6 +2452,12 @@ function WorkbenchContent(props: {
                     <div class="wb-items" data-kind={props.page} data-space={!!activeSpace() || undefined}>
                       <For each={items()}>
                         {(item) => {
+                          const activity = () => workflowActivity()
+                          const runs = () => activity()?.workflowRuns().get(item.id) ?? []
+                          const running = () => runs().filter(run => run.status === "running")
+                          const unread = () => runs().filter(run => activity()?.runUnread(run))
+                          const latest = () => running()[0] ?? runs()[0]
+                          const draftUnread = () => activity()?.items().some(entry => entry.id === item.id && activity()?.itemUnread(entry))
                           const card = (
                           <button class="wb-item" data-item-id={item.id} title={props.page === "library" ? item.title : undefined}
                             aria-busy={state.loading && state.openingWorkflow === item.id || undefined}
@@ -2415,6 +2465,7 @@ function WorkbenchContent(props: {
                             onFocus={props.page === "workflows" ? () => void WorkflowStudio.preload().catch(() => {}) : undefined}
                             onClick={() => {
                             if (props.page === "library") return openLibraryEntry(item)
+                            set("requestedWorkflowRun", undefined)
                             void open(item)
                           }}>
                             <Show when={props.page === "library"}>
@@ -2441,6 +2492,9 @@ function WorkbenchContent(props: {
                                 </span>
                               </Show>
                               <h3>{item.title}</h3>
+                              <Show when={draftUnread()}>
+                                <span class="wb-workflow-draft-update"><i class="canvas-unread" role="status" aria-label={t("canvasDraftUpdate")} />{t("canvasDraftUpdate")}</span>
+                              </Show>
                               <Show when={props.page === "library" && isFavorite(item.id)}>
                                 <span class="wb-library-favorite" title={t("favorites")}><WorkbenchIcon name="star" size={14} /></span>
                               </Show>
@@ -2484,6 +2538,24 @@ function WorkbenchContent(props: {
                           if (props.page !== "workflows") return card
                           return <div class="wb-workflow-card" data-workflow-id={item.id}>
                             {card}
+                            <Show when={runs().length}>
+                              <div class="wb-workflow-activity">
+                                <Show when={latest()}>{run =>
+                                  <button type="button" data-workflow-run={run().runId} data-run-status={run().paused ? "paused" : run().status}
+                                    title={`${workflowRunLabel(run())} · ${t("canvasRunDetails")}`}
+                                    onClick={() => showWorkflowRun(item, run())}>
+                                    <span class="wb-workflow-state-dot" aria-hidden="true" />
+                                    {workflowRunLabel(run())}<Show when={running().length > 1}> · {running().length}</Show>
+                                  </button>
+                                }</Show>
+                                <Show when={unread().length}>
+                                  <button type="button" data-unread-results={unread().length}
+                                    onClick={() => showWorkflowRun(item, unread()[0])}>
+                                    <i class="canvas-unread" aria-hidden="true" />{t("canvasUnreadResults")} · {unread().length}
+                                  </button>
+                                </Show>
+                              </div>
+                            </Show>
                             <button type="button" class="wb-workflow-remove" aria-label={t("deleteWorkflow")} title={t("deleteWorkflow")}
                               onClick={event => askDeleteWorkflow(item, event.currentTarget)}><WorkbenchIcon name="trash" size={16} /></button>
                           </div>
@@ -2518,7 +2590,7 @@ function WorkbenchContent(props: {
                     </Show>
                   </Show>
                 </Show>
-                <Show when={visibleList().hasNextPage && (!catalog() || catalogTab.current !== "shared")}>
+                <Show when={visibleList().hasNextPage}>
                   <button
                     class="wb-secondary wb-more"
                     disabled={visibleList().isFetchingNextPage}
@@ -2660,6 +2732,8 @@ function WorkbenchContent(props: {
                   }>
                     <Show when={state.selected} keyed>
                       <WorkflowStudio
+                        active={props.active}
+                        requestedRunID={state.requestedWorkflowRun?.itemID === value().id ? state.requestedWorkflowRun?.runID : undefined}
                         value={value()}
                         dirty={dirty()}
                         busy={state.busy}
@@ -2783,15 +2857,19 @@ function WorkbenchContent(props: {
               <Show
                 when={state.importing === "file"}
                 fallback={
-                  <MemoryImport
-                    onSelect={(title, content, source) =>
-                      create(
-                        { kind: "experience", status: "draft", when: "", steps: [content], exceptions: "", source },
-                        title,
-                        t("memoryReview"),
-                      )
-                    }
-                  />
+                  <Show when={chatDirectory()} keyed>{(directory) =>
+                    <SDKProvider directory={directory}>
+                      <MemoryImport
+                        onSelect={(title, content, source) =>
+                          create(
+                            { kind: "experience", status: "draft", when: "", steps: [content], exceptions: "", source },
+                            title,
+                            t("memoryReview"),
+                          )
+                        }
+                      />
+                    </SDKProvider>
+                  }</Show>
                 }
               >
                 <div class="wb-library-form">

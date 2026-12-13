@@ -1,4 +1,4 @@
-import { Component, Show, createMemo, createResource, onMount } from "solid-js"
+import { Component, Show, createMemo, createResource, onCleanup, onMount } from "solid-js"
 import { createMediaQuery } from "@solid-primitives/media"
 import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
 import { SelectV2 } from "@stodex-ai/ui/v2/select-v2"
@@ -98,9 +98,11 @@ export const SettingsGeneralV2: Component<{
 
   const updater = useUpdaterAction()
 
-  const dir = createMemo(() => {
-    if (!props.sessionID) return undefined
-    return serverSync().session.lineage.peek(props.sessionID)?.session.directory
+  const session = createMemo(() => props.sessionID ? permission.session(props.sessionID) : undefined)
+  const dir = () => session()?.directory
+  let closed = false
+  onCleanup(() => {
+    closed = true
   })
   const accepting = createMemo(() => {
     const value = dir()
@@ -282,13 +284,15 @@ export const SettingsGeneralV2: Component<{
               disabled={
                 !dir() ||
                 permission.saving(props.sessionID, dir()!) ||
-                serverSync().session.data.info[props.sessionID ?? ""]?.metadata?.staticWorkflow !== undefined ||
-                serverSync().session.data.info[props.sessionID ?? ""]?.metadata?.dynamicWorkflow !== undefined
+                session()?.metadata?.staticWorkflow !== undefined ||
+                session()?.metadata?.dynamicWorkflow !== undefined
               }
               onSelect={(mode) => {
                 const directory = dir()
-                if (!mode || !directory) return
-                void permission.setMode(mode, props.sessionID, directory).catch((error: unknown) => {
+                const sessionID = props.sessionID
+                if (!mode || !directory || !sessionID) return
+                void permission.setMode(mode, sessionID, directory).catch((error: unknown) => {
+                  if (closed || props.sessionID !== sessionID || dir() !== directory) return
                   showToast({
                     title: language.t("permission.mode.saveFailed"),
                     description: error instanceof Error ? error.message : language.t("common.requestFailed"),

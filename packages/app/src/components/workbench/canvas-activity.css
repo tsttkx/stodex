@@ -67,6 +67,7 @@
   --studio-raised: var(--canvas-surface);
   --studio-line: var(--canvas-line);
   --studio-label: var(--canvas-muted);
+  --studio-tint: var(--surface-base-hover, light-dark(rgb(0 0 0 / 6%), rgb(255 255 255 / 9%)));
   --studio-accent: var(--canvas-blue);
   --studio-ink: var(--canvas-ink);
   display: flex;

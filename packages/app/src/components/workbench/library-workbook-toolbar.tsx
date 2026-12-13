@@ -6,7 +6,7 @@ import { workbookNumberFormats, type CellFormat } from "./library-workbook-forma
 import type { SheetShift } from "./library-workbook-shift"
 
 const alignments = [
-  ["general", "libraryNumberGeneral"], ["left", "librarySlideAlignLeft"], ["center", "librarySlideAlignCenter"], ["right", "librarySlideAlignRight"],
+  ["general", "libraryCellAlignAuto"], ["left", "librarySlideAlignLeft"], ["center", "librarySlideAlignCenter"], ["right", "librarySlideAlignRight"],
 ] as const
 
 export function LibraryWorkbookToolbar(props: {
@@ -36,7 +36,7 @@ export function LibraryWorkbookToolbar(props: {
     {selector(t("libraryFontSize"), String(props.format.size), ["8","9","10","11","12","14","16","18","20","24","28","32","36","48","72"], (size) => props.change({ size: Number(size) }))}
     <button type="button" aria-label={t("libraryBold")} title={t("libraryBold")} disabled={props.disabled}
       aria-pressed={props.format.bold} onClick={() => props.change({ bold: !props.format.bold })}><b>B</b></button>
-    {selector(t("librarySlideAlign"), t(alignments.find(([value]) => props.format.align === value)?.[1] ?? "libraryNumberGeneral"),
+    {selector(t("libraryCellAlign"), t(alignments.find(([value]) => props.format.align === value)?.[1] ?? "libraryCellAlignAuto"),
       alignments.map(([, label]) => t(label)), (label) => props.change({ align: alignments.find((item) => t(item[1]) === label)![0] }))}
     <MenuV2 placement="bottom-start" gutter={5}>
       <MenuV2.Trigger type="button" aria-label={t("libraryCellFill")} title={t("libraryCellFill")} disabled={props.disabled}>

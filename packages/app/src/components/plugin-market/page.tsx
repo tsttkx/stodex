@@ -117,19 +117,33 @@ export default function PluginMarket(props: { connection?: ServerConnection.Any;
       if (!target.signal.aborted) set("markets", source, previous => ({ entries: [], ...previous, loading: false, error: message(error), failedAt: Date.now() }))
     }
   }
+  const entryID = (entry: Plugins["entries"][number]) =>
+    typeof entry.options?.marketplace === "string" ? entry.options.marketplace : marketSpecKey(entry.spec)
+  let listVersion = 0
   const read = async (target: NonNullable<ReturnType<typeof owner>>) => {
+    const version = ++listVersion
+    const current = () => !target.signal.aborted && version === listVersion
     set({ loading: true, error: "" })
     try {
-      const response = await target.client.plugin.list({}, { signal: target.signal, throwOnError: true })
+      const signal = AbortSignal.any([target.signal, AbortSignal.timeout(20_000)])
+      const response = await target.client.plugin.list({}, { signal, throwOnError: true })
       if (!Array.isArray(response.data?.entries)) throw new Error(label("服务器未返回插件清单。", "The server did not return a plugin list."))
-      if (!target.signal.aborted) {
-        set("data", reconcile(response.data))
-        set("receipt", undefined)
-      }
+      if (!current()) return
+      const receipt = state.receipt
+      set("data", reconcile(response.data))
+      if (!receipt) return
+      const confirmed = receipt.files.every(file => response.data.entries.some(entry =>
+        entryID(entry) === receipt.id && marketSpecKey(entry.source) === marketSpecKey(file),
+      ))
+      if (!confirmed) throw new Error(label("安装位置尚未出现在插件清单中，请刷新核对。", "The installation is missing from the plugin list. Refresh to check again."))
+      set("receipt", undefined)
+      set("notice", label("已安装", "Installed"))
     } catch (error) {
-      if (!target.signal.aborted) set("error", message(error))
+      if (current()) set("error", error instanceof Error && error.name === "TimeoutError"
+        ? label("读取插件清单超时，请刷新重试。", "Loading the plugin list timed out. Refresh to retry.")
+        : message(error))
     } finally {
-      if (!target.signal.aborted) set("loading", false)
+      if (current()) set("loading", false)
     }
   }
   const refresh = (target = owner()) => {
@@ -173,7 +187,7 @@ export default function PluginMarket(props: { connection?: ServerConnection.Any;
   const origins = createMemo(() => {
     const byID = new Map<string, Plugins["entries"]>()
     for (const entry of state.data?.entries ?? []) {
-      const id = typeof entry.options?.marketplace === "string" ? entry.options.marketplace : marketSpecKey(entry.spec)
+      const id = entryID(entry)
       const group = byID.get(id)
       if (group) group.push(entry)
       else byID.set(id, [entry])
@@ -255,6 +269,14 @@ export default function PluginMarket(props: { connection?: ServerConnection.Any;
   })
   const personal = () => authored() || listings().some((row) => marketSpecKey(row.spec) === detailID())
   const ready = () => !!owner() && !!state.data && !state.error && !state.loading && !state.pending && !!preferences()?.[3]()
+  // Personal listings are restored before the server confirms their installation.
+  const checkingInstall = () => !state.error && (!owner() || !state.data || state.loading || !preferences()?.[3]())
+  const installLabel = (id: string) => {
+    if (state.pending === id) return label("安装中", "Installing")
+    if (state.error) return language.t("common.unknown")
+    if (checkingInstall()) return language.t("common.loading")
+    return label("安装", "Install")
+  }
   const scope = () => props.directory ? preferences()?.[0].scope ?? "global" : "global"
   createEffect(on(desktop, target => {
     set("desktopStatus", undefined)
@@ -395,12 +417,12 @@ export default function PluginMarket(props: { connection?: ServerConnection.Any;
         if (item.remote && !remoteDetails.data?.installable) return
         const result = await target.client.plugin.install({ spec: item.spec, scope: scope(), ...(item.remote && { revision: remoteDetails.data?.revision }) }, options)
         if (target.signal.aborted) return
-        if (result.data?.items?.length) set("receipt", { id: item.id, files: result.data.items.map((row) => row.file) })
+        if (!result.data?.items?.length) throw new Error(label("未收到安装位置，请刷新核对。", "No installation locations returned. Refresh to check."))
+        set("receipt", { id: item.id, files: result.data.items.map((row) => row.file) })
       }
-      set("notice", entry ? label("已从所选配置移除", "Removed from the selected configuration") : label("已安装", "Installed"))
+      if (entry) set("notice", label("已从所选配置移除", "Removed from the selected configuration"))
       if (detailID() === item.id && !selected()) backToList()
-      // Listing entries may initialize plugin dependencies. The write has already
-      // finished; use its receipt until the exact editable origins are available.
+      // Keep the receipt visible until the exact configured locations are confirmed.
       void read(target)
     } catch (error) {
       if (!target.signal.aborted) set("actionError", message(error))
@@ -604,7 +626,17 @@ export default function PluginMarket(props: { connection?: ServerConnection.Any;
     layout.view(key).reviewPanel.open()
     layout.tabs(key).setActive(tab)
   }
+  const InstallStatus = (props: { id: string }) => <span class="market-install-state" role="status">
+    <Show when={state.receipt?.id === props.id} fallback={<><InterfaceIcon name="check"/>{label("已安装", "Installed")}</>}>
+      <Show when={!state.loading && state.error} fallback={label("正在核对…", "Checking…")}>
+        <button type="button" class="market-open" onClick={() => { const target = owner(); if (target) void read(target) }}>
+          {label("重新核对", "Check again")}
+        </button>
+      </Show>
+    </Show>
+  </span>
   const InstalledActions = (props: { item: MarketItem; entry?: Origin }) => <>
+    <Show when={state.receipt?.id === props.item.id}><InstallStatus id={props.item.id} /></Show>
     <button class="market-open" disabled={props.item.builtin === "browser-control" && !browser.data} onClick={e => void openPlugin(props.item, e.currentTarget)}>
       {props.item.builtin ? label("打开", "Open") : label("详情", "Details")}
     </button>
@@ -655,8 +687,8 @@ export default function PluginMarket(props: { connection?: ServerConnection.Any;
             <button class="market-summary" onClick={(e) => showDetail(item.id, e.currentTarget)}>
               <Tile item={item}/><span class="market-text"><strong>{item.name}</strong><span title={item.description}>{item.description}</span></span>
             </button>
-            <Show when={isInstalled(item)} fallback={<Show when={item.remote} fallback={<button class="market-install" onClick={() => void change(item)} disabled={!ready()} aria-busy={state.pending === item.id}>
-              {state.pending === item.id ? label("安装中", "Installing") : label("安装", "Install")}
+            <Show when={isInstalled(item)} fallback={<Show when={item.remote} fallback={<button class="market-install" onClick={() => void change(item)} disabled={!ready()} aria-busy={checkingInstall() || state.pending === item.id}>
+              {installLabel(item.id)}
             </button>}><button class="market-install" aria-label={label("查看详情", "View details") + " · " + item.name} onClick={(e) => showDetail(item.id, e.currentTarget)}>{label("详情", "Details")}</button></Show>}>
               <InstalledActions item={item} entry={origins().get(item.id)?.find(row => row.scope === scope()) ?? origins().get(item.id)?.[0]} />
             </Show>
@@ -698,7 +730,7 @@ export default function PluginMarket(props: { connection?: ServerConnection.Any;
           <header><h2>{builtin ? label("内置", "Built in") : language.t("web.plugins.installed")} <span>{rows().length}</span></h2>
             <Show when={!builtin}><div class="market-actions"><RefreshButton /><button class="market-secondary" onClick={() => browse(false)}>{label("浏览插件市场", "Browse marketplace")}</button><AddMenu /></div></Show>
           </header>
-          <For each={rows()} fallback={<div class="market-manage-empty">{busy() ? language.t("common.loading") : state.manageQuery ? label("没有找到匹配的插件", "No matching plugins") : label("尚未安装插件", "No plugins installed")}
+          <For each={rows()} fallback={<div class="market-manage-empty">{state.error ? language.t("common.unknown") : busy() || checkingInstall() ? language.t("common.loading") : state.manageQuery ? label("没有找到匹配的插件", "No matching plugins") : label("尚未安装插件", "No plugins installed")}
             <Show when={!builtin && !state.manageQuery && !busy()}><button class="market-primary" onClick={() => browse(false)}>{label("浏览插件市场", "Browse marketplace")}</button></Show></div>}>
             {item => <For each={origins().get(item.id)?.filter(row => row.scope === scope()) ?? [undefined]}>{entry => <div class="market-row" data-plugin-id={item.id}>
               <button class="market-summary" onClick={e => showDetail(item.id, e.currentTarget)}><Tile item={item} /><span class="market-text"><strong>{item.name}</strong>
@@ -730,8 +762,8 @@ export default function PluginMarket(props: { connection?: ServerConnection.Any;
               </div>
               <div class="market-detail-actions">
                 <Show when={item().skill}><button class="market-detail-action" disabled={!state.data} onClick={() => void openSkillSettings(item())}>{label("打开设置", "Open settings")}</button></Show>
-                <Show when={item().spec && !isInstalled(item()) && (!item().remote || remoteDetails.data?.installable)}><button class="market-detail-action" disabled={!ready()} aria-busy={state.pending === item().id} onClick={() => void change(item())}>{state.pending === item().id ? label("安装中", "Installing") : label("安装", "Install")}</button></Show>
-                <Show when={item().spec && isInstalled(item())}><span class="market-install-state"><InterfaceIcon name="check"/>{label("已安装", "Installed")}</span></Show>
+                <Show when={item().spec && !isInstalled(item()) && (!item().remote || remoteDetails.data?.installable)}><button class="market-detail-action" disabled={!ready()} aria-busy={checkingInstall() || state.pending === item().id} onClick={() => void change(item())}>{installLabel(item().id)}</button></Show>
+                <Show when={item().spec && isInstalled(item())}><InstallStatus id={item().id} /></Show>
               </div>
             </div>
             <p class="market-detail-intro">{item().description || remoteDetails.data?.description}</p>
@@ -780,7 +812,7 @@ export default function PluginMarket(props: { connection?: ServerConnection.Any;
           </section></Show>
           <Show when={item().builtin === "computer-control"}><button class="market-secondary market-detail-extra" onClick={() => open("preview")}>{label("预览操控效果", "Preview computer control")}</button></Show>
           <Show when={canSubmit()}><button class="market-secondary market-detail-extra" onClick={() => open("submission")}><InterfaceIcon name="upload" />{label("投稿到 Stodex 市场", "Submit to the Stodex market")}</button></Show>
-          <Show when={personal() && !isInstalled(item())}><button class="market-secondary market-detail-extra" disabled={!ready()} onClick={() => void removeListing()}>{label("从个人列表删除", "Delete listing")}</button></Show>
+          <Show when={personal() && !isInstalled(item()) && !checkingInstall() && !state.error}><button class="market-secondary market-detail-extra" disabled={!ready()} onClick={() => void removeListing()}>{label("从个人列表删除", "Delete listing")}</button></Show>
         </>
       }}</Show>
     </article></Show>

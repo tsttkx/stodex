@@ -75,8 +75,7 @@ export const pluginHandlers = HttpApiBuilder.group(InstanceHttpApi, "plugin", (h
 
     const list = Effect.fn("PluginHttpApi.list")(function* () {
       const instance = yield* InstanceState.context
-      const current = yield* config.get()
-      const directories = yield* config.directories()
+      const current = yield* config.pluginSources()
       const rootFiles = yield* ConfigPaths.files("stodex", instance.directory, instance.worktree)
       // Config origins include managed/remote and auto-discovered plugins. Only the
       // actual editable config search paths belong to the mutation allowlist.
@@ -84,7 +83,7 @@ export const pluginHandlers = HttpApiBuilder.group(InstanceHttpApi, "plugin", (h
         ...new Set(
           [
             ...rootFiles,
-            ...[global.config, ...directories].flatMap((directory) =>
+            ...[global.config, ...current.directories].flatMap((directory) =>
               ["stodex", "tui"].flatMap((name) => ConfigPaths.fileInDirectory(directory, name)),
             ),
           ].map((file) => path.resolve(file)),
@@ -108,7 +107,7 @@ export const pluginHandlers = HttpApiBuilder.group(InstanceHttpApi, "plugin", (h
               })),
             ),
             Effect.catch((error) => {
-              failures.push(error.message)
+              failures.push(error.message.includes(source) ? error.message : `${source}: ${error.message}`)
               return Effect.succeed([])
             }),
           ),
@@ -126,7 +125,7 @@ export const pluginHandlers = HttpApiBuilder.group(InstanceHttpApi, "plugin", (h
           })),
         { concurrency: 4 },
       )
-      const readonly = (current.plugin_origins ?? [])
+      const readonly = current.origins
         .filter(
           (origin) =>
             !sources.some((source) => path.resolve(origin.source) === source) &&
@@ -150,7 +149,7 @@ export const pluginHandlers = HttpApiBuilder.group(InstanceHttpApi, "plugin", (h
       return {
         directory: instance.directory, personal: catalog.items,
         entries: [...configured, ...readonly],
-        errors: [...failures, ...catalog.errors, ...(yield* plugins.errors())],
+        errors: [...failures, ...catalog.errors, ...(yield* plugins.errors({ cachedOnly: true }))],
       }
     })
 

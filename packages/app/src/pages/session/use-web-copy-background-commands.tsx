@@ -1,4 +1,5 @@
 import { useCommand } from "@/context/command"
+import { useLanguage } from "@/context/language"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { isWebInterface, usePlatform } from "@/context/platform"
 import { useSDK } from "@/context/sdk"
@@ -17,6 +18,7 @@ import { useQueryClient } from "@tanstack/solid-query"
 
 export function useWebCopyBackgroundCommands() {
   const command = useCommand()
+  const language = useLanguage()
   const dialog = useDialog()
   const platform = usePlatform()
   const sdk = useSDK()
@@ -114,15 +116,15 @@ export function useWebCopyBackgroundCommands() {
       : [
           {
             id: "web.copy",
-            title: "Copy assistant response",
-            description: "Copy the latest assistant response, or /copy N for an older reply",
+            title: language.t("web.slash.copy"),
+            description: language.t("web.slash.copy.description"),
             slash: "copy",
             onSelect: () => void copy().catch(failure),
             onSlash: copy,
           },
           ...["bg", "background"].map((slash) => ({
             id: `web.${slash}`,
-            title: "Continue this session in Agent View",
+            title: language.t("web.slash.background"),
             slash,
             onSelect: () => void background().catch(failure),
             onSlash: background,

@@ -2,6 +2,15 @@ import { dict as en } from "./en"
 type Keys = keyof typeof en
 
 export const dict: Record<Keys, string> = {
+  "ui.imagePreview.download": "Last ned bilde",
+  "ui.imagePreview.previous": "Forrige bilde",
+  "ui.imagePreview.next": "Neste bilde",
+  "ui.imagePreview.zoomOut": "Zoom ut",
+  "ui.imagePreview.zoomIn": "Zoom inn",
+  "ui.imagePreview.fit": "Tilpass bildet til vinduet",
+  "ui.imagePreview.unavailable": "Kunne ikke laste inn bildet.",
+  "ui.imagePreview.downloadFailed": "Kunne ikke laste ned bildet.",
+
   "ui.sessionReview.title": "Sesjonsendringer",
   "ui.sessionReview.title.lastTurn": "Endringer i siste tur",
   "ui.sessionReview.diffStyle.unified": "Samlet",

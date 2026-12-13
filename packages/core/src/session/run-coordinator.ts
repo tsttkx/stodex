@@ -1,6 +1,11 @@
 export * as SessionRunCoordinator from "./run-coordinator"
 
-import { Deferred, Effect, Exit, Fiber, FiberSet, Scope } from "effect"
+import { Context, Deferred, Effect, Exit, Fiber, FiberSet, Scope } from "effect"
+
+// A stop belongs to this drain, even if another prompt arrives during cleanup.
+export const StopRequested = Context.Reference<(key: unknown) => boolean>("@stodex/session/StopRequested", {
+  defaultValue: () => () => false,
+})
 
 /** Serializes execution for each key while allowing different keys to run concurrently. */
 export interface Coordinator<Key, E> {
@@ -43,6 +48,7 @@ export const make = <Key, E>(options: {
       const owner = fork(
         (successor ? Effect.yieldNow : Deferred.await(ready)).pipe(
           Effect.andThen(Effect.suspend(() => options.drain(key, force))),
+          Effect.provideService(StopRequested, (session) => session === key && entry.stopping),
           Effect.onExit((exit) => Effect.sync(() => settle(key, entry, exit))),
           Effect.exit,
           Effect.asVoid,

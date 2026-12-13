@@ -656,6 +656,16 @@ export function createPromptSubmit(input: PromptSubmitInput) {
             },
             { throwOnError: true },
           )
+          // Local commands persist synthetic messages without opening a model
+          // turn. They need no idle event or agent/plugin refresh to be visible.
+          void currentServerSync.session.sync(session.id, { force: true }).catch((error: unknown) => {
+            if (!submission.current(prompt.capture())) return
+            showToast({
+              title: language.t("common.requestFailed"),
+              description: formatServerError(error, language.t),
+              variant: "error",
+            })
+          })
         })
         .then(refreshPlugins)
         .catch((err: unknown) => {

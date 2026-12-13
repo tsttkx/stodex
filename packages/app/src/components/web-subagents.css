@@ -677,6 +677,10 @@
   color: var(--text-weak);
   text-align: left;
 }
+.web-subagent-detail > .web-subagent-empty {
+  margin: 12px clamp(14px, 5%, 26px);
+  color: var(--text-weak);
+}
 .web-subagent-detail .web-workflow-transcript {
   flex: 1 1 0;
   height: auto;

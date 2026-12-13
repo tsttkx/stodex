@@ -1,4 +1,6 @@
 import { webDirectoryStatus } from "@/utils/web-directory-status"
+import { useQuery } from "@tanstack/solid-query"
+import { loadPathQuery } from "./global-sync/bootstrap"
 import { batch, createEffect, createMemo, onCleanup } from "solid-js"
 import { createStore, produce, reconcile } from "solid-js/store"
 import { createSimpleContext } from "@stodex-ai/ui/context"
@@ -61,9 +63,11 @@ function errorMessage(error: unknown, fallback: string) {
 export const { use: useFile, provider: FileProvider } = createSimpleContext({
   name: "File",
   gate: false,
-  init: () => {
+  init: (props: { library?: boolean } = {}) => {
     const sdk = useSDK()
-    const sync = useSync()
+    // The managed library needs its path status, not a project session, VCS and MCP bootstrap.
+    const library = props.library ? useQuery(() => loadPathQuery(sdk().scope, sdk().directory, sdk().client)) : undefined
+    const sync = library ? undefined : useSync()
     const params = useParams()
     const serverSDK = useServerSDK()
     const language = useLanguage()
@@ -71,8 +75,11 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
     const layout = useLayout()
 
     const scope = createMemo(() => sdk().directory)
-    const directoryReady = () =>
-      !isWebInterface(platform) || webDirectoryStatus(sync().data.path, scope()) === "available"
+    const directoryReady = () => {
+      if (!isWebInterface(platform)) return true
+      const status = library?.data ?? sync?.().data.path
+      return !!status && webDirectoryStatus(status, scope()) === "available"
+    }
     const path = createPathHelpers(scope)
     const tabs = layout.tabs(() =>
       SessionStateKey.from(serverSDK().scope, SessionRouteKey.fromRoute(base64Encode(sdk().directory), params.id)),
@@ -181,6 +188,9 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
           draft.error = message
         }),
       )
+      // The active preview owns a retryable alert. A second, unrelated toast
+      // would outlive a successful retry or a switch to another document.
+      if (!library && (store.file[file]?.preview || view().preview(file))) return
       showToast({
         variant: "error",
         title: language.t("toast.file.loadFailed.title"),
@@ -210,12 +220,13 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
       const managed = isLibraryUploadPath(file)
       const read = async () => {
         const parent = file.slice(0, file.lastIndexOf("/"))
-        const result = await client.file.list({ path: parent })
+        const result = await client.file.list({ path: parent }, { throwOnError: false })
+        if (result.error || !result.data) throw new Error(language.t("web.fileCard.folderUnavailable"))
         const name = getFilename(file)
         const windows = /^[a-z]:/i.test(directory)
         if (!result.data?.some(node => node.type === "file" &&
           (windows ? node.name.toLowerCase() === name.toLowerCase() : node.name === name)))
-          throw new Error(language.t("web.fileCard.unavailable"))
+          throw new Error(language.t("web.fileCard.notFound"))
         return client.file.read({ path: file }, { throwOnError: true })
       }
       const promise = Promise.resolve()
@@ -236,7 +247,11 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
             // the workspace root so stale historical links never request it.
             const segments = external ? [target] : file.split("/")
             for (let index = 0; index < segments.length; index++) {
-              const result = await client.file.list({ ...location, path: segments.slice(0, index).join("/") || "." })
+              const result = await client.file.list(
+                { ...location, path: segments.slice(0, index).join("/") || "." },
+                { throwOnError: false },
+              )
+              if (result.error || !result.data) throw new Error(language.t("web.fileCard.folderUnavailable"))
               const name = segments[index]!
               if (
                 !result.data?.some(
@@ -245,7 +260,7 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
                     (windows ? node.name.toLowerCase() === name.toLowerCase() : node.name === name),
                 )
               )
-                throw new Error(language.t("web.fileCard.unavailable"))
+                throw new Error(language.t(index === segments.length - 1 ? "web.fileCard.notFound" : "web.fileCard.parentMissing"))
             }
             return client.file.read({ ...location, path: target }, { throwOnError: true })
           }

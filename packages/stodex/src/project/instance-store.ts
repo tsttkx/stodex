@@ -20,7 +20,7 @@ export interface LoadInput {
 
 export interface Interface {
   readonly load: (input: LoadInput) => Effect.Effect<InstanceContext>
-  readonly placement: (input: LoadInput) => Effect.Effect<InstanceContext>
+  readonly placement: (input: LoadInput, options?: { bootstrap: false }) => Effect.Effect<InstanceContext>
   readonly configured: (input: LoadInput) => Effect.Effect<InstanceContext>
   readonly takeStartupPlacement: (directory: string) => Effect.Effect<ProjectV2.Resolved | undefined>
   readonly reload: (input: LoadInput) => Effect.Effect<InstanceContext>
@@ -49,23 +49,21 @@ const layer: Layer.Layer<Service, never, Project.Service | InstanceBootstrap.Ser
     const scope = yield* Scope.Scope
     const cache = new Map<string, Entry>()
 
+    const resolvePlacement = (input: LoadInput): Effect.Effect<InstanceContext> =>
+      input.project && input.worktree
+        ? Effect.succeed({ directory: input.directory, worktree: input.worktree, project: input.project })
+        : project.fromDirectory(input.directory).pipe(
+            Effect.map((result) => ({
+              directory: input.directory,
+              worktree: result.sandbox,
+              project: result.project,
+              resolved: result.resolved,
+            })),
+          )
+
     const boot = (input: LoadInput & { directory: string }, entry: Entry) =>
       Effect.gen(function* () {
-        const ctx: InstanceContext =
-          input.project && input.worktree
-            ? {
-                directory: input.directory,
-                worktree: input.worktree,
-                project: input.project,
-              }
-            : yield* project.fromDirectory(input.directory).pipe(
-                Effect.map((result) => ({
-                  directory: input.directory,
-                  worktree: result.sandbox,
-                  project: result.project,
-                  resolved: result.resolved,
-                })),
-              )
+        const ctx = yield* resolvePlacement(input)
         // Core-backed compatibility routes only need the resolved placement.
         // Legacy consumers still await `deferred`, after plugin config hooks and init.
         yield* Deferred.succeed(entry.placement, ctx)
@@ -244,7 +242,16 @@ const layer: Layer.Layer<Service, never, Project.Service | InstanceBootstrap.Ser
 
     return Service.of({
       load,
-      placement: (input) => load(input, "placement"),
+      placement: (input, options) => {
+        if (!options) return load(input, "placement")
+        // Inspecting a plugin must not start it or leave a pending startup
+        // that blocks the next install/uninstall when instances are disposed.
+        return Effect.suspend(() => {
+          const directory = FSUtil.resolve(input.directory)
+          const entry = cache.get(directory)
+          return entry ? Deferred.await(entry.placement) : resolvePlacement({ ...input, directory })
+        })
+      },
       configured: (input) => load(input, "configured"),
       takeStartupPlacement,
       reload,

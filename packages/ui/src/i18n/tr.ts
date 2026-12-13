@@ -3,6 +3,15 @@ import { dict as en } from "./en"
 type Keys = keyof typeof en
 
 export const dict = {
+  "ui.imagePreview.download": "Görseli indir",
+  "ui.imagePreview.previous": "Önceki görsel",
+  "ui.imagePreview.next": "Sonraki görsel",
+  "ui.imagePreview.zoomOut": "Uzaklaştır",
+  "ui.imagePreview.zoomIn": "Yakınlaştır",
+  "ui.imagePreview.fit": "Görseli pencereye sığdır",
+  "ui.imagePreview.unavailable": "Bu görsel yüklenemedi.",
+  "ui.imagePreview.downloadFailed": "Görsel indirilemedi.",
+
   "ui.sessionReview.title": "Oturum değişiklikleri",
   "ui.sessionReview.title.git": "Git değişiklikleri",
   "ui.sessionReview.title.branch": "Dal değişiklikleri",

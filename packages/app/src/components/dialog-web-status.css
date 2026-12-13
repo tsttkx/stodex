@@ -1,0 +1,72 @@
+[data-component="web-status"] {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+
+  section {
+    padding-top: 12px;
+    border-top: 1px solid var(--v2-border-border-base);
+    min-width: 0;
+  }
+  h3 {
+    margin: 0 0 8px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--v2-text-text-base);
+  }
+  dl {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0;
+  }
+  [data-slot="status-row"] {
+    display: grid;
+    grid-template-columns: 128px minmax(0, 1fr);
+    align-items: baseline;
+    gap: 4px 16px;
+    min-width: 0;
+  }
+  dt,
+  dd {
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+  dt {
+    color: var(--v2-text-text-muted);
+  }
+  dd {
+    color: var(--v2-text-text-base);
+  }
+  dd:only-child,
+  [data-long-label] > dt,
+  [data-long-label] > dd {
+    grid-column: 1 / -1;
+  }
+  [data-long-label] > dt {
+    color: var(--v2-text-text-base);
+    font-weight: 500;
+  }
+  [data-slot="status-summary"] dd {
+    font-weight: 500;
+  }
+  [data-slot="status-note"] {
+    margin: 0;
+    color: var(--v2-text-text-muted);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+  [role="alert"] {
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (max-width: 480px) {
+  [data-component="web-status"] [data-slot="status-row"] {
+    grid-template-columns: 96px minmax(0, 1fr);
+    column-gap: 12px;
+  }
+}

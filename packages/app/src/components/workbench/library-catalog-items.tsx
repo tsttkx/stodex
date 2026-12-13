@@ -74,7 +74,7 @@ export default function LibraryCatalogItems<Entry extends LibraryCatalogEntry>(p
         <For each={props.items}>{(item) => (
           <button type="button" class="wb-catalog-card" data-item-id={item.id} data-project-directory={item.directory}
             aria-label={item.title} title={item.title} onClick={() => props.onOpen(item)}>
-            <span class="wb-catalog-card-icon"><WorkbenchIcon name={icon(item)} size={25} /></span>
+            <span class="wb-catalog-card-icon" data-icon={icon(item)} data-page={item.kind === "page" || undefined}><WorkbenchIcon name={icon(item)} size={25} /></span>
             <span class="wb-catalog-card-body">
               <span class="wb-catalog-name"><span class="wb-catalog-title">{item.title}</span>{favorite(item)}</span>
               <Show when={item.searchMatch?.snippet || item.description}>{snippet => <span class="wb-catalog-metadata wb-catalog-match">{snippet()}</span>}</Show>

@@ -1,4 +1,10 @@
 /* Use the same geometry and tokens as settings-v2-server-dialog. */
+.web-mcp-dialog [data-slot="dialog-title-group"] {
+  flex: 1;
+}
+.web-mcp-dialog [data-slot="mcp-notices"]:has(> *) {
+  padding-bottom: 12px;
+}
 [data-component="dialog-v2"] [data-slot="dialog-container"]:has(> .management-dialog-v2) {
   width: 480px;
   max-width: calc(100vw - 32px);

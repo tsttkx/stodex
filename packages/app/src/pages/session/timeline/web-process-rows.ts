@@ -67,10 +67,13 @@ export function webProcessRows(
     permissions.filter((item) => item.event === "requested" && answered.has(item.id)).map((item) => item.key),
   )
   const memory = webMemoryUpdate(parts.map(({ part }) => part))
+  // The footer already occupies space during streaming. A late memory receipt
+  // must not insert another line above the answer the user is reading.
+  const inFooter = memory && rows.at(-1)?._tag === "Footer"
   // Remove relocated notices before grouping. Removing them afterwards leaves
   // two adjacent tool disclosures where there is no visible narration boundary.
   parts.forEach(({ part }) => {
-    if (isWebMemoryNotification(part) && partTextKey(part) !== memory?.anchor) obsolete.add(partTextKey(part))
+    if (isWebMemoryNotification(part) && (inFooter || partTextKey(part) !== memory?.anchor)) obsolete.add(partTextKey(part))
     // Launch approval has its own dock; the canvas entry reports progress and
     // completion. Only a failed invocation needs a separate transcript row.
     if (part.type === "tool" && part.tool === "canvas_workflow_run" && part.state.status !== "error") obsolete.add(partTextKey(part))
@@ -119,9 +122,15 @@ export function webProcessRows(
         if (!previous.images && !(firstKey && agents.has(firstKey)) && !(single?.type === "tool" && webToolFiles(single).length))
           return
       }
-      result.push(row._tag === "AssistantPart" && memory && key === memory.anchor
-        ? new TimelineRow.AssistantPart({ ...row, memoryPaths: memory.paths })
-        : row)
+      if (inFooter && row._tag === "Footer") {
+        result.push(new TimelineRow.Footer({ ...row, memoryPaths: memory.paths }))
+        return
+      }
+      if (!inFooter && row._tag === "AssistantPart" && memory && key === memory.anchor) {
+        result.push(new TimelineRow.AssistantPart({ ...row, memoryPaths: memory.paths }))
+        return
+      }
+      result.push(row)
       return
     }
     // Keep a rejected or failed launch individually expandable.

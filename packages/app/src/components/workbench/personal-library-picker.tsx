@@ -10,7 +10,7 @@ import { sessionTitle } from "@/utils/session-title"
 import { WebLoading } from "../web-loading"
 import { loadHistoryPage } from "../web-session-history"
 import { libraryFileIcon, WorkbenchIcon } from "./icon"
-import { personalLibraryQuery } from "./personal-library"
+import { libraryDuplicateLocations, personalLibraryQuery } from "./personal-library"
 import { useWorkbenchText } from "./copy"
 import { libraryInlineMenuStyle, type LibraryInlineMenuPosition } from "./library-inline-menu"
 import "../prompt-input/mention-popover.css"
@@ -71,16 +71,17 @@ export function PersonalLibraryPicker(props: {
     getNextPageParam: (page) => page.next,
     retry: false,
   }))
+  const entries = createMemo(() => showItems() && listing.isSuccess ? listing.data.pages.flatMap((page) => page.items) : [])
   const items = createMemo(() => {
-    if (!showItems() || !listing.isSuccess) return []
     const query = input().trim().normalize("NFKC").toLowerCase()
-    return (listing.data?.pages.flatMap((page) => page.items) ?? []).flatMap((item): (LibraryReference & { updatedAt: number })[] => {
+    return entries().flatMap((item): (LibraryReference & { updatedAt: number })[] => {
       if (item.kind === "workflow" || item.kind === "experience" || item.id === props.exclude || (props.kind && item.kind !== props.kind)) return []
       if (props.kinds && !props.kinds.includes(item.kind)) return []
       if (query && !item.title.normalize("NFKC").toLowerCase().includes(query)) return []
       return [{ id: item.id, kind: item.kind, title: item.title, path: item.path, updatedAt: item.updatedAt }]
     })
   })
+  const locations = createMemo(() => libraryDuplicateLocations(entries(), items(), t("library")))
   const results = createMemo(() => {
     const matchingChats = showChats() && chats.isSuccess && search.text === input().trim()
       ? chats.data?.pages.flatMap((page) => page.sessions.map((chat) => ({
@@ -94,8 +95,8 @@ export function PersonalLibraryPicker(props: {
     (showChats() && (search.text !== input().trim() || chats.isPending || chats.isFetchingNextPage))
   const more = () => (showItems() && listing.hasNextPage) || (showChats() && chats.hasNextPage)
   createEffect(() => {
-    if (!showItems() || !search.text || search.text !== input().trim() || items().length >= 40 ||
-      !listing.hasNextPage || listing.isFetching || listing.isFetchNextPageError) return
+    if (!showItems() || !listing.hasNextPage || listing.isFetching || listing.isFetchNextPageError) return
+    if (!locations().incomplete && (!search.text || search.text !== input().trim() || items().length >= 40)) return
     void listing.fetchNextPage()
   })
   let rows: HTMLDivElement | undefined
@@ -154,6 +155,7 @@ export function PersonalLibraryPicker(props: {
       <div ref={rows} class="prompt-mention-results wb-picker-results" data-component="personal-library-picker">
         <For each={results()}>{(item) => (
           <button type="button" class="prompt-mention-option" data-active={active()?.id === item.id ? "" : undefined}
+            title={locations().labels.has(item.id) ? item.title + " · " + locations().labels.get(item.id) : item.title}
             onPointerMove={() => set("active", item.id)} onClick={() => props.onSelect(item)}>
             <span class="prompt-mention-icon">
               <Show when={item.kind === "chat"} fallback={<WorkbenchIcon name={item.kind === "file" ? libraryFileIcon(item.path) :
@@ -161,7 +163,12 @@ export function PersonalLibraryPicker(props: {
                 <Icon name="speech-bubble" size="small" />
               </Show>
             </span>
-            <span class="prompt-mention-name" title={item.title}>{item.title}</span>
+            <span class="flex min-w-0 flex-col">
+              <span class="prompt-mention-name">{item.title}</span>
+              <Show when={locations().labels.get(item.id)}>{(label) =>
+                <span class="prompt-mention-parent">{label()}</span>
+              }</Show>
+            </span>
           </button>
         )}</For>
         <Show when={error()}>

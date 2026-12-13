@@ -4,6 +4,7 @@ import { createStore } from "solid-js/store"
 import { Icon } from "@stodex-ai/ui/icon"
 import { MenuV2 } from "@stodex-ai/ui/v2/menu-v2"
 import { useWorkbenchText } from "./copy"
+import { LibraryFormatIcon } from "./icon"
 import { WorkbenchSheet } from "./sheet"
 import { formatFencedMarkdownRange, formatMarkdownRange, markdownSourceRange, selectedMarkdownStyle, type MarkdownFormat } from "./library-markdown-format"
 
@@ -24,7 +25,7 @@ export function LibraryMarkdownToolbar(props: {
   disabled: boolean
 }) {
   const t = useWorkbenchText()
-  const [state, set] = createStore({ position: undefined as { x: number; y: number } | undefined,
+  const [state, set] = createStore({ position: undefined as { x: number; y: number; above: boolean } | undefined,
     style: undefined as ReturnType<typeof selectedMarkdownStyle> | undefined, menu: false, link: false, url: "", error: "" })
   let selection: Range | undefined
   let bar: HTMLDivElement | undefined
@@ -50,8 +51,12 @@ export function LibraryMarkdownToolbar(props: {
     const first = Array.from(range.getClientRects()).find(rect => rect.width && rect.bottom > scroll.top && rect.right > left && rect.left < right) ?? box
     const x = Math.max(left, Math.min(right - width, (Math.max(left, first.left) + Math.min(right, first.right) - width) / 2))
     const upper = Math.max(0, scroll.top) + 4
-    const y = first.top - 40 >= upper ? first.top - 40 : Math.min(first.bottom + 4, scroll.bottom - 38, innerHeight - 38)
-    set({ style: selectedMarkdownStyle(range), position: { x, y: Math.max(upper, y) } })
+    const lower = Math.min(innerHeight, scroll.bottom) - 4
+    const height = bar?.offsetHeight ?? 36
+    // Keep the toolbar and its menu together, outside the full multi-line selection.
+    const above = box.top - upper >= height + 4 && (lower - box.bottom < height + 4 || box.top >= innerHeight - box.bottom)
+    const y = above ? box.top - height - 4 : Math.min(box.bottom + 4, lower - height)
+    set({ style: selectedMarkdownStyle(range), position: { x, y: Math.max(upper, y), above } })
   }
   const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(sync) }
   const shortcut = (event: KeyboardEvent) => {
@@ -148,11 +153,11 @@ export function LibraryMarkdownToolbar(props: {
           const label = t(({ bold:"libraryBold", italic:"libraryItalic", link:"libraryLink" } as const)[format])
           return <button type="button" title={label} aria-label={label} aria-pressed={!!state.style?.[format]}
             onPointerDown={(e) => e.preventDefault()} onClick={() => format === "link" ? set({ link: true, url: state.style?.link ?? "", error: "" }) : apply(format)}>
-            {format === "bold" ? <b>B</b> : format === "italic" ? <i>I</i> :
-              <InterfaceIcon name="link" />}
+            {format === "link" ? <InterfaceIcon name="link" size={16} /> : <LibraryFormatIcon name={format} />}
           </button>
         }}</For>
-        <MenuV2 placement="bottom-start" gutter={4} modal={false} open={state.menu} onOpenChange={(menu) => set("menu", menu)}>
+        <MenuV2 placement={position().above ? "top-start" : "bottom-start"} flip={false} gutter={4} modal={false}
+          open={state.menu} onOpenChange={(menu) => set("menu", menu)}>
           <MenuV2.Trigger disabled={state.style?.inTable} aria-label={t("libraryParagraphType")}>{t(styles.find((s) => s.id === state.style?.block)?.label ?? "libraryMdBody")}<Icon name="chevron-down" size="small" /></MenuV2.Trigger>
           <MenuV2.Portal><MenuV2.Content class="web-file-actions-menu wb-library-menu wb-md-style-menu" onCloseAutoFocus={(event) => {
             event.preventDefault()

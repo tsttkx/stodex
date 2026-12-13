@@ -51,6 +51,7 @@ export namespace TimelineRow {
     partID: string
     pending?: boolean
     afterChanges?: boolean
+    memoryPaths?: string[]
   }> {}
   export class Error extends Data.TaggedClass("Error")<{
     userMessageID: string

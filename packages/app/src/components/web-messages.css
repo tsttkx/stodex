@@ -11,7 +11,7 @@ body[data-web-layout],
 [data-component="web-layout"] :is([data-component="session-timeline"], .web-subagent-detail) {
   --font-family-mono: Menlo, Monaco, Consolas, "Courier New", monospace;
   --web-chat-body: light-dark(#292a2d, #e4e4e7);
-  --web-chat-muted: light-dark(#838383, #a1a1aa);
+  --web-chat-muted: light-dark(#70747a, #a1a1aa);
   --web-chat-subtle: light-dark(#8e949f, #8e8e93);
   --web-output-code-size: calc(var(--web-message-font-size, 14px) - 2px);
   --web-output-label-size: calc(var(--web-message-font-size, 14px) - 1px);
@@ -964,6 +964,9 @@ body[data-web-layout],
   }
   .assistant-process-steps-outer {
     display: grid;
+    /* Clip the animation outside the scroller. Its own viewport must not
+       shrink under a focused tool row or the browser will scroll it twice. */
+    overflow: clip;
     min-width: 0;
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: 0fr;
@@ -977,6 +980,8 @@ body[data-web-layout],
   }
   .assistant-process-steps {
     display: flex;
+    align-self: start;
+    height: max-content;
     flex-direction: column;
     gap: 0;
     margin-top: 0;
@@ -1595,6 +1600,42 @@ body[data-web-layout],
       }
     }
   }
+  :is(.web-response-footer, .web-subagent-turn-footer):has(> .web-memory-notice) {
+    display: flex;
+    width: 100%;
+    min-width: 0;
+    align-items: flex-start;
+    gap: 8px;
+    [data-slot="text-part-copy-wrapper"] {
+      flex: 0 0 auto;
+    }
+    > .web-memory-notice {
+      flex: 1;
+      min-width: 28px;
+      container: memory-action / inline-size;
+      > summary {
+        margin-inline-start: auto;
+        height: 28px;
+        line-height: 1;
+        white-space: nowrap;
+        span {
+          text-overflow: ellipsis;
+          overflow: hidden;
+        }
+      }
+      > ul {
+        margin: 6px 0 0 auto;
+        max-width: 100%;
+      }
+      @container memory-action (max-width: 70px) {
+        > summary {
+          justify-content: center;
+          width: 28px;
+          span, .web-memory-chevron { display: none; }
+        }
+      }
+    }
+  }
   .web-memory-notice {
     color: var(--web-chat-muted);
     font-size: var(--web-message-font-size, 13px);
@@ -1628,6 +1669,9 @@ body[data-web-layout],
     }
     .web-memory-chevron {
       opacity: 0;
+      @media (prefers-reduced-motion: no-preference) {
+        transition: opacity 120ms ease, transform 150ms ease;
+      }
     }
     &:is(:hover, :focus-within, [open]) .web-memory-chevron {
       opacity: 1;

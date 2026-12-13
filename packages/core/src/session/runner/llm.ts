@@ -85,6 +85,7 @@ import { SessionSchema } from "../schema"
 import { SessionStore } from "../store"
 import { SessionLiveMessage } from "../live-message"
 import { SessionExecution } from "../execution"
+import { SessionRunCoordinator } from "../run-coordinator"
 import { SessionInputTable, SessionTable } from "../sql"
 import {
   CompactionFailedError,
@@ -2443,7 +2444,9 @@ const layer = Layer.effect(
               // A provider may close a valid tool turn with finish alone.
               if (event.type === "finish") receivedFinish = true
               yield* publish(event)
-              if (event.type === "tool-error" && toolMaterialization && !singleResponse) needsContinuation = true
+              // Invalid local arguments need a correction turn. Hosted tool errors are already handled by the provider.
+              if (event.type === "tool-error" && toolMaterialization && !singleResponse && !publisher.isProviderExecuted(event.id))
+                needsContinuation = true
               if (event.type !== "tool-call" || event.providerExecuted) return
               if (!toolMaterialization) {
                 yield* withPublication(publisher.failUnsettledTools(singleResponse
@@ -2854,10 +2857,15 @@ const layer = Layer.effect(
             yield* withPublication(publisher.failUnsettledTools("Tool execution interrupted"))
             // An interrupted request may not have received even its first event.
             // Persist its outcome too, rather than returning to idle silently.
-            if (publisher.hasActiveAssistant() || !publisher.hasAssistantStarted())
-              yield* withPublication(publisher.failAssistant(publisher.hasAssistantStarted()
-                ? "Provider turn interrupted"
-                : "模型响应返回前执行已中断，本次任务尚未确认完成。请核对最后一步结果后继续。"))
+            if (publisher.hasActiveAssistant() || !publisher.hasAssistantStarted()) {
+              const stopRequested = yield* SessionRunCoordinator.StopRequested
+              const stopped = stopRequested(sessionID)
+              yield* withPublication(publisher.failAssistant(stopped
+                ? "[Request interrupted by user]"
+                : publisher.hasAssistantStarted()
+                  ? "Provider turn interrupted"
+                  : "模型响应返回前执行已中断，本次任务尚未确认完成。请核对最后一步结果后继续。"))
+            }
           }
           if (settled._tag === "Failure" && !Cause.hasInterrupts(settled.cause)) {
             const failure = Cause.squash(settled.cause)

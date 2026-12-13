@@ -5987,6 +5987,7 @@ export type WorkbenchSummary = {
   deletedAt?: number
   status?: "draft" | "ready" | "inactive"
   path?: string
+  size?: number
   image?: WorkbenchImage
   nodes?: number
   publishedRevision?: string

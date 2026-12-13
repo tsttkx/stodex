@@ -86,7 +86,18 @@ function provideInstanceContext<E>(
         Effect.map((directory) => path.relative(directory, route.directory) === ""),
         Effect.orElseSucceed(() => false),
       ))
-    const ctx = yield* (read && url.pathname === "/config/providers") || workbenchPlacement || filePreview
+    // These read-only plugin declarations do not require running plugin hooks.
+    // Preserve the normal workspace lifecycle and every write's authorization.
+    const pluginMetadata = read && !route.workspaceID && [
+      "/plugin", "/plugin/details", "/plugin/resources/origins", "/plugin/markets",
+      "/plugin/market", "/plugin/market/details", "/plugin/submission", "/plugin/builtin/browser",
+    ].includes(url.pathname)
+    // The shell needs the server's config directory to request the catalog.
+    // Start the normal instance as before, but /path only reads its placement.
+    const pathMetadata = read && !route.workspaceID && url.pathname === "/path"
+    const ctx = yield* pluginMetadata
+      ? store.placement({ directory: route.directory }, { bootstrap: false })
+      : (read && url.pathname === "/config/providers") || pathMetadata || workbenchPlacement || filePreview
       ? store.placement({ directory: route.directory })
       : sessionPatch || (read && !route.workspaceID && (
         ["/agent", "/permission", "/question", "/session/status", "/event",

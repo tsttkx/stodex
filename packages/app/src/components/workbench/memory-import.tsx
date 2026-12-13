@@ -1,6 +1,7 @@
 import { For, onCleanup, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useQuery } from "@tanstack/solid-query"
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { useSDK } from "@/context/sdk"
 import { useLanguage } from "@/context/language"
 import { formatServerError } from "@/utils/server-errors"
@@ -13,17 +14,19 @@ export default function MemoryImport(props: { onSelect: (title: string, content:
   const language = useLanguage()
   const controller = new AbortController()
   onCleanup(() => controller.abort())
-  const [state, set] = createStore({ folder: "", busy: false, error: "" })
+  const [state, set] = createStore({ folders: [] as string[], busy: false, error: "" })
+  const folder = () => state.folders.at(-1) ?? ""
+  const enter = (path: string) => set({ folders: [...state.folders, path], error: "" })
   const panel = useQuery(() => ({
     queryKey: [sdk.scope, sdk.directory, "workbench-memory-panel"],
     queryFn: async ({ signal }) => (await sdk.client.webMemory.list({}, { signal, throwOnError: true })).data,
     retry: false,
   }))
   const listing = useQuery(() => ({
-    queryKey: [sdk.scope, sdk.directory, "workbench-memory-folder", state.folder],
-    enabled: !!state.folder,
+    queryKey: [sdk.scope, sdk.directory, "workbench-memory-folder", folder()],
+    enabled: !!folder(),
     queryFn: async ({ signal }) =>
-      (await sdk.client.webMemory.browse({ path: state.folder }, { signal, throwOnError: true })).data,
+      (await sdk.client.webMemory.browse({ path: folder() }, { signal, throwOnError: true })).data,
     retry: false,
   }))
   const open = async (path: string) => {
@@ -55,27 +58,35 @@ export default function MemoryImport(props: { onSelect: (title: string, content:
       </Show>
       <div class="wb-file-options">
         <Show
-          when={state.folder}
+          when={folder()}
           fallback={
             <Show
               when={panel.isSuccess && panel.data.folders.length}
               fallback={<p>{panel.isSuccess ? t("memoryEmpty") : ""}</p>}
             >
               <For each={panel.isSuccess ? panel.data.folders : []}>
-                {(folder) => <button onClick={() => set("folder", folder.path)}>{folder.label} →</button>}
+                {(entry) => <button type="button" title={entry.path} onClick={() => enter(entry.path)}>
+                  <InterfaceIcon name="folder" />{entry.label}<InterfaceIcon name="chevron-right" size={14} />
+                </button>}
               </For>
             </Show>
           }
         >
-          <button onClick={() => set("folder", "")}>← {t("back")}</button>
+          <button type="button" disabled={state.busy} title={folder()} onClick={() => set({ folders: state.folders.slice(0, -1), error: "" })}>
+            <InterfaceIcon name="chevron-left" />{t("back")}
+          </button>
+          <Show when={listing.isSuccess && !listing.data.entries.length}><p role="status">{t("empty")}</p></Show>
           <For each={listing.isSuccess ? listing.data.entries : []}>
             {(entry) => (
               <button
+                type="button"
+                title={entry.path}
                 disabled={state.busy}
-                onClick={() => (entry.type === "directory" ? set("folder", entry.path) : void open(entry.path))}
+                onClick={() => (entry.type === "directory" ? enter(entry.path) : void open(entry.path))}
               >
+                <InterfaceIcon name={entry.type === "directory" ? "folder" : "file-text"} />
                 {entry.name}
-                {entry.type === "directory" ? " →" : ""}
+                <Show when={entry.type === "directory"}><InterfaceIcon name="chevron-right" size={14} /></Show>
               </button>
             )}
           </For>

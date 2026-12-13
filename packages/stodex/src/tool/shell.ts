@@ -208,7 +208,7 @@ function expand(text: string, cwd: string, shell: string, env: NodeJS.ProcessEnv
 }
 
 function provider(text: string) {
-  const match = text.match(/^([A-Za-z]+)::(.*)$/)
+  const match = text.match(/^(?:Microsoft\.PowerShell\.Core\\)?([A-Za-z]+)::(.*)$/i)
   if (match) {
     if (match[1].toLowerCase() !== "filesystem") return
     return match[2]
@@ -406,6 +406,11 @@ export const ShellTool = Tool.define(
 
     const resolvePath = Effect.fn("ShellTool.resolvePath")(function* (text: string, root: string, shell: string) {
       if (process.platform === "win32") {
+        // PowerShell owns a separate working directory for each drive. The
+        // parent process cannot resolve C:foo on behalf of the child shell.
+        if (Shell.ps(shell) && /^[a-z]:(?![\\/])/i.test(text)) {
+          throw new Error("Drive-relative PowerShell paths are ambiguous. Use an absolute path with a drive and a slash.")
+        }
         if (Shell.posix(shell) && text.startsWith("/") && FSUtil.windowsPath(text) === text) {
           const file = yield* cygpath(shell, text)
           if (file) return file

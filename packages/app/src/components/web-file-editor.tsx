@@ -33,6 +33,7 @@ export default function WebFileEditor(props: {
   active: boolean
   file?: WebEditorFile
   readOnly?: boolean
+  saveDisabled?: boolean
   confirmDiscard?: () => Promise<boolean>
 }) {
   const workspace = useFile()
@@ -101,7 +102,9 @@ export default function WebFileEditor(props: {
           contextmenu: false,
           ariaLabel: language.t("web.editor.label"),
         })
-        instance.addCommand(KeyMod.CtrlCmd | KeyCode.KeyS, () => void file.save(props.path))
+        instance.addCommand(KeyMod.CtrlCmd | KeyCode.KeyS, () => {
+          if (!props.readOnly && !props.saveDisabled) void file.save(props.path)
+        })
         instance.onDidChangeModelContent(() => {
           if (!updating && model) file.edit(props.path, model.getValue(undefined, true))
         })
@@ -162,7 +165,7 @@ export default function WebFileEditor(props: {
         <Button
           size="small"
           variant="secondary"
-          disabled={props.readOnly || current()?.draft === undefined || current()?.saving}
+          disabled={props.readOnly || props.saveDisabled || current()?.draft === undefined || current()?.saving}
           onClick={() => void file.save(props.path)}
         >
           {language.t("common.save")}

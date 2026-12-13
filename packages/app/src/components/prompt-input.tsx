@@ -83,6 +83,7 @@ import { PromptImageAttachments } from "./prompt-input/image-attachments"
 import { PromptDragOverlay } from "./prompt-input/drag-overlay"
 import { promptPlaceholder } from "./prompt-input/placeholder"
 import { createPromptInputTransientState } from "./prompt-input/transient-state"
+import { createPromptSubmitReadiness } from "./prompt-input/submit-readiness"
 import { showToast } from "@/utils/toast"
 import { ImagePreview } from "@stodex-ai/ui/image-preview"
 import { ComposerPermissionControl } from "./prompt-input/composer-permission-control"
@@ -92,6 +93,7 @@ import { parseWebModelCommand, resolveWebModel } from "@/utils/web-model-command
 import { webSessionRuntime } from "@/utils/web-session-runtime"
 import { parseWebLocalCommand } from "@stodex-ai/schema/web-local-command"
 import { isTerminalSlashCommand, webSlashCatalog } from "@/utils/web-slash-catalog"
+import { publicWebSkills, webSkillDisplayName } from "@/utils/web-skill-catalog"
 import { parseWebSessionCopy } from "@/utils/web-session-copy"
 import { formatServerError } from "@/utils/server-errors"
 
@@ -870,13 +872,12 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
   const slashCommands = createMemo<SlashCommand[]>(() => {
     const builtin = builtinSlashCommands().filter((opt) => !opt.disabled && !opt.hidden)
-
-    const custom = sync()
-      .data.command.filter((cmd) => cmd.name !== "skills" || !builtin.some((item) => item.trigger === "skills"))
+    const custom = publicWebSkills(sync().data.command)
+      .filter((cmd) => cmd.name !== "skills" || !builtin.some((item) => item.trigger === "skills"))
       .map((cmd) => ({
         id: `custom.${cmd.name}`,
         trigger: cmd.name,
-        title: cmd.name,
+        title: cmd.source === "skill" ? webSkillDisplayName(cmd.name, language.locale()) : cmd.name,
         description: cmd.description,
         type: "custom" as const,
         source: cmd.source,
@@ -967,7 +968,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     onSelect: handleSlashSelect,
   })
 
-  const createPill = (part: FileAttachmentPart | AgentPart | { type: "command"; content: string; source?: string }) => {
+  const createPill = (part: FileAttachmentPart | AgentPart | { type: "command"; content: string; label?: string; source?: string }) => {
     const pill = document.createElement("span")
     pill.className = "prompt-context-token"
     const icon = document.createElement("span")
@@ -980,12 +981,12 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         interfaceIconMarkup("package", 14)
     const label = document.createElement("span")
     label.className = "prompt-token-label"
-    label.textContent = part.content
+    label.textContent = part.type === "command" ? (part.label ?? part.content) : part.content
     const remove = document.createElement("button")
     remove.type = "button"
     remove.className = "prompt-token-remove"
     remove.setAttribute("data-action", "remove-context-reference")
-    remove.setAttribute("aria-label", language.t("prompt.reference.remove") + " " + part.content)
+    remove.setAttribute("aria-label", language.t("prompt.reference.remove") + " " + label.textContent)
     remove.innerHTML =
       interfaceIconMarkup("x", 12)
     remove.addEventListener("mousedown", (event) => event.preventDefault())
@@ -1004,6 +1005,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     })
     pill.append(icon, label, remove)
     pill.setAttribute("data-type", part.type)
+    if (part.type === "command") pill.setAttribute("data-command", part.content)
     if (part.type === "file") {
       pill.setAttribute("data-path", part.path)
       if (part.mime) pill.setAttribute("data-mime", part.mime)
@@ -1020,6 +1022,24 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     pill.style.userSelect = "text"
     pill.style.cursor = "default"
     return pill
+  }
+
+  const handleCommandClipboard = (event: ClipboardEvent) => {
+    const selection = window.getSelection()
+    if (!selection?.rangeCount || selection.isCollapsed || !event.clipboardData) return
+    const range = selection.getRangeAt(0)
+    if (!editorRef.contains(range.commonAncestorContainer)) return
+    const fragment = range.cloneContents()
+    if (!fragment.querySelector('[data-type="command"][data-command]')) return
+    const text: string[] = []
+    visitEditorDOM(fragment, {
+      text: (value) => text.push(value),
+      pill: (element) => text.push(element.textContent ?? ""),
+    })
+    event.clipboardData.setData("text/plain", text.join(""))
+    event.preventDefault()
+    // Native deletion keeps Cut reversible through the editor's undo history.
+    if (event.type === "cut") document.execCommand("delete")
   }
 
   const isNormalizedEditor = () =>
@@ -1050,7 +1070,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         const selected =
           name && slashCommands().find((command) => command.type === "custom" && command.trigger === name)
         if (selected) {
-          editorRef.appendChild(createPill({ type: "command", content: "/" + name, source: selected.source }))
+          editorRef.appendChild(createPill({ type: "command", content: "/" + name, label: "/" + selected.title, source: selected.source }))
           editorRef.appendChild(createTextFragment(part.content.slice(name.length + 1)))
           continue
         }
@@ -1470,38 +1490,47 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     })
 
   const abort = submission.abort
-  const [pendingSubmit, setPendingSubmit] = createSignal<{ current: () => boolean }>()
   const directoryBlocked = () => {
     if (!isWebInterface(platform)) return false
     const status = webDirectoryStatus(sync().data.path, sdk().directory)
     return !!status && status !== "available" && !(status === "missing" && props.controls.session.id)
   }
+  const pendingSubmit = createPromptSubmitReadiness({
+    pending: catalogPending,
+    blocked: directoryBlocked,
+    onBlocked: () => showToast({ title: language.t("web.directory.unavailable.title") }),
+  })
+  const waitForCatalog = (event: Event, run: () => void, slash = false) => {
+    event.preventDefault()
+    if (directoryBlocked()) {
+      showToast({ title: language.t("web.directory.unavailable.title") })
+      return
+    }
+    if (blank()) return
+    const owner = prompt.capture()
+    const original = prompt.current()
+    const context = JSON.stringify(prompt.context.items())
+    const scope = sdk().scope
+    const directory = sdk().directory
+    const session = props.controls.session.id
+    const mode = store.mode
+    const worktree = props.newSessionWorktree
+    pendingSubmit.defer({
+      current: () => lifetime.active && !composing() && (!slash || (store.popover === "slash" && !store.slashMenu)) &&
+        prompt.capture() === owner && prompt.current() === original &&
+        sdk().scope === scope && sdk().directory === directory && props.controls.session.id === session &&
+        store.mode === mode && props.newSessionWorktree === worktree && JSON.stringify(prompt.context.items()) === context,
+      run,
+    })
+  }
   const handleSubmit = (event: Event) => {
-    setPendingSubmit(undefined)
+    pendingSubmit.clear()
     if (stopping()) {
       event.preventDefault()
       return abort()
     }
     if (catalogPending()) {
-      event.preventDefault()
-      if (directoryBlocked()) {
-        showToast({ title: language.t("web.directory.unavailable.title") })
-        return
-      }
-      if (blank()) return
-      // Enter during desktop startup belongs to this exact draft and project.
-      const owner = prompt.capture()
-      const original = prompt.current()
-      const context = JSON.stringify(prompt.context.items())
-      const scope = sdk().scope
-      const directory = sdk().directory
-      const session = props.controls.session.id
-      const mode = store.mode
-      const worktree = props.newSessionWorktree
-      setPendingSubmit({ current: () => prompt.capture() === owner && prompt.current() === original &&
-        sdk().scope === scope && sdk().directory === directory && props.controls.session.id === session &&
-        store.mode === mode && props.newSessionWorktree === worktree && JSON.stringify(prompt.context.items()) === context })
-      return
+      return waitForCatalog(event, () => { void handleSubmit(new Event("submit", { cancelable: true })) })
     }
     if (store.slashRequest) {
       event.preventDefault()
@@ -1664,18 +1693,14 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     }
     return submission.handleSubmit(event)
   }
-  createEffect(() => {
-    const pending = pendingSubmit()
-    if (!pending) return
-    if (!pending.current()) { setPendingSubmit(undefined); return }
-    if (directoryBlocked()) {
-      setPendingSubmit(undefined)
-      showToast({ title: language.t("web.directory.unavailable.title") })
+  const submitSlash = () => {
+    const text = prompt.current().map((part) => ("content" in part ? part.content : "")).join("").trim()
+    if (parseWebLocalCommand(text) || parseWebSessionCopy(text) || builtinSlashCommand(text) || terminalSlashCommand(text)) {
+      void handleSubmit(new Event("submit", { cancelable: true }))
       return
     }
-    if (!catalogPending()) untrack(() => { void handleSubmit(new Event("submit", { cancelable: true })) })
-  })
-
+    handleSlashSelect(slashFlat().find((entry) => entry.id === slashActive()))
+  }
   const handleKeyDown = (event: KeyboardEvent) => {
     if (isImeComposing(event)) return
 
@@ -1768,21 +1793,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       !store.slashMenu &&
       event.key === "Enter"
     ) {
-      const text = prompt
-        .current()
-        .map((part) => ("content" in part ? part.content : ""))
-        .join("")
-        .trim()
-      if (
-        parseWebLocalCommand(text) ||
-        parseWebSessionCopy(text) ||
-        builtinSlashCommand(text) ||
-        terminalSlashCommand(text)
-      ) {
-        event.preventDefault()
-        if (!event.repeat) void handleSubmit(event)
-        return
-      }
+      event.preventDefault()
+      if (event.repeat) return
+      if (catalogPending()) return waitForCatalog(event, submitSlash, true)
+      submitSlash()
+      return
     }
 
     if (store.popover) {
@@ -2030,6 +2045,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     autocomplete="off"
                     onInput={handleInput}
                     onPaste={handlePaste}
+                    onCopy={handleCommandClipboard}
+                    onCut={handleCommandClipboard}
                     onCompositionStart={handleCompositionStart}
                     onCompositionEnd={handleCompositionEnd}
                     onFocus={handleFocus}
@@ -2272,7 +2289,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                       data-action="prompt-submit"
                       data-stopping={stopping()}
                       type="submit"
-                      disabled={!stopping() && (directoryBlocked() || !!pendingSubmit() || !!store.slashRequest || (!working() && blank()))}
+                      disabled={!stopping() && (directoryBlocked() || pendingSubmit.pending() || !!store.slashRequest || (!working() && blank()))}
                       tabIndex={store.mode === "normal" ? undefined : -1}
                       icon={stopping() ? "stop" : store.mode === "shell" ? "arrow-undo-down" : "arrow-up"}
                       variant="primary"
@@ -2355,6 +2372,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                   autocomplete="off"
                   onInput={handleInput}
                   onPaste={handlePaste}
+                  onCopy={handleCommandClipboard}
+                  onCut={handleCommandClipboard}
                   onCompositionStart={handleCompositionStart}
                   onCompositionEnd={handleCompositionEnd}
                   onFocus={handleFocus}
@@ -2409,7 +2428,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     <IconButton
                       data-action="prompt-submit"
                       type="submit"
-                      disabled={!stopping() && (directoryBlocked() || !!pendingSubmit() || !!store.slashRequest || (!working() && blank()))}
+                      disabled={!stopping() && (directoryBlocked() || pendingSubmit.pending() || !!store.slashRequest || (!working() && blank()))}
                       tabIndex={store.mode === "normal" ? undefined : -1}
                       icon={stopping() ? "stop" : store.mode === "shell" ? "arrow-undo-down" : "arrow-up"}
                       variant="primary"

@@ -106,12 +106,25 @@
 .wb-log-budget-error p { margin: 0; }
 .wb-log-budget-error summary { cursor: pointer; }
 .wb-log-budget-error details p { margin-top: 8px; }
+.wb-log-load-error { display: flex; align-items: center; gap: 10px; }
+.wb-log-load-error > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.wb-log-load-error > button { flex: none; }
 .wb-log-body .wb-studio-notice {
   margin: 0; padding: 9px 12px; border-radius: 10px;
   border: 1px solid light-dark(#f0d2cd, #5a3430);
   background: light-dark(#fdf4f2, #382220); color: light-dark(#9a3328, #f7b8b0);
   overflow-wrap: anywhere; font-size: 12px;
 }
+.wb-log-step .wb-log-status[data-state="paused"], .wb-log-body .wb-archive-notice[data-state="partial"] { --log-color: light-dark(#875207, #f7c479); }
+.wb-log-body .wb-archive-notice {
+  color: var(--log-color);
+  background: color-mix(in srgb, var(--log-color) 7%, var(--studio-raised));
+  border-color: color-mix(in srgb, var(--log-color) 22%, var(--studio-raised));
+}
+.wb-archive-notice strong { display: flex; align-items: center; gap: 6px; }
+.wb-archive-notice .wb-log-status { flex: none; }
+.wb-archive-notice p { margin: 4px 0; color: var(--studio-label); }
+.wb-archive-notice button { color: var(--studio-ink); text-decoration: underline; }
 .wb-log-heading .wb-run-stop { display: inline-flex; gap: 4px; width: auto; padding-inline: 8px; white-space: nowrap; }
 @container (max-width: 800px) {
   .wb-log-drawer.wb-run-detail { position: absolute; inset: 0 0 0 auto; width: min(100% - 12px, 650px); margin: 5px; }

@@ -1,5 +1,6 @@
 import { createMemo, createResource, For, Show } from "solid-js"
 import { createStore } from "solid-js/store"
+import { workbookColumn } from "./workbench/library-workbook"
 import readXlsxFile from "read-excel-file/browser"
 import { useLanguage } from "@/context/language"
 import { WebLoading } from "./web-loading"
@@ -52,7 +53,7 @@ export default function WebSpreadsheetPreview(props: { blob: Blob; zoom?: number
               <thead>
                 <tr>
                   <th scope="col" />
-                  <For each={visibleColumns()}>{(column) => <th scope="col">{column + 1}</th>}</For>
+                  <For each={visibleColumns()}>{(column) => <th scope="col">{workbookColumn(column)}</th>}</For>
                 </tr>
               </thead>
               <tbody>

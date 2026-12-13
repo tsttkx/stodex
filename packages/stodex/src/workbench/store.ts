@@ -18,6 +18,12 @@ const isLibraryItem = (kind: Workbench.Kind) => kind !== "workflow" && kind !== 
 const treeLock = (root: string) => path.join(root, ".stodex", "workspace", "library-tree")
 const itemFile = (root: string, id: string) => path.join(root, ".stodex", "workspace", "items", name(id))
 
+async function fileSummary(root: string, relative: string) {
+  // Missing or inaccessible originals should not hide the rest of the library.
+  const info = await checkPath(root, path.resolve(root, relative)).catch(() => undefined)
+  return info?.isFile() ? { path: relative, size: info.size } : { path: relative }
+}
+
 export async function listWorkbench(
   directory: string,
   cursor?: string,
@@ -78,7 +84,7 @@ export async function listWorkbench(
         ...(item.deletedAt === undefined ? {} : { deletedAt: item.deletedAt }),
         ...(item.sourceSessionID ? { sourceSessionID: item.sourceSessionID } : {}),
         ...(item.data.kind === "experience" ? { status: item.data.status } : {}),
-        ...(item.data.kind === "file" ? { path: item.data.path } : {}),
+        ...(item.data.kind === "file" ? await fileSummary(root, item.data.path) : {}),
         ...(item.image ? { image: item.image } : {}),
         ...(matches.has(item.id) ? { searchMatch: matches.get(item.id) } : {}),
         ...(item.data.kind === "workflow" ? {
@@ -683,6 +689,7 @@ export async function checkPath(root: string, target: string) {
     if (!info) continue
     if (info.isSymbolicLink()) throw new Error("Workspace storage cannot traverse a symbolic link or junction")
     if (!within(root, await realpath(selected))) throw new Error("Workspace storage escapes the project")
+    if (index === parts.length - 1) return info
   }
 }
 

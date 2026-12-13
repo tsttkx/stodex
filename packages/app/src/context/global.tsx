@@ -7,6 +7,7 @@ import { projectMetadata } from "@/utils/project-metadata"
 import { useServerHealth } from "@/utils/server-health"
 import { createServerSdkContext, type ServerSDK } from "./server-sdk"
 import { createServerSyncContext } from "./server-sync"
+import { createServerPermissionState } from "./permission-state"
 import { getOwner } from "solid-js/web"
 import { QueryClient } from "@tanstack/solid-query"
 import type { ServerScope } from "@/utils/server-scope"
@@ -198,6 +199,7 @@ function createServerCtx(
     queryClient,
     sdk,
     sync,
+    permission: createServerPermissionState(scope),
     isLocal,
     projects: {
       ...projects,

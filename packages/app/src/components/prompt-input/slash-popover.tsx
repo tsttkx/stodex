@@ -101,7 +101,7 @@ export const PromptPopover: Component<PromptPopoverProps> = (props) => {
                   when={!props.atError}
                   fallback={
                     <div class="prompt-mention-state" role="alert">
-                      {props.atError}
+                      {props.t("prompt.mention.loadFailed")}
                     </div>
                   }
                 >

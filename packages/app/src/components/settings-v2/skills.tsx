@@ -4,6 +4,7 @@ import type { SkillMode, SkillV2Info } from "@stodex-ai/sdk/v2"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { useLanguage } from "@/context/language"
 import { webSkillSource } from "@/utils/web-skill-source"
+import { publicWebSkills, webSkillDisplayName } from "@/utils/web-skill-catalog"
 import { formatContextTokens } from "@/utils/web-context-format"
 import "./skills.css"
 
@@ -33,8 +34,9 @@ export function SettingsSkills(props: {
   let container: HTMLDivElement | undefined
   let search: HTMLInputElement | undefined
   const items = createMemo(() =>
-    props.skills.map((skill) => ({
+    publicWebSkills(props.skills, props.skills).map((skill) => ({
       skill,
+      name: webSkillDisplayName(skill.name, language.locale()),
       source: webSkillSource(skill, props.configDirectory, props.directory),
       tokens: Math.round([skill.name, skill.description].filter(Boolean).join(" ").length / 4),
     })),
@@ -43,10 +45,10 @@ export function SettingsSkills(props: {
     const query = state.query.trim().toLocaleLowerCase()
     return items()
       .filter((item) =>
-        `${item.skill.name} ${item.skill.description ?? ""} ${item.source} ${language.t(`web.skills.source.${item.source}`)}`.toLocaleLowerCase().includes(query),
+        `${item.name} ${item.skill.name} ${item.skill.description ?? ""} ${item.source} ${language.t(`web.skills.source.${item.source}`)}`.toLocaleLowerCase().includes(query),
       )
       .toSorted(
-        (a, b) => (state.sort === "tokens" ? b.tokens - a.tokens : 0) || a.skill.name.localeCompare(b.skill.name),
+        (a, b) => (state.sort === "tokens" ? b.tokens - a.tokens : 0) || a.name.localeCompare(b.name),
       )
   })
   const selected = () => filtered().find((item) => item.skill.name === state.selected) ?? filtered()[0]
@@ -127,7 +129,7 @@ export function SettingsSkills(props: {
       }}
     >
       <p class="web-settings-skills-directory">{props.directory}</p>
-      <p>{language.t("web.skills.count", { visible: filtered().length, total: props.skills.length })}</p>
+      <p>{language.t("web.skills.count", { visible: filtered().length, total: items().length })}</p>
       <p class="web-settings-skills-help">{language.t("web.skills.help")}</p>
       <div class="web-settings-skills-toolbar">
         <input
@@ -156,13 +158,13 @@ export function SettingsSkills(props: {
                     data-skill-name={name}
                     data-mode={mode()}
                     data-selected={selected()?.skill.name === name}
-                    aria-label={`${name}: ${language.t(`web.skills.mode.${mode()}`)}`}
+                    aria-label={`${item().name}: ${language.t(`web.skills.mode.${mode()}`)}`}
                     aria-busy={!!state.pending[name]}
                     title={item().skill.location}
                     onFocus={() => setState("selected", name)}
                     onClick={() => cycle(item().skill)}
                   >
-                    <span class="web-settings-skills-name">{name}</span>
+                    <span class="web-settings-skills-name">{item().name}</span>
                     <span class="web-settings-skills-meta">
                       {language.t(`web.skills.source.${item().source}`)} · {language.t("web.skills.tokens", { count: formatContextTokens(item().tokens) })}
                     </span>

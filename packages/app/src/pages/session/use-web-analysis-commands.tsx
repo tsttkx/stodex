@@ -1,4 +1,5 @@
 import { useCommand } from "@/context/command"
+import { useLanguage } from "@/context/language"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { isWebInterface, usePlatform } from "@/context/platform"
 import { useSDK } from "@/context/sdk"
@@ -12,6 +13,8 @@ import { useSessionLayout } from "./session-layout"
 export function useWebAnalysisCommands() {
   const platform = usePlatform()
   const command = useCommand()
+  const language = useLanguage()
+  const zh = () => language.locale().startsWith("zh")
   const dialog = useDialog()
   const sdk = useSDK()
   const server = useServerSDK()
@@ -34,12 +37,25 @@ export function useWebAnalysisCommands() {
     const result = parseWebLoopCommand(`/loop ${args}`)
     if (result?.kind === "prompt") return result.text
     const owner = ownership.capture()
-    const { Dialog } = await import("@stodex-ai/ui/dialog")
+    const { WebCommandDialog } = await import("@/components/web-command-dialog")
     owner.run(() =>
       dialog.show(() => (
-        <Dialog title="/loop">
-          <pre class="whitespace-pre-wrap px-5 pb-5">{result?.text}</pre>
-        </Dialog>
+        <WebCommandDialog title={zh() ? "定时执行" : "Recurring prompts"}>
+          <div data-component="web-loop">
+            <p class="web-command-description">
+              {zh() ? "重复执行任务或命令。默认每 10 分钟一次，最短间隔 1 分钟。" : "Repeat a prompt or slash command every 10 minutes by default. The minimum interval is one minute."}
+            </p>
+            <pre>{zh() ? "/loop [间隔] <任务>" : "Usage: /loop [interval] <prompt>"}</pre>
+            <p class="web-command-description">
+              {zh() ? "时间单位支持秒（s）、分钟（m）、小时（h）和天（d）。" : "Use s for seconds, m for minutes, h for hours or d for days."}
+            </p>
+            <h3>{zh() ? "示例" : "Examples"}</h3>
+            <code>{zh() ? "/loop 5m 检查部署进度" : "/loop 5m check the deploy"}</code>
+            <code>/loop 1h /standup 1</code>
+            <code>{zh() ? "/loop 查看测试结果" : "/loop check the test results"}</code>
+            <code>{zh() ? "/loop 检查部署进度 every 20m" : "/loop check the deploy every 20m"}</code>
+          </div>
+        </WebCommandDialog>
       )),
     )
   }
@@ -61,9 +77,9 @@ export function useWebAnalysisCommands() {
       : [
           {
             id: "web.loop",
-            title: "Schedule a recurring prompt",
+            title: zh() ? "定时执行" : "Schedule a recurring prompt",
             slash: "loop",
-            description: "[interval] <prompt>",
+            description: zh() ? "[间隔] <任务>" : "[interval] <prompt>",
             onSelect: () => {
               void loop("")
             },
@@ -71,7 +87,7 @@ export function useWebAnalysisCommands() {
           },
           {
             id: "web.insights",
-            title: "Generate session insights",
+            title: zh() ? "生成会话分析报告" : "Generate session insights",
             slash: "insights",
             disabled: !params.id,
             onSelect: () => {
@@ -81,7 +97,7 @@ export function useWebAnalysisCommands() {
           },
           {
             id: "web.keybindings",
-            title: "Customize Web keyboard shortcuts",
+            title: zh() ? "自定义键盘快捷键" : "Customize Web keyboard shortcuts",
             slash: "keybindings",
             onSelect: shortcuts,
             onSlash: shortcuts,

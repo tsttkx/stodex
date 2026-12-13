@@ -1,7 +1,8 @@
-import { createEffect, For, lazy, on, onCleanup, Show, Suspense, type JSX } from "solid-js"
+import { createEffect, createMemo, For, lazy, on, onCleanup, Show, Suspense, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Portal } from "solid-js/web"
 import { MenuV2 } from "@stodex-ai/ui/v2/menu-v2"
+import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { sanitizeMarkdown } from "@stodex-ai/session-ui/markdown-cache"
 import { renderEditableMarkdown } from "@stodex-ai/ui/context/marked"
 import { useFile } from "@/context/file"
@@ -13,7 +14,7 @@ import { WebLoading } from "../web-loading"
 import type { MarkdownEditorAttributes } from "../web-markdown-preview"
 import { libraryAutosave, type LibraryAutosave } from "./library-autosave"
 import { useWorkbenchText } from "./copy"
-import { markdownAlignment, renderedMarkdownText, retainMarkdownLineEndings, updateRenderedMarkdown } from "./library-markdown-edit"
+import { markdownAlignment, markdownEditPending, renderedMarkdownText, retainMarkdownLineEndings, updateRenderedMarkdown, type PendingMarkdownEdit } from "./library-markdown-edit"
 
 const WebFileEditor = lazy(() => import("../web-file-editor"))
 const editableHTML = (source: string) => sanitizeMarkdown(renderEditableMarkdown(source.replace(/^\uFEFF/, "")))
@@ -42,7 +43,7 @@ export default function LibraryMarkdownEditor(props: {
     previewText?: string
     base: string
     draft?: string
-    pending?: string
+    pending?: PendingMarkdownEdit
     saving: boolean
     error?: string
   }>({ mode: "rendered", previewRevision: 1, base: "", saving: false })
@@ -54,7 +55,10 @@ export default function LibraryMarkdownEditor(props: {
   })
   createEffect(on([() => state.mode, () => state.previewRevision], () => setHistory({ undo: false, redo: false })))
 
-  const dirty = () => (state.draft ?? state.base) !== (state.savedText ?? state.base) || state.pending !== undefined
+  const draftText = () => state.draft ?? state.base
+  const dirty = () => draftText() !== (state.savedText ?? state.base) || state.pending !== undefined
+  const blocked = createMemo(() => markdownEditPending(state.pending, draftText()))
+  const hold = (text: string) => set({ pending: { text, source: draftText() }, error: undefined })
   const reset = () => {
     baseline = undefined
     set({ base: state.savedText ?? state.base, previewText: state.savedText, mode: "rendered", previewRevision: state.previewRevision + 1, draft: undefined, pending: undefined, error: undefined })
@@ -67,7 +71,7 @@ export default function LibraryMarkdownEditor(props: {
     if (!baseline) return
     const text = renderedMarkdownText(element)
     const updated = updateRenderedMarkdown(state.base, baseline.text, text, baseline.ranges)
-    if (updated === undefined) return set("pending", element.innerText || text)
+    if (updated === undefined) return hold(element.innerText || text)
     set({ draft: updated, pending: undefined, error: undefined })
     autosave.schedule()
   }
@@ -121,16 +125,15 @@ export default function LibraryMarkdownEditor(props: {
       if (content?.type !== "text") return
       set("base", state.previewText ?? content.content)
     }
+    // Do not bypass the rendered-text check by switching before the autosave timer fires.
+    validateRendered()
     set("mode", "source")
   }
 
-  const autosave = libraryAutosave(dirty, async () => {
-    const draft = state.draft ?? state.base
-    if (props.disabled || (state.mode === "rendered" && state.pending !== undefined)) return false
-    const path = props.path
-    if (state.mode === "rendered" && baseline) {
+  const validateRendered = () => {
+    if (state.mode === "rendered" && baseline && dirty() && !state.pending) {
       const candidate = document.createElement("template")
-      candidate.innerHTML = editableHTML(draft)
+      candidate.innerHTML = editableHTML(draftText())
       const original = document.createElement("template")
       original.innerHTML = editableHTML(state.base)
       const rendered = body?.querySelector('[data-component="markdown"]')
@@ -141,15 +144,25 @@ export default function LibraryMarkdownEditor(props: {
           ? after
           : updateRenderedMarkdown(before, baseline.text, after, markdownAlignment(before, baseline.text))?.replace(/ +\n/g, "\n")
         if (expected === undefined || renderedMarkdownText(candidate.content) !== expected) {
-          set("pending", after)
-          return false
+          hold(after)
         }
       }
     }
+  }
+  const autosave = libraryAutosave(dirty, async () => {
+    if (props.disabled) return false
+    validateRendered()
+    if (blocked()) return false
+    const path = props.path
+    const draft = draftText()
+    const pending = state.pending
     set({ saving: true, error: undefined })
     try {
       if (await props.onSave(new Blob([draft], { type: "text/markdown;charset=utf-8" }), path)) {
-        set({ savedText: draft, pending: undefined })
+        if (props.path !== path) return false
+        // A late response must not clear an edit made while this upload was in flight.
+        set("savedText", draft)
+        if (pending && state.pending === pending && draftText() === draft) set("pending", undefined)
         return true
       }
       set("error", language.t("web.editor.saveFailed"))
@@ -160,7 +173,7 @@ export default function LibraryMarkdownEditor(props: {
   })
   props.onAutosave?.(autosave)
   onCleanup(() => { autosave.cancel(); props.onAutosave?.(undefined) })
-  const save = async () => { if (await autosave.flush()) reset() }
+  const save = async () => { if (await autosave.flush() && !dirty()) reset() }
 
   const editorText = (value: string) => value.replace(/\r\n|\n|\r/g, state.base.includes("\r\n") ? "\r\n" : "\n")
   const source: WebEditorFile = {
@@ -182,19 +195,21 @@ export default function LibraryMarkdownEditor(props: {
   let body: HTMLDivElement | undefined
   props.onFileCommands({
     text: () => {
-      if (state.pending !== undefined) return
+      if (blocked()) return
       return state.draft ?? state.savedText ?? file.get(props.path)?.content?.content
     },
     menu: () => <>
       <Show when={state.mode === "rendered"}>
-        <MenuV2.Item disabled={props.disabled || state.saving} onSelect={openSource}>{language.t("web.file.source")}</MenuV2.Item>
+        <MenuV2.Item disabled={props.disabled || state.saving} onSelect={openSource}>
+          <InterfaceIcon name="code-xml" />{language.t("web.file.source")}
+        </MenuV2.Item>
       </Show>
-      <MenuV2.Item disabled={props.disabled || state.saving || !dirty() || state.pending !== undefined}
-        onSelect={() => void save()}>{t("save")}</MenuV2.Item>
+      <MenuV2.Item disabled={props.disabled || state.saving || !dirty() || blocked()}
+        onSelect={() => void save()}><InterfaceIcon name="check" />{t("save")}</MenuV2.Item>
       <Show when={dirty() || state.mode === "source"}>
         <MenuV2.Item disabled={state.saving} onSelect={async () => {
           if (!dirty() || await props.confirmDiscard()) reset()
-        }}>{t("cancel")}</MenuV2.Item>
+        }}><InterfaceIcon name="x" />{t("cancel")}</MenuV2.Item>
       </Show>
     </>,
   })
@@ -226,14 +241,25 @@ export default function LibraryMarkdownEditor(props: {
       </Show>
       <Show when={state.mode === "rendered"} fallback={
           <div class="web-markdown-file wb-markdown-writing">
-            <Show when={state.pending !== undefined}>
-              <label class="flex flex-col gap-1 px-4 py-2">
-                {t("libraryMarkdownPending")}
-                <textarea readOnly value={state.pending} rows={3} />
-              </label>
+            <Show when={blocked() && state.pending}>{(edit) =>
+              <div class="flex flex-col gap-1 px-4 py-2">
+                <label class="flex flex-col gap-1">
+                  {t("libraryMarkdownPending")}
+                  <textarea readOnly value={edit().text} rows={3} />
+                </label>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="text-text-weak" role="status">{t("libraryMarkdownMergeHelp")}</span>
+                  <button type="button" class="wb-secondary" disabled={props.disabled || state.saving || draftText() === edit().source}
+                    onClick={() => {
+                      set("pending", "confirmed", draftText())
+                      autosave.schedule()
+                    }}>{t("libraryMarkdownMerged")}</button>
+                </div>
+              </div>
+            }
             </Show>
             <Suspense fallback={<WebLoading fill />}>
-              <WebFileEditor path={props.filename} active file={source} readOnly={props.disabled}
+              <WebFileEditor path={props.filename} active file={source} readOnly={props.disabled} saveDisabled={blocked()}
                 confirmDiscard={props.confirmDiscard} />
             </Suspense>
           </div>

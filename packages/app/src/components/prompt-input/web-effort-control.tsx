@@ -137,7 +137,7 @@ function WebEffortSurface(props: WebEffortControlProps & { route: string; active
               aria-expanded={state.modelOpen}
               onClick={() => { if (active()) setState("modelOpen", !state.modelOpen) }}
             >
-              <span class="web-model-name">
+              <span class="web-model-name" title={props.model.current()?.name}>
                 {props.model.current()?.name ?? language.t("dialog.model.select.title")}
               </span>
               <Icon name="chevron-down" size="small" />
@@ -155,7 +155,7 @@ function WebEffortSurface(props: WebEffortControlProps & { route: string; active
             title={`${title()}: ${label(current())}`}
           >
             <span class="web-effort-identity">
-              <span class="web-model-name">{props.model.current()?.name}</span>
+              <span class="web-model-name" title={props.model.current()?.name}>{props.model.current()?.name}</span>
               <span data-action="prompt-model-variant">{label(current())}</span>
             </span>
             <Icon name="chevron-down" size="small" />
@@ -187,7 +187,7 @@ function WebEffortSurface(props: WebEffortControlProps & { route: string; active
           >
             <button type="button" class="web-effort-model" onClick={() => { if (active()) setState({ open: false, selectModel: true }) }}>
               <span class="web-effort-model-identity">
-                <span class="web-model-name">{props.model.current()?.name}</span>
+                <span class="web-model-name" title={props.model.current()?.name}>{props.model.current()?.name}</span>
                 <Show when={props.model.current()?.provider.name}>
                   {(provider) => <span class="web-effort-provider">{provider()}</span>}
                 </Show>

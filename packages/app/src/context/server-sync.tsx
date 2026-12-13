@@ -27,6 +27,7 @@ import { formatServerError } from "@/utils/server-errors"
 import { queryOptions, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/solid-query"
 import { createRefreshQueue } from "./global-sync/queue"
 import { createVcsRefresh, refreshesVcs } from "./global-sync/vcs"
+import { createCommandRefresh } from "./global-sync/commands"
 import { directoryKey, normalizeProviderList } from "./global-sync/utils"
 import { createProviderQueryRefresh } from "./global-sync/provider-queries"
 import { Binary } from "@stodex-ai/core/util/binary"
@@ -281,6 +282,12 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     },
   })
 
+  const commands = createCommandRefresh({
+    stores: () => children.children,
+    read: (directory, signal) => sdkFor(directory).command.list({}, { signal, throwOnError: true }).then((result) => result.data),
+    apply: (child, value) => child[1]("command", value),
+  })
+
   const vcs = createVcsRefresh({
     read: (directory, signal) =>
       sdkFor(directory)
@@ -529,6 +536,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     queue.dispose()
     session.requests.dispose()
     vcs.dispose()
+    commands.dispose()
   })
   onCleanup(() => {
     for (const directory of Object.keys(children.children)) {
@@ -584,6 +592,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
       return globalStore.error
     },
     child: children.child,
+    refreshCommands: commands.refresh,
     observeProviderDirectory: providerQueries.observe,
     providerCatalog: {
       get data() { return providerQuery.data },

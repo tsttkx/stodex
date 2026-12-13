@@ -2,7 +2,7 @@ import { WebLoading } from "@/components/web-loading"
 import { createEffect, createMemo, For, onCleanup, onMount, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import { useDialogContext } from "@kobalte/core/dialog"
-import { Dialog } from "@stodex-ai/ui/dialog"
+import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
 import { DataProvider } from "@stodex-ai/session-ui/context"
 import type { Session } from "@stodex-ai/sdk/v2"
 import type { DirectorySDK } from "@/context/sdk"
@@ -13,6 +13,7 @@ import { revertedMessageIDs } from "@/utils/session-revert"
 import { webSessionRuntime } from "@/utils/web-session-runtime"
 import { visibleWebTeamMember, webTeamMemberName, webTeamName, type WebTeam } from "@/utils/web-teams"
 import { WorkflowTranscript } from "./dialog-web-workflows"
+import { WebCommandDialog } from "./web-command-dialog"
 import "./dialog-web-workflows.css"
 
 export function DialogTeams(props: { sdk: DirectorySDK; sync: ServerSync; sessionID: string; current: () => boolean }) {
@@ -147,7 +148,7 @@ export function DialogTeams(props: { sdk: DirectorySDK; sync: ServerSync; sessio
       })
   }
   return (
-    <Dialog
+    <WebCommandDialog
       title={team() ? webTeamName(team()!, props.sync.session.data.info) : language.t("web.teams.title")}
       size={childID() ? "x-large" : "large"}
     >
@@ -155,8 +156,9 @@ export function DialogTeams(props: { sdk: DirectorySDK; sync: ServerSync; sessio
         ref={content}
         tabindex={-1}
         class="web-workflows"
+        style={{ padding: "0", color: "inherit", "line-height": "inherit" }}
         data-component="web-teams"
-        data-kb-top-layer
+        data-kb-top-layer={state.team || state.path.length ? "" : undefined}
         onKeyDown={(event) => {
           if (event.isComposing || event.defaultPrevented) return
           if ((event.key === "Escape" || event.key === "ArrowLeft") && (state.team || state.path.length)) {
@@ -180,7 +182,7 @@ export function DialogTeams(props: { sdk: DirectorySDK; sync: ServerSync; sessio
       >
         <Show when={state.error}>
           <p role="alert">{state.error}</p>
-          <button onClick={() => void read()}>{language.t("web.settings.retry")}</button>
+          <ButtonV2 onClick={() => void read()}>{language.t("web.settings.retry")}</ButtonV2>
         </Show>
         <Show when={state.loading}>
           <p>
@@ -193,9 +195,9 @@ export function DialogTeams(props: { sdk: DirectorySDK; sync: ServerSync; sessio
             <>
               <Show when={state.detailError}>
                 <p role="alert">{state.detailError}</p>
-                <button onClick={() => setState("retry", (value) => value + 1)}>
+                <ButtonV2 onClick={() => setState("retry", (value) => value + 1)}>
                   {language.t("web.settings.retry")}
-                </button>
+                </ButtonV2>
               </Show>
               <Show when={state.detailLoading}>
                 <p>
@@ -281,13 +283,13 @@ export function DialogTeams(props: { sdk: DirectorySDK; sync: ServerSync; sessio
                       </span>
                     </button>
                     <Show when={member.sessionID && member.status !== "stopped"}>
-                      <button
+                      <ButtonV2
                         data-action="team-member-stop"
                         disabled={!!state.stopping}
                         onClick={() => void stop(member.sessionID!)}
                       >
                         {language.t(state.stopping === member.sessionID ? "web.teams.stopping" : "web.teams.stop")}
-                      </button>
+                      </ButtonV2>
                     </Show>
                   </div>
                 )}
@@ -295,10 +297,10 @@ export function DialogTeams(props: { sdk: DirectorySDK; sync: ServerSync; sessio
             </div>
           </Show>
         </Show>
-        <button data-action="teams-back" onClick={back}>
+        <ButtonV2 data-action="teams-back" onClick={back}>
           {language.t("common.goBack")}
-        </button>
+        </ButtonV2>
       </div>
-    </Dialog>
+    </WebCommandDialog>
   )
 }

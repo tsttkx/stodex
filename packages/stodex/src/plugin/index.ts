@@ -1,4 +1,6 @@
 import { LayerNode } from "@stodex-ai/core/effect/layer-node"
+import { FSUtil } from "@stodex-ai/core/fs-util"
+import { fileURLToPath } from "node:url"
 import type {
   Hooks,
   PluginInput,
@@ -20,7 +22,7 @@ import { AzureAuthPlugin } from "./azure"
 import { DigitalOceanAuthPlugin } from "./digitalocean"
 import { XaiAuthPlugin } from "./xai"
 import { SnowflakeCortexAuthPlugin } from "./snowflake-cortex"
-import { Effect, Layer, Context } from "effect"
+import { Effect, Layer, Context, ScopedCache } from "effect"
 import { EffectBridge } from "@/effect/bridge"
 import { InstanceState } from "@/effect/instance-state"
 import { errorMessage } from "@/util/error"
@@ -39,6 +41,24 @@ type State = {
   errors: string[]
 }
 
+function needsConfigDependencies(plugins: ConfigPlugin.Origin[], directories: string[]) {
+  // The SDK is installed in <config>/node_modules. A standalone file plugin
+  // outside those trees resolves its own dependencies and cannot use that install.
+  try {
+    const roots = directories.map(FSUtil.resolve)
+    return plugins.some((origin) => {
+      const spec = ConfigPlugin.pluginSpecifier(origin.spec)
+      if (!spec.startsWith("file://")) return true
+      const file = fileURLToPath(spec)
+      const resolved = FSUtil.resolve(file)
+      return directories.some((dir) => FSUtil.contains(dir, file)) || roots.some((dir) => FSUtil.contains(dir, resolved))
+    })
+  } catch {
+    // For an unresolved target preserve startup ordering and the loader's diagnostics.
+    return true
+  }
+}
+
 // Hook names that follow the (input, output) => Promise<void> trigger pattern
 type TriggerName = {
   [K in keyof Hooks]-?: NonNullable<Hooks[K]> extends (input: any, output: any) => Promise<void> ? K : never
@@ -55,7 +75,7 @@ export interface Interface {
     output: Output,
   ) => Effect.Effect<Output>
   readonly list: () => Effect.Effect<Hooks[]>
-  readonly errors: () => Effect.Effect<string[]>
+  readonly errors: (options?: { cachedOnly: boolean }) => Effect.Effect<string[]>
   readonly init: () => Effect.Effect<void>
   readonly reload: () => Effect.Effect<void>
 }
@@ -186,7 +206,9 @@ const layer = Layer.effect(
         const plugins = flags.pure ? [] : (cfg.plugin_origins ?? []).filter((origin) =>
           !personalPluginId(Global.make().data, ConfigPlugin.pluginSpecifier(origin.spec)),
         )
-        if (plugins.length) yield* config.waitForDependencies()
+        if (plugins.length && needsConfigDependencies(plugins, yield* config.directories())) {
+          yield* config.waitForDependencies()
+        }
 
         const loaded = yield* Effect.promise(() =>
           PluginLoader.loadExternal({
@@ -315,7 +337,13 @@ const layer = Layer.effect(
       return s.hooks
     })
 
-    const errors = Effect.fn("Plugin.errors")(function* () {
+    const errors = Effect.fn("Plugin.errors")(function* (options?: { cachedOnly: boolean }) {
+      // Reading an installation receipt must not install SDK dependencies,
+      // execute third-party code, or wait for an in-progress initialization.
+      if (options?.cachedOnly) {
+        const cached = yield* ScopedCache.getSuccess(state.cache, yield* InstanceState.directory)
+        return cached._tag === "Some" ? [...cached.value.errors] : []
+      }
       const s = yield* InstanceState.get(state)
       return [...s.errors]
     })

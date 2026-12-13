@@ -1,17 +1,18 @@
 import { createEffect, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useDialogContext } from "@kobalte/core/dialog"
-import { Dialog } from "@stodex-ai/ui/dialog"
-import { Button } from "@stodex-ai/ui/button"
+import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import type { DirectorySDK } from "@/context/sdk"
 import { useLanguage } from "@/context/language"
 import { formatServerError } from "@/utils/server-errors"
+import { WebCommandDialog } from "./web-command-dialog"
 
 export function DialogWebInsights(props: { sdk: DirectorySDK; sessionID: string; current: () => boolean }) {
   const dialog = useDialog()
   const modal = useDialogContext()
   const language = useLanguage()
+  const zh = () => language.locale().startsWith("zh")
   const [state, setState] = createStore({
     busy: true,
     error: "",
@@ -69,7 +70,7 @@ export function DialogWebInsights(props: { sdk: DirectorySDK; sessionID: string;
         if (current()) setState("downloading", false)
       })
   }
-  const copy = (event: MessageEvent) => {
+  const receive = (event: MessageEvent) => {
     if (!current() || event.source !== frame.current?.contentWindow) return
     const data: unknown = event.data
     if (
@@ -77,7 +78,13 @@ export function DialogWebInsights(props: { sdk: DirectorySDK; sessionID: string;
       typeof data !== "object" ||
       !("channel" in data) ||
       data.channel !== channel ||
-      !("type" in data) ||
+      !("type" in data)
+    ) return
+    if (data.type === "stodex-insights-escape") {
+      if (document.activeElement === frame.current) modal.close()
+      return
+    }
+    if (
       data.type !== "stodex-insights-copy" ||
       !("text" in data) ||
       typeof data.text !== "string" ||
@@ -102,46 +109,63 @@ export function DialogWebInsights(props: { sdk: DirectorySDK; sessionID: string;
   // Only the embedded report gets this bridge; downloaded HTML keeps its original clipboard behavior.
   const embedded = () => {
     const bridge = `<script>(()=>{const channel=${JSON.stringify(channel)};let id=0;const pending=new Map();window.stodexInsightsCopy=text=>new Promise((resolve,reject)=>{const key=++id;pending.set(key,{resolve,reject});parent.postMessage({type:"stodex-insights-copy",channel,id:key,text},"*")});addEventListener("message",event=>{if(event.source!==parent||event.data?.channel!==channel||event.data?.type!=="stodex-insights-copied")return;const request=pending.get(event.data.id);if(!request)return;pending.delete(event.data.id);event.data.error?request.reject(new Error(event.data.error)):request.resolve()})})();</script>`
-    return state.html
-      .replace(/<head(?:\s[^>]*)?>/i, (head) => head + bridge)
-      .replaceAll("navigator.clipboard.writeText(", "window.stodexInsightsCopy(")
+    const escape = `<script>addEventListener("keydown",event=>{if(event.key==="Escape"&&!event.isComposing&&!event.defaultPrevented)parent.postMessage({channel:${JSON.stringify(channel)},type:"stodex-insights-escape"},"*")})</script>`
+    const html = state.html.replaceAll("navigator.clipboard.writeText(", "window.stodexInsightsCopy(")
+    const head = /<head(?:\s[^>]*)?>/i
+    return head.test(html) ? html.replace(head, (tag) => tag + bridge + escape) : html + bridge + escape
   }
-  onMount(() => window.addEventListener("message", copy))
-  onCleanup(() => window.removeEventListener("message", copy))
+  onMount(() => window.addEventListener("message", receive))
+  onCleanup(() => window.removeEventListener("message", receive))
   onMount(() => void generate())
   return (
-    <Dialog title="Stodex Insights" size="large">
-      <div data-component="web-insights" class="flex min-h-0 flex-1 flex-col gap-3 px-5 pb-5">
+    <WebCommandDialog title={zh() ? "会话分析报告" : "Stodex Insights"} size="large">
+      <div data-component="web-insights" class="flex min-h-0 flex-1 flex-col gap-3">
         <Show when={state.busy}>
-          <p role="status">Analyzing your sessions...</p>
+          <p role="status">{zh() ? "正在分析会话…" : "Analyzing your sessions..."}</p>
         </Show>
         <Show when={state.error}>
           <p role="alert">{state.error}</p>
           <Show when={state.failed !== "copy"}>
-            <Button
+            <ButtonV2
               disabled={state.busy || state.downloading}
-              onClick={() => void (state.failed === "download" ? download() : generate())}
+              onClick={(event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
+                // The retry button disappears immediately. Keep keyboard focus in
+                // this dialog rather than returning it to the composer behind it.
+                event.currentTarget.closest('[data-slot="dialog-content"]')
+                  ?.querySelector<HTMLButtonElement>('[data-slot="dialog-close-button"]')?.focus({ preventScroll: true })
+                void (state.failed === "download" ? download() : generate())
+              }}
             >
-              {state.failed === "download" ? "Retry download" : "Retry"}
-            </Button>
+              {state.failed === "download" ? (zh() ? "重新下载" : "Retry download") : language.t("web.settings.retry")}
+            </ButtonV2>
           </Show>
         </Show>
         <Show when={state.html}>
-          <p>Your shareable insights report is ready.</p>
+          <p class="web-command-description">{zh() ? "报告已生成，可预览或下载。" : "Your shareable insights report is ready."}</p>
           <iframe
             ref={(element) => {
               frame.current = element
+              // Chromium reports a null destination before focus enters a sandboxed frame.
+              // The document focus trap would immediately move focus back to the close button.
+              onMount(() => {
+                const content = element.closest('[data-slot="dialog-content"]')
+                const enteringReport = (event: Event) => {
+                  if (event instanceof FocusEvent && !event.relatedTarget && element.isConnected) event.stopPropagation()
+                }
+                content?.addEventListener("focusout", enteringReport)
+                onCleanup(() => content?.removeEventListener("focusout", enteringReport))
+              })
             }}
-            title="Stodex session insights report"
+            title={zh() ? "会话分析报告预览" : "Stodex session insights report"}
             sandbox="allow-scripts"
             srcdoc={embedded()}
             class="h-[60vh] w-full border-0"
           />
-          <Button disabled={state.downloading} onClick={() => void download()}>
-            Download report
-          </Button>
+          <ButtonV2 variant="contrast" disabled={state.downloading} onClick={() => void download()}>
+            {zh() ? "下载报告" : "Download report"}
+          </ButtonV2>
         </Show>
       </div>
-    </Dialog>
+    </WebCommandDialog>
   )
 }

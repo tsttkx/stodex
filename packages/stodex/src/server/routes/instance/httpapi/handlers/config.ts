@@ -209,10 +209,15 @@ export const runDoctor = Effect.fn("ConfigHttpApi.doctor")(function* () {
   const pluginSvc = yield* Plugin.Service
   const configSvc = yield* Config.Service
   // A broken package-manager shim must not prevent the remaining diagnostics.
-  const detected = yield* installation.method().pipe(Effect.timeout("5 seconds"), Effect.option)
+  const desktop = /^stodex-cli(?:\.exe)?$/i.test(path.basename(process.execPath))
+  const detected = desktop
+    ? Option.some("desktop")
+    : yield* installation.method().pipe(Effect.timeout("5 seconds"), Effect.option)
   const method = Option.getOrElse(detected, () => "unknown" as const)
-  const invokedBinary = process.argv[1] || process.execPath || process.argv[0] || "unknown"
-  const installationPath = Installation.isLocal() ? process.cwd() : invokedBinary
+  const entry = process.argv[1]
+  const invokedBinary = desktop || !entry || /[\\/]?\$bunfs[\\/]/.test(entry) ? process.execPath : entry
+  const development = !desktop && Installation.isLocal()
+  const installationPath = development ? process.cwd() : invokedBinary
   const searchPath = which(process.platform === "win32" ? "rg.exe" : "rg")
   const searchWorking = searchPath
     ? yield* appProcess
@@ -232,7 +237,7 @@ export const runDoctor = Effect.fn("ConfigHttpApi.doctor")(function* () {
     searchRelative !== "" &&
     !searchRelative.startsWith("..") &&
     !path.isAbsolute(searchRelative)
-  const commands = ["stodex", "stodex"]
+  const commands = ["stodex"]
     .flatMap((name) => {
       const found = which(process.platform === "win32" ? `${name}.exe` : name) ?? which(name)
       return found ? [{ type: name, path: found }] : []
@@ -243,7 +248,7 @@ export const runDoctor = Effect.fn("ConfigHttpApi.doctor")(function* () {
     )
   const current = commands.some((item) => path.resolve(item.path) === path.resolve(invokedBinary))
     ? commands
-    : [{ type: Installation.isLocal() ? "development" : method, path: invokedBinary }, ...commands]
+    : [{ type: development ? "development" : method, path: invokedBinary }, ...commands]
   const environmentVariables = [
     "STODEX_EXPERIMENTAL_OUTPUT_TOKEN_MAX",
     "STODEX_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS",
@@ -258,7 +263,7 @@ export const runDoctor = Effect.fn("ConfigHttpApi.doctor")(function* () {
   })
 
   return {
-    installationType: Installation.isLocal() ? "development" : method,
+    installationType: development ? "development" : method,
     version: InstallationVersion,
     installationPath,
     invokedBinary,

@@ -60,16 +60,16 @@ export function DialogSelectionList<T>(props: {
     setState({ query, active: 0 })
     if (viewport) viewport.scrollTop = 0
   }
-  const onKeyDown = (event: KeyboardEvent) => {
+  const onKeyDown = (event: KeyboardEvent, focused = state.active) => {
     if (event.defaultPrevented || event.isComposing || !visible().length) return
     if (event.target instanceof HTMLElement && event.target.closest("button, textarea, [role=switch]")) return
     if (event.key === "Enter") {
       event.preventDefault()
-      select(active())
+      select(visible()[focused])
       return
     }
-    const index = event.key === "ArrowDown" ? (state.active + 1) % visible().length
-      : event.key === "ArrowUp" ? (state.active - 1 + visible().length) % visible().length
+    const index = event.key === "ArrowDown" ? (focused + 1) % visible().length
+      : event.key === "ArrowUp" ? (focused - 1 + visible().length) % visible().length
       : event.key === "Home" ? 0 : event.key === "End" ? visible().length - 1 : undefined
     if (index === undefined) return
     // Home/End remain normal caret controls inside a search field.
@@ -107,7 +107,8 @@ export function DialogSelectionList<T>(props: {
                   aria-selected={props.current !== undefined ? props.key(props.current) === props.key(item) : state.active === index()}
                   onFocus={() => setState("active", index())}
                   onKeyDown={(event) => {
-                    onKeyDown(event)
+                    // Pointer hover can change the highlight without moving keyboard focus.
+                    onKeyDown(event, index())
                     // The scroll container must not consume list-navigation keys first.
                     if (event.defaultPrevented) event.stopPropagation()
                   }}

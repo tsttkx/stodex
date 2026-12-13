@@ -666,6 +666,9 @@
     flex-direction: column;
     flex: 0 1 auto;
     width: min(100%, clamp(480px, 50cqw, 736px));
+    &:has([data-component="new-session-workspace"][data-has-workspace]) {
+      width: min(100%, 736px);
+    }
     max-width: 736px;
     min-width: 0;
     .max-w-\[720px\] {
@@ -1119,8 +1122,8 @@
   align-items: center;
   gap: 10px;
   width: 100%;
-  min-height: 44px;
-  padding: 6px 10px;
+  height: 36px;
+  padding: 0 10px;
   border-radius: 8px;
   text-align: start;
   cursor: pointer;
@@ -1409,23 +1412,23 @@
 .web-composer-model-menu[data-component="menu-v2-content"] {
   width: 292px;
   max-height: min(420px, var(--kb-menu-content-available-height, calc(100dvh - 24px)));
-  [data-slot="model-selector-search"] { flex: none; padding: 0 0 4px; }
+  [data-slot="model-selector-search"] { flex: none; padding: 0; }
   .web-model-footer { flex: none; padding: 4px 0 0; }
-  .web-model-search { height: 34px; padding: 0 10px; gap: 8px; color: var(--model-muted); border-radius: 8px; }
+  .web-model-search { height: 38px; padding: 0 10px; gap: 8px; color: var(--model-muted); border-radius: 8px; }
   .web-model-search-icon { display: flex; width: 14px; height: 14px; color: var(--model-subtle); }
   .web-model-search-icon svg { width: 14px; height: 14px; }
   .web-model-search-input { height: 34px; color: var(--model-ink); font-size: 13px; font-weight: 400; }
   .web-model-search-input::placeholder { color: var(--model-muted); }
-  .web-model-search-clear { width: 18px; height: 18px; border-radius: 6px; color: var(--model-muted); }
+  .web-model-search-clear { width: 16px; height: 16px; border-radius: 6px; color: var(--model-muted); }
   .web-model-search-clear svg { width: 14px; height: 14px; }
   .web-model-search-clear:hover { background: var(--model-hover); color: var(--model-ink); }
   .web-model-search-clear:focus-visible { outline: 2px solid var(--model-ring); outline-offset: 2px; }
   .web-model-divider { flex: none; height: 1px; margin: 0 4px; background: var(--model-divider); }
   .web-model-groups { padding: 4px 0; }
-  .web-model-group + .web-model-group { margin-top: 4px; }
+  .web-model-group + .web-model-group { margin-top: 0; }
   .web-model-group-title {
     height: auto;
-    padding: 6px 10px 4px;
+    padding: 8px 10px 4px;
     color: var(--model-muted);
     font-size: 11px;
     line-height: 15px;

@@ -2,6 +2,18 @@ import { diffChars } from "diff"
 
 const lineEnding = /\r\n|\n|\r/g
 
+export type PendingMarkdownEdit = { text: string; source: string; confirmed?: string }
+
+// The source editor can change unrelated lines, or undo a paste before autosave.
+// Only accept a new copy of the entire edit, or an explicitly reviewed revision.
+export function markdownEditPending(edit: PendingMarkdownEdit | undefined, draft: string) {
+  if (!edit || edit.confirmed === draft) return false
+  if (draft === edit.source) return true
+  const text = edit.text.replace(lineEnding, "\n")
+  if (!text.trim()) return true
+  return edit.source.replace(lineEnding, "\n").includes(text) || !draft.replace(lineEnding, "\n").includes(text)
+}
+
 export function retainMarkdownLineEndings(previous: string, edited: string) {
   const endings = previous.match(lineEnding) ?? []
   const standard = endings[0] ?? "\n"

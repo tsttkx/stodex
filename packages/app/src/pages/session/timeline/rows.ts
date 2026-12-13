@@ -34,7 +34,7 @@ export type TimelineRowMap = {
   Retry: { userMessageID: string }
   DiffSummary: { userMessageID: string; diffs: SummaryDiff[] }
   Recap: { userMessageID: string; messageID: string; text: string }
-  Footer: { userMessageID: string; messageID: string; partID: string; pending?: boolean }
+  Footer: { userMessageID: string; messageID: string; partID: string; pending?: boolean; memoryPaths?: string[] }
   Error: { userMessageID: string; text: string }
 }
 
@@ -110,7 +110,7 @@ export namespace Timeline {
       // A busy turn may be executing tools or waiting for another provider step.
       // Completed reasoning belongs to the transcript, not its current activity label.
       const heading = groupProcess
-        ? reasoning && reasoningHeading(reasoning.text)
+        ? reasoning && currentReasoningHeading(reasoning.text)
         : assistantMessages
             .flatMap((message) => getMessageParts(message.id))
             .map((part) => (part.type === "reasoning" && part.text ? reasoningHeading(part.text) : undefined))
@@ -163,21 +163,20 @@ export namespace Timeline {
     }
 
     if (!groupProcess) return rows
-    const projected = webProcessRows(rows, assistantPartRefs, content.imageReads)
     const answer = assistantPartRefs.findLast(
       ({ part }) => part.type === "text" && !!part.text.trim() && !isWebMemoryNotification(part),
     )
     // A provider turn may end with tools after its final text. The response
     // actions belong after the whole user turn, including its change summary.
     if (answer)
-      projected.push(
+      rows.push(
         new TimelineRow.Footer({
           userMessageID: userMessage.id, messageID: answer.messageID, partID: answer.part.id,
           // Reveal actions in the same space the reply occupied while streaming.
           pending: isActive && status !== "idle",
         }),
       )
-    return projected
+    return webProcessRows(rows, assistantPartRefs, content.imageReads)
   }
 
   export function assistantContentRows(
@@ -247,6 +246,13 @@ export namespace Timeline {
 
   function isSummaryDiff(value: SnapshotFileDiff): value is SummaryDiff {
     return typeof value.file === "string"
+  }
+
+  export function currentReasoningHeading(text: string) {
+    const title = reasoningHeading(text)
+    if (title) return title
+    const first = text.match(/[^\s][^\r\n]*/)?.[0]
+    return first ? cleanHeading(first) || undefined : undefined
   }
 
   export function reasoningHeading(text: string) {

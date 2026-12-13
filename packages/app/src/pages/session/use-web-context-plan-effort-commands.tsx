@@ -1,4 +1,5 @@
 import { useCommand } from "@/context/command"
+import { useLanguage } from "@/context/language"
 import { useLocation, useSearchParams } from "@solidjs/router"
 import { useLocal } from "@/context/local"
 import { useSDK } from "@/context/sdk"
@@ -16,6 +17,7 @@ import { requestWebComposerSurface, webComposerRoute } from "@/components/prompt
 
 export function useWebContextPlanEffortCommands(scope: "context-plan" | "effort" = "context-plan") {
   const command = useCommand()
+  const language = useLanguage()
   const local = useLocal()
   const sdk = useSDK()
   const permission = usePermission()
@@ -124,24 +126,15 @@ export function useWebContextPlanEffortCommands(scope: "context-plan" | "effort"
   command.register(`web.${scope}`, () =>
     !isWebInterface(platform)
       ? []
-      : [
-          {
-            name: "context",
-            slash: "context",
-            description: "Visualize current context usage; /context all expands details",
-          },
-          { name: "context", slash: "ctx_viz", description: "Visualize current context usage" },
-          { name: "plan", slash: "plan", description: "Enable plan mode or view the current plan [open|description]" },
-          { name: "effort", slash: "effort", description: "Set model effort [low|medium|high|max|auto]" },
-        ].filter((item) => scope === "effort" ? item.name === "effort" : item.name !== "effort").map((item) => ({
-          id: `web.${item.slash}`,
-          title: item.slash === "ctx_viz" ? "Context usage" : item.name[0]!.toUpperCase() + item.name.slice(1),
-          description: item.description,
+      : (scope === "effort" ? ["effort"] as const : ["context", "ctx_viz", "plan"] as const).map((slash) => ({
+          id: `web.${slash}`,
+          title: language.t(`web.slash.${slash}`),
+          description: language.t(`web.slash.${slash}.description`),
           category: "Session",
-          slash: item.slash,
-          onSlash: (args: string) => execute(item.name as "context" | "plan" | "effort", args),
+          slash,
+          onSlash: (args: string) => execute(slash === "ctx_viz" ? "context" : slash, args),
           onSelect: () =>
-            void execute(item.name as "context" | "plan" | "effort").catch((error: unknown) =>
+            void execute(slash === "ctx_viz" ? "context" : slash).catch((error: unknown) =>
               showToast({
                 title: "Command failed",
                 description: error instanceof Error ? error.message : String(error),

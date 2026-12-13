@@ -198,6 +198,7 @@ export interface Interface {
   }) => Effect.Effect<PermissionSourceInfo>
   readonly invalidate: (scope?: "project" | "global") => Effect.Effect<void>
   readonly directories: () => Effect.Effect<string[]>
+  readonly pluginSources: () => Effect.Effect<{ directories: string[]; origins: ConfigPlugin.Origin[] }>
   readonly waitForDependencies: () => Effect.Effect<void>
 }
 
@@ -982,6 +983,16 @@ const layer = Layer.effect(
       return yield* InstanceState.use(state, (s) => s.config)
     })
 
+    const pluginSources = Effect.fn("Config.pluginSources")(function* () {
+      // A metadata-only request has no instance disposer. Do not place its
+      // configuration in the runtime cache for a later project startup.
+      const ctx = yield* InstanceState.context
+      const snapshot = (yield* InstanceState.has(state))
+        ? yield* InstanceState.get(state)
+        : yield* loadInstanceState(ctx).pipe(Effect.orDie)
+      return { directories: snapshot.directories, origins: snapshot.config.plugin_origins ?? [] }
+    })
+
     const directories = Effect.fn("Config.directories")(function* () {
       return yield* InstanceState.use(state, (s) => s.directories)
     })
@@ -1037,6 +1048,7 @@ const layer = Layer.effect(
       updatePermissionSource,
       invalidate,
       directories,
+      pluginSources,
       waitForDependencies,
     })
   }),

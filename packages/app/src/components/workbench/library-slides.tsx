@@ -8,7 +8,7 @@ import {
   getShapeBoundsResolved, getShapeId, getShapeKind, getShapeName, getShapeRotation, getShapeRunFormatEffective,
   getShapeParagraphCount, getShapeParagraphElements, getShapeRunCount, getShapeRunHyperlink, getShapeText,
   getSlideAt, getSlideComments, getSlideCount, getSlideShapes, getSlideSize, isShapeHidden, isShapeLocked,
-  isShapePlaceholder, isShapeTextBox, loadPresentation, moveSlide, removeShape, removeSlide, savePresentation,
+  isShapePlaceholder, isShapeTextBox, loadPresentation, moveSlide, removeShape, savePresentation,
   setParagraphAlignment, setShapeAlignment, setShapeHyperlink, setShapeParagraphs, setShapeText, setShapeTextFormat,
   type SlideShapeData, type TextFormat,
 } from "@office-kit/pptx"
@@ -25,6 +25,7 @@ import { libraryAutosave, type LibraryAutosave } from "./library-autosave"
 import { useWorkbenchText } from "./copy"
 import { WorkbenchSheet } from "./sheet"
 import LibrarySlideInsert from "./library-slide-insert"
+import { removeLibrarySlideContent } from "./library-slide-media"
 import { LibrarySlideObjects } from "./library-slide-objects"
 import { mountSlideTextLayout } from "./library-slide-text-layout"
 import "./library-slide-tools.css"
@@ -245,10 +246,12 @@ export default function LibrarySlides(props: {
     set("slide", index)
   }
   const deleteObject = (shape: SlideShapeData) => {
-    if (props.disabled) return
+    const data = current()
+    const page = slide()
+    if (!data || !page || props.disabled) return
     commit()
     try {
-      removeShape(shape)
+      removeLibrarySlideContent(data, page, shape)
       set("error", "")
       modified()
     } catch (error) {
@@ -314,7 +317,7 @@ export default function LibrarySlides(props: {
         set("slide", index + 1)
       }
       if (action === "delete") {
-        removeSlide(data, page)
+        removeLibrarySlideContent(data, page, "slide")
         set("slide", Math.min(index, slides - 2))
       }
       if (typeof action === "number") {

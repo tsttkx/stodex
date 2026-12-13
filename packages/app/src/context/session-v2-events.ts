@@ -326,6 +326,7 @@ export function createSessionV2Events(input: {
             status: "error",
             input: part.state.input,
             error: event.properties.error.message,
+            metadata: isInterruptedMessage(event.properties.error.message) ? { interrupted: true } : undefined,
             time: { start, end: props.timestamp },
           },
         })

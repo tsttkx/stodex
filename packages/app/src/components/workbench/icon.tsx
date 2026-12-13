@@ -12,6 +12,23 @@ export function libraryFileIcon(path?: string) {
   return "file"
 }
 
+const formatPaths = {
+  type: "M4 8V5h16v3M12 5v14M8 19h8",
+  heading: "M5 5v14M19 5v14M5 12h14",
+  quote: "M4 6h6v6c0 4-2 6-5 7M4 6v6h6M14 6h6v6c0 4-2 6-5 7M14 6v6h6",
+  bold: "M6 4h7a4 4 0 0 1 0 8H6zM6 12h8a4 4 0 0 1 0 8H6z",
+  italic: "M10 4h9M5 20h9M14.5 4l-5 16",
+  underline: "M6 4v7a6 6 0 0 0 12 0V4M4 21h16",
+  strikeThrough: "M17.5 7C16 2.5 6 2.5 6 7.5c0 1.5 1 2.5 3 3.2M15 13.3c2 .7 3 1.7 3 3.2 0 5-10 5-11.5.5M3 12h18",
+}
+
+export function LibraryFormatIcon(props: { name: keyof typeof formatPaths }) {
+  return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    stroke-width={props.name === "bold" ? 2.6 : 1.8} stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d={formatPaths[props.name]} />
+  </svg>
+}
+
 export function WorkflowGlyph(props: { compact?: boolean }) {
   return (
     <g data-workflow-glyph="" stroke-width={props.compact ? 1.95 : 1.7}>
@@ -50,17 +67,18 @@ const glyphs = {
 } as const
 
 export function WorkbenchIcon(props: {
-  name: keyof typeof glyphs | "workflows" | "page" | "right-pane" | "video"
+  name: keyof typeof glyphs | "workflows" | "page" | "right-pane" | "video" | "sort"
   size?: number
 }) {
   const glyph = () => {
     const name = props.name
-    return name === "workflows" || name === "page" || name === "right-pane" || name === "video" ? undefined : glyphs[name]
+    return name === "workflows" || name === "page" || name === "right-pane" || name === "video" || name === "sort" ? undefined : glyphs[name]
   }
   return <Show when={glyph()} fallback={
     <svg width={props.size ?? 18} height={props.size ?? 18} viewBox="0 0 24 24" fill="none" stroke="currentColor"
       stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-workbench-icon={props.name}>
       <Show when={props.name === "workflows"}><WorkflowGlyph /></Show>
+      <Show when={props.name === "sort"}><path d="M4 6h9M4 12h6M4 18h3M17 5v14m-4-4 4 4 4-4"/></Show>
       <Show when={props.name === "video"}>
         <rect x="2" y="4" width="20" height="16" rx="3.5" />
         <path d="M10 8.5 15.5 12 10 15.5Z" />

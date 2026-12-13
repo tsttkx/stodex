@@ -698,6 +698,14 @@
 }
 .wb-http-config details:not(.wb-inspector-section)[open] > :not(summary) { margin-top: 7px; }
 .wb-http-config details > :is(textarea, select) { width: 100%; }
+.wb-http-config textarea.wb-http-source {
+  display: block;
+  min-width: 0;
+  width: 100%;
+  font-family: var(--font-family-mono, monospace);
+  resize: vertical;
+  overflow-wrap: anywhere;
+}
 .wb-http-api { display: grid; grid-template-columns: 82px minmax(0, 1fr); gap: 6px; }
 .wb-http-api > :is(input, select) { min-width: 0; background: var(--studio-raised); }
 .wb-http-rows { border: 1px solid var(--studio-line); border-radius: 10px; overflow: hidden; }
@@ -816,6 +824,17 @@
 .wb-history-list li:last-child { border-bottom: 0; }
 .wb-history-list li > span { display: grid; gap: 2px; min-width: 0; }
 .wb-history-list small { color: var(--wb-muted); font-size: 11px; }
+@container (max-width: 1040px) {
+  .wb-studio-status :is(.wb-saved-time, .wb-autosave-label) { display: none; }
+  .wb-studio-toolbar { padding-inline: 10px; gap: 8px; }
+  .wb-studio-actions { gap: 3px; }
+}
+@container workflow-controls (max-width: 230px) {
+  .wb-toolgroup { gap: 0; }
+  .wb-toolgroup > button { padding-inline: 4px; min-width: 24px; width: 24px; }
+  .wb-toolgroup .wb-zoom-value { min-width: 36px; }
+  .wb-toolgroup-divider { margin-inline: 1px; }
+}
 @container workflow-controls (max-width: 660px) {
   .wb-toolbar-row { position: relative; }
   .wb-toolgroup-add { position: static; }
@@ -825,7 +844,7 @@
   .wb-studio-nav { width: 54px; padding-inline: 8px; }
   .wb-studio-nav .wb-studio-identity { padding-inline: 3px; }
   .wb-studio-nav :is(input, button span) { display: none; }
-  .wb-autosave-label { display: none; }
+  .wb-studio-status [role="status"] { flex: none; }
 }
 @keyframes wb-studio-in {
   from { opacity: 0; transform: translateY(3px); }

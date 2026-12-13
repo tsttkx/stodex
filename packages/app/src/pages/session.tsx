@@ -253,7 +253,7 @@ function SessionReadRecovery(props: { onRetry: () => void }) {
     >
       <span>{language.t("session.error.connection")}</span>
       <ButtonV2 variant="neutral" size="normal" onClick={() => props.onRetry()}>
-        {language.t("web.connection.retry")}
+        {language.t("web.connection.retrySession")}
       </ButtonV2>
       <Show when={localSession()}>
         {(href) => (
@@ -778,7 +778,6 @@ export default function Page() {
   }
   const chooseCanvasRun = (runID?: string) => {
     const run = canvasActivity()?.runs().find((entry) => entry.runId === runID)
-    if (run) canvasActivity()?.markRun(run)
     selectCanvas(run ? { owner: sessionOwnership.key(), runID: run.runId } : undefined)
   }
   const openCanvasRun = (runID?: string) => {
@@ -801,8 +800,6 @@ export default function Page() {
     })
   })
   const openCanvas = (itemID?: string) => {
-    const item = canvasActivity()?.items().find((entry) => entry.id === itemID)
-    if (item) canvasActivity()?.markItem(item)
     setSearchParams({
       activity: "workflows",
       workbenchItem: itemID,
@@ -2137,15 +2134,13 @@ export default function Page() {
 
   // The virtual timeline commits its extent and follow position together.
   // The native layout still follows content through the generic observer.
-  createEffect(() => autoScroll.contentRef(isWebInterface(platform) && settings.general.newLayoutDesigns() ? undefined : timelineContent()))
-  createResizeObserver(
-    timelineContent,
-    () => {
-      const el = scroller
-      if (el) scheduleScrollState(el)
-      fill()
-    },
-  )
+  const nativeContent = () => isWebInterface(platform) && settings.general.newLayoutDesigns() ? undefined : timelineContent()
+  createEffect(() => autoScroll.contentRef(nativeContent()))
+  const contentResized = () => {
+    if (scroller) scheduleScrollState(scroller)
+    fill()
+  }
+  createResizeObserver(nativeContent, contentResized)
 
   const historyRequests = new Set<string>()
   let historyContinuationFrame: number | undefined
@@ -2184,7 +2179,9 @@ export default function Page() {
     const viewport = historyViewport?.(el)
     const distance = web && towardHistory && !manual ? historyPrefetchDistance(viewport?.height ?? el.clientHeight) : historyLoadDistance
     if ((top ?? viewport?.offset ?? el.scrollTop) >= distance) return
-    void loadOlder(web && params.id ? scrollHistoryPageSize(sync().session.history.cursor(params.id), viewport) : undefined)
+    void loadOlder(web && params.id
+      ? scrollHistoryPageSize(sync().session.history.cursor(params.id), viewport, hasScrollGesture())
+      : undefined)
   }
 
   onCleanup(() => {
@@ -3024,6 +3021,7 @@ export default function Page() {
                   }}
                   bindViewport={bindViewport}
                   onScheduleScrollState={scheduleScrollState}
+                  onContentResize={contentResized}
                   onAutoScrollHandleScroll={autoScroll.handleScroll}
                   onMarkScrollGesture={markScrollGesture}
                   hasScrollGesture={hasScrollGesture}

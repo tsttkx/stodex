@@ -16,6 +16,7 @@ import { sessionHref } from "@/utils/session-route"
 import { sessionTitle } from "@/utils/session-title"
 import { isDefaultSessionTitle, taskTitle } from "@/utils/web-session-title"
 import { formatServerError } from "@/utils/server-errors"
+import { isTransientError } from "@stodex-ai/core/util/retry"
 import { getRelativeTime } from "@/utils/time"
 import { historyDirectoryKey } from "@/utils/path-key"
 export { historyDirectoryKey } from "@/utils/path-key"
@@ -456,13 +457,13 @@ function SessionHistory(props: {
         </For>
         <Show when={history.isError}>
           <div class="web-history-message" role="alert">
-            <p>{formatServerError(history.error, language.t)}</p>
+            <p>{isTransientError(history.error) ? language.t("web.connection.historyFailed") : formatServerError(history.error, language.t)}</p>
             <button
               type="button"
               data-action="history-session-retry"
               onClick={() => void (history.isFetchNextPageError ? history.fetchNextPage() : history.refetch())}
             >
-              {language.t("web.settings.retry")}
+              {language.t("web.connection.retryHistory")}
             </button>
           </div>
         </Show>

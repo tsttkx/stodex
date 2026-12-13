@@ -1,4 +1,4 @@
-import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
+import { InterfaceIcon, interfaceIconMarkup } from "@stodex-ai/ui/interface-icon"
 import { createEffect, For, onCleanup, onMount, Show, Suspense } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Portal } from "solid-js/web"
@@ -18,16 +18,30 @@ import { previewMediaMime } from "@/utils/web-file-link"
 import { WebLoading } from "../web-loading"
 import { useWorkbenchText } from "./copy"
 import { WorkbenchSheet } from "./sheet"
-import { WorkbenchIcon } from "./icon"
+import { LibraryFormatIcon, WorkbenchIcon } from "./icon"
 import LibraryTableControls, { type LibraryTableMenuKind } from "./library-table-controls"
 import { LibrarySlashMenu, type LibrarySlashCommand } from "./library-slash-menu"
-import { libraryInlineMenuPosition, libraryInlineMenuStyle, type LibraryInlineMenuPosition } from "./library-inline-menu"
+import { libraryFormatPosition, libraryInlineMenuPosition, libraryInlineMenuStyle, type LibraryInlineMenuPosition } from "./library-inline-menu"
 import { pageVisualizationHtml, pageVisualizationRequest } from "./library-page-visualization"
 import { isLibraryTableMetadata, restoreLibraryTableColumnWidths } from "./library-table"
 import { applyLibraryPageBlockStyle, libraryPageBlockStyle, libraryPageBlockStyles, type LibraryPageBlockStyle } from "./library-page-formats"
 import { readLibraryUploadBytes } from "./personal-library"
 import { PersonalLibraryPicker, type LibraryPageReference, type LibraryPickerKey, type LibraryReference } from "./personal-library-picker"
 import "./library-selection.css"
+
+// Keep decoration outside the editable DOM so copying and saving only include the original reference.
+function referenceMask(name: Parameters<typeof interfaceIconMarkup>[0]) {
+  const svg = interfaceIconMarkup(name, 14).replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" ')
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`
+}
+
+const referenceIcons = {
+  "--wb-reference-chat": referenceMask("message-square"),
+  "--wb-reference-file": referenceMask("paperclip"),
+  "--wb-reference-page": referenceMask("file-text"),
+  "--wb-reference-folder": referenceMask("folder"),
+  "--wb-reference-space": referenceMask("layers"),
+}
 
 const markdown = new TurndownService({ headingStyle: "atx", codeBlockStyle: "fenced", bulletListMarker: "-" })
 markdown.keep(["u", "sup", "sub", "kbd", "mark", "details", "summary"])
@@ -103,23 +117,19 @@ markdown.addRule("table", {
   },
 })
 
-const formats = [
-  { label: "libraryHeading", command: "formatBlock", value: "h2" },
-  { label: "libraryList", command: "insertUnorderedList" },
-  { label: "libraryQuote", command: "formatBlock", value: "blockquote" },
-  { label: "libraryCode", command: "formatBlock", value: "pre" },
-  { label: "libraryBold", command: "bold" },
-  { label: "libraryItalic", command: "italic" },
-  { label: "libraryUnderline", command: "underline" },
-  { label: "libraryStrike", command: "strikeThrough" },
+const blockFormats = [
+  { label: "libraryHeading", command: "formatBlock", value: "h2", icon: "heading" },
+  { label: "libraryList", command: "insertUnorderedList", icon: "list" },
+  { label: "libraryQuote", command: "formatBlock", value: "blockquote", icon: "quote" },
+  { label: "libraryCode", command: "formatBlock", value: "pre", icon: "code-xml" },
 ] as const
 const blockShortcuts = { orderedList: "4", bulletList: "5", taskList: "6" } as const
 const commentBlock = "p, div, h1, h2, h3, h4, h5, h6, li, blockquote, pre, th, td"
 const inlineFormats = [
-  { label: "libraryBold", command: "bold", text: "B", selector: "strong, b" },
-  { label: "libraryItalic", command: "italic", text: "I", selector: "em, i" },
-  { label: "libraryUnderline", command: "underline", text: "U", selector: "u" },
-  { label: "libraryStrike", command: "strikeThrough", text: "S", selector: "s, del, strike" },
+  { label: "libraryBold", command: "bold", selector: "strong, b" },
+  { label: "libraryItalic", command: "italic", selector: "em, i" },
+  { label: "libraryUnderline", command: "underline", selector: "u" },
+  { label: "libraryStrike", command: "strikeThrough", selector: "s, del, strike" },
 ] as const
 type InlineCommand = (typeof inlineFormats)[number]["command"] | "code"
 type TextSelection = { node: Text; start: number; end: number }
@@ -175,7 +185,7 @@ export default function LibraryEditor(props: {
     table: undefined as { element: HTMLTableElement; cell?: HTMLTableCellElement; columns: number[]; focused: boolean } | undefined,
     tableVersion: 0,
     selection: undefined as {
-      x: number; y: number; block: LibraryPageBlockStyle; commentable: boolean; formats: InlineCommand[]
+      block: LibraryPageBlockStyle; commentable: boolean; formats: InlineCommand[]
     } | undefined,
     comment: undefined as { range?: Range; mark?: HTMLElement; text: string } | undefined,
     mention: undefined as { text?: string; kind?: LibraryPageReference["kind"]; position?: LibraryInlineMenuPosition } | undefined,
@@ -193,6 +203,7 @@ export default function LibraryEditor(props: {
   let documentPage: HTMLElement | undefined
   let shown: string | undefined
   let selection: Range | undefined
+  let formatBar: HTMLDivElement | undefined
   let selectionDismissed = false
   let followedTable: HTMLTableElement | undefined
   let tableFocusFrame = 0
@@ -423,6 +434,21 @@ export default function LibraryEditor(props: {
     selectionDismissed = true
     set("selection", undefined)
   }
+  const positionFormatBar = () => {
+    if (!formatBar?.isConnected || !editorViewport || !documentPage || !selection || state.blockMenu) return
+    const page = documentPage.getBoundingClientRect()
+    const view = editorViewport.getBoundingClientRect()
+    const position = libraryFormatPosition(Array.from(selection.getClientRects()), {
+      left: Math.max(0, page.left, view.left),
+      right: Math.min(window.innerWidth, page.right, view.left + editorViewport.clientWidth),
+      top: Math.max(0, view.top),
+      bottom: Math.min(window.innerHeight, view.top + editorViewport.clientHeight),
+    }, formatBar.getBoundingClientRect())
+    formatBar.style.visibility = position ? "visible" : "hidden"
+    if (!position) return
+    formatBar.style.left = `${position.x - page.left}px`
+    formatBar.style.top = `${position.y - page.top}px`
+  }
   const rememberSelection = () => {
     if (state.blockMenu || state.tableMenu || state.comment || state.inserting || state.slash) return
     const active = window.getSelection()
@@ -441,24 +467,22 @@ export default function LibraryEditor(props: {
     const end = range.endContainer instanceof Element ? range.endContainer : range.endContainer.parentElement
     chooseTable(start, true, end)
     if (range.collapsed || !documentPage) return set("selection", undefined)
-    const anchor = range.getBoundingClientRect()
-    const page = documentPage.getBoundingClientRect()
     set("selection", {
-      x: Math.max(8, Math.min(anchor.left - page.left, page.width - 490)),
-      y: anchor.top - page.top,
       block: libraryPageBlockStyle(start ?? null),
       commentable: !!range.toString().trim() && start?.closest(commentBlock) === end?.closest(commentBlock),
       formats: activeInlineFormats(editor, selectedText(range)),
     })
+    positionFormatBar()
   }
   onMount(() => {
     document.addEventListener("selectionchange", rememberSelection)
     document.addEventListener("pointerdown", dismissSelection, true)
     let menuFrame = 0
     const resizeMenu = () => {
-      if ((!state.slash && !state.mention) || menuFrame) return
+      if ((!state.selection && !state.slash && !state.mention) || menuFrame) return
       menuFrame = requestAnimationFrame(() => {
         menuFrame = 0
+        if (state.selection) positionFormatBar()
         if (state.slash && slashRange) set("slash", "position", positionInlineMenu(slashRange, slashMenuSize))
         const reference = state.mention && referencePosition()
         if (state.mention) set("mention", "position", reference
@@ -466,7 +490,7 @@ export default function LibraryEditor(props: {
       })
     }
     const onScroll = (event: Event) => {
-      if (!(event.target instanceof Element) || (editorViewport && event.target.contains(editorViewport))) resizeMenu()
+      if (!(event.target instanceof Element) || (editorViewport && (event.target.contains(editorViewport) || editorViewport.contains(event.target)))) resizeMenu()
     }
     const observer = new ResizeObserver(resizeMenu)
     if (editorViewport) observer.observe(editorViewport)
@@ -1125,26 +1149,28 @@ export default function LibraryEditor(props: {
       <div class="wb-inline-tools" role="group" aria-label={t("libraryPageTools")}>
         <MenuV2 placement="bottom-start" gutter={6}>
           <MenuV2.Trigger disabled={props.disabled} aria-label={t("libraryTextFormat")} title={t("libraryTextFormat")}
-            onPointerDown={rememberSelection}><span class="wb-text-tool" aria-hidden="true">T</span></MenuV2.Trigger>
+            onPointerDown={rememberSelection}><LibraryFormatIcon name="type" /></MenuV2.Trigger>
           <MenuV2.Portal>
             <MenuV2.Content class="web-file-actions-menu wb-library-menu">
-              <For each={[formats[0], ...formats.slice(4)]}>{(item) =>
-                <MenuV2.Item onSelect={() => format(item.command, "value" in item ? item.value : undefined)}>
-                  {t(item.label)}
+              <MenuV2.Item onSelect={() => format("formatBlock", "h2")}><LibraryFormatIcon name="heading" />{t("libraryHeading")}</MenuV2.Item>
+              <MenuV2.Separator />
+              <For each={inlineFormats}>{(item) =>
+                <MenuV2.Item onSelect={() => format(item.command)}>
+                  <LibraryFormatIcon name={item.command} />{t(item.label)}
                 </MenuV2.Item>}
               </For>
-              <MenuV2.Item onSelect={() => addResource("link")}>{t("libraryLink")}</MenuV2.Item>
+              <MenuV2.Item onSelect={() => addResource("link")}><InterfaceIcon name="link" />{t("libraryLink")}</MenuV2.Item>
             </MenuV2.Content>
           </MenuV2.Portal>
         </MenuV2>
         <button type="button" disabled={props.disabled} title={t("libraryImage")} aria-label={t("libraryImage")}
-          onPointerDown={rememberSelection} onClick={insertImageBlock}><Icon name="photo" size="small" /></button>
+          onPointerDown={rememberSelection} onClick={insertImageBlock}><InterfaceIcon name="image" /></button>
         <button type="button" disabled={props.disabled} title={t("libraryTable")} aria-label={t("libraryTable")}
           onPointerDown={(event) => { rememberSelection(); event.preventDefault() }}
-          onClick={() => format("insertHTML", table)}><WorkbenchIcon name="sheet" size={16} /></button>
+          onClick={() => format("insertHTML", table)}><InterfaceIcon name="table-2" /></button>
         <MenuV2 placement="bottom-start" gutter={6} open={state.inserting} onOpenChange={(open) => set("inserting", open)}>
           <MenuV2.Trigger disabled={props.disabled} aria-label={t("libraryInsert")} title={t("libraryInsert")}
-            onPointerDown={rememberSelection}><Icon name="plus-small" size="small" /></MenuV2.Trigger>
+            onPointerDown={rememberSelection}><InterfaceIcon name="plus" /></MenuV2.Trigger>
           <MenuV2.Portal>
             <MenuV2.Content class="web-file-actions-menu wb-library-menu" onCloseAutoFocus={(event) => {
               if (!focusGenerationAfterMenu) return
@@ -1152,30 +1178,34 @@ export default function LibraryEditor(props: {
               focusGenerationAfterMenu = false
               requestAnimationFrame(() => state.generation?.anchor.querySelector("textarea")?.focus({ preventScroll: true }))
             }}>
-              <For each={formats.slice(0, 4)}>{(item) =>
-                <MenuV2.Item onSelect={() => format(item.command, "value" in item ? item.value : undefined)}>{t(item.label)}</MenuV2.Item>}
+              <For each={blockFormats}>{(item) =>
+                <MenuV2.Item onSelect={() => format(item.command, "value" in item ? item.value : undefined)}>
+                  {item.icon === "heading" || item.icon === "quote" ? <LibraryFormatIcon name={item.icon} /> : <InterfaceIcon name={item.icon} />}
+                  {t(item.label)}
+                </MenuV2.Item>}
               </For>
-              <MenuV2.Item onSelect={() => format("insertHTML", '<ul><li><input type="checkbox"> <br></li></ul>')}>{t("libraryChecklist")}</MenuV2.Item>
-              <MenuV2.Item onSelect={() => format("insertHTML", "<hr><p><br></p>")}>{t("libraryDivider")}</MenuV2.Item>
-              <MenuV2.Item onSelect={highlight}>{t("libraryHighlight")}</MenuV2.Item>
+              <MenuV2.Item onSelect={() => format("insertHTML", '<ul><li><input type="checkbox"> <br></li></ul>')}><InterfaceIcon name="list-checks" />{t("libraryChecklist")}</MenuV2.Item>
+              <MenuV2.Item onSelect={() => format("insertHTML", "<hr><p><br></p>")}><InterfaceIcon name="minus" />{t("libraryDivider")}</MenuV2.Item>
+              <MenuV2.Item onSelect={highlight}><InterfaceIcon name="pencil-line" />{t("libraryHighlight")}</MenuV2.Item>
               <MenuV2.Separator />
-              <MenuV2.Item onSelect={() => openGeneration("generate")}>{t("libraryGenerate")}</MenuV2.Item>
-              <MenuV2.Item onSelect={() => openGeneration("visualization")}>{t("libraryVisualize")}</MenuV2.Item>
-              <MenuV2.Item onSelect={() => addResource("prompt")}>{t("libraryReusablePrompt")}</MenuV2.Item>
-              <MenuV2.Item onSelect={() => addResource("task")}>{t("libraryTaskBlock")}</MenuV2.Item>
-              <MenuV2.Item onSelect={() => addResource("instructions")}>{t("libraryAgentInstructions")}</MenuV2.Item>
-              <MenuV2.Item onSelect={() => addResource("subpage")}>{t("addSubpage")}</MenuV2.Item>
-              <MenuV2.Item onSelect={() => pickReference("page")}>{t("libraryLinkPage")}</MenuV2.Item>
-              <MenuV2.Item onSelect={() => pickReference("file")}>{t("libraryLinkFile")}</MenuV2.Item>
-              <MenuV2.Item onSelect={() => pickReference("chat")}>{t("libraryLinkChat")}</MenuV2.Item>
-              <MenuV2.Item onSelect={() => addResource("attachment")}>{t("libraryAttachFile")}</MenuV2.Item>
+              <MenuV2.Item onSelect={() => openGeneration("generate")}><InterfaceIcon name="sparkles" />{t("libraryGenerate")}</MenuV2.Item>
+              <MenuV2.Item onSelect={() => openGeneration("visualization")}><InterfaceIcon name="chart-column" />{t("libraryVisualize")}</MenuV2.Item>
+              <MenuV2.Item onSelect={() => addResource("prompt")}><InterfaceIcon name="square-terminal" />{t("libraryReusablePrompt")}</MenuV2.Item>
+              <MenuV2.Item onSelect={() => addResource("task")}><InterfaceIcon name="list-todo" />{t("libraryTaskBlock")}</MenuV2.Item>
+              <MenuV2.Item onSelect={() => addResource("instructions")}><InterfaceIcon name="bot" />{t("libraryAgentInstructions")}</MenuV2.Item>
+              <MenuV2.Separator />
+              <MenuV2.Item onSelect={() => addResource("subpage")}><InterfaceIcon name="square-plus" />{t("addSubpage")}</MenuV2.Item>
+              <MenuV2.Item onSelect={() => pickReference("page")}><InterfaceIcon name="file-text" />{t("libraryLinkPage")}</MenuV2.Item>
+              <MenuV2.Item onSelect={() => pickReference("file")}><InterfaceIcon name="file-input" />{t("libraryLinkFile")}</MenuV2.Item>
+              <MenuV2.Item onSelect={() => pickReference("chat")}><InterfaceIcon name="message-square" />{t("libraryLinkChat")}</MenuV2.Item>
+              <MenuV2.Item onSelect={() => addResource("attachment")}><InterfaceIcon name="paperclip" />{t("libraryAttachFile")}</MenuV2.Item>
             </MenuV2.Content>
           </MenuV2.Portal>
         </MenuV2>
       </div>
   )
   return (
-    <div ref={editorViewport} class="wb-library-editor" data-component="library-page-editor">
+    <div ref={editorViewport} class="wb-library-editor" data-component="library-page-editor" style={referenceIcons}>
       <Show when={props.toolbar} fallback={toolbar()}>{(mount) => <Portal mount={mount()}>{toolbar()}</Portal>}</Show>
       <article ref={documentPage} class="wb-document wb-document-inline"
         onPointerLeave={() => { if (!blockDrag && !state.blockOptions) set("blockHandle", undefined) }}
@@ -1492,17 +1522,25 @@ export default function LibraryEditor(props: {
         </Show>
         <Show when={!props.disabled && !state.comment && state.selection}>
           {(position) => <div class="wb-inline-tools wb-selection-tools" data-page-selection-tools="" role="group" aria-label={t("libraryTextFormat")}
-            style={{ left: `${position().x}px`, top: `${position().y}px` }}>
+            ref={(bar) => {
+              formatBar = bar
+              const observer = new ResizeObserver(positionFormatBar)
+              observer.observe(bar)
+              onCleanup(() => {
+                observer.disconnect()
+                if (formatBar === bar) formatBar = undefined
+              })
+            }}>
             <For each={inlineFormats}>{(item) => (
               <button type="button" title={t(item.label)} aria-label={t(item.label)} data-format={item.command}
                 aria-pressed={position().formats.includes(item.command)}
-                onPointerDown={(event) => event.preventDefault()} onClick={() => format(item.command)}>{item.text}</button>
+                onPointerDown={(event) => event.preventDefault()} onClick={() => format(item.command)}><LibraryFormatIcon name={item.command} /></button>
             )}</For>
             <button type="button" title={t("libraryInlineCode")} aria-label={t("libraryInlineCode")}
               aria-pressed={position().formats.includes("code")}
-              onPointerDown={(event) => event.preventDefault()} onClick={inlineCode}><Icon name="code" size="small" /></button>
+              onPointerDown={(event) => event.preventDefault()} onClick={inlineCode}><InterfaceIcon name="code-xml" size={16} /></button>
             <button type="button" title={t("libraryLink")} aria-label={t("libraryLink")} onPointerDown={(event) => event.preventDefault()}
-              onClick={() => addResource("link")}><Icon name="link" size="small" /></button>
+              onClick={() => addResource("link")}><InterfaceIcon name="link" size={16} /></button>
             <MenuV2 placement="bottom-start" gutter={5} open={state.blockMenu} onOpenChange={(open) => set("blockMenu", open)}>
               <MenuV2.Trigger class="wb-block-style" aria-label={t("libraryParagraphType")}>
                 {t(libraryPageBlockStyles.find((style) => style.id === position().block)?.label ?? "libraryParagraph")}<Icon name="chevron-down" size="small" />
@@ -1525,7 +1563,7 @@ export default function LibraryEditor(props: {
             </MenuV2>
             <span class="wb-page-format-divider" aria-hidden="true" />
             <button type="button" onPointerDown={(event) => event.preventDefault()} onClick={() => addResource("revise")}>
-              <WorkbenchIcon name="code" size={15} />{t("libraryAskChange")}
+              <InterfaceIcon name="sparkles" size={15} />{t("libraryAskChange")}
             </button>
             <button type="button" disabled={!position().commentable} onPointerDown={(event) => event.preventDefault()} onClick={selectedComment}>
               <Icon name="comment" size="small" />{t("libraryBlockComment")}

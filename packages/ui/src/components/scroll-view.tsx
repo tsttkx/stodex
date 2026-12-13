@@ -1,4 +1,4 @@
-import { onCleanup, onMount, splitProps, type ComponentProps, Show, mergeProps } from "solid-js"
+import { createEffect, on, onCleanup, onMount, splitProps, type ComponentProps, Show, mergeProps } from "solid-js"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { createStore } from "solid-js/store"
 import { useI18n } from "../context/i18n"
@@ -7,6 +7,7 @@ export type ScrollViewThumbVisibility = "hover" | "scroll"
 
 export interface ScrollViewProps extends ComponentProps<"div"> {
   viewportRef?: (el: HTMLDivElement) => void
+  virtualHeight?: number
   thumbMetrics?: (viewport: HTMLDivElement) => { height: number; scrollRange: number; offset: number } | undefined
   onThumbScroll?: (viewport: HTMLDivElement, delta: number) => void
   onThumbDragChange?: (dragging: boolean) => void
@@ -103,7 +104,7 @@ export function ScrollView(props: ScrollViewProps) {
   const merged = mergeProps({ orientation: "vertical", thumbVisibility: "hover" }, props)
   const [local, events, rest] = splitProps(
     merged,
-    ["class", "children", "viewportRef", "thumbMetrics", "onThumbScroll", "onThumbDragChange", "passiveWheel", "orientation", "thumbVisibility", "style"],
+    ["class", "children", "viewportRef", "virtualHeight", "thumbMetrics", "onThumbScroll", "onThumbDragChange", "passiveWheel", "orientation", "thumbVisibility", "style"],
     [
       "onScroll",
       "onWheel",
@@ -205,7 +206,10 @@ export function ScrollView(props: ScrollViewProps) {
       local.viewportRef(viewportRef)
     }
 
-    createResizeObserver([viewportRef, viewportRef.firstElementChild], updateThumb)
+    // Measuring a virtual row can resize its ancestor during observer delivery.
+    // Use the published height instead of observing that ancestor a second time.
+    createResizeObserver(() => local.virtualHeight === undefined ? [viewportRef, viewportRef.firstElementChild] : [viewportRef], updateThumb)
+    createEffect(on(() => local.virtualHeight, updateThumb, { defer: true }))
 
     updateThumb()
   })

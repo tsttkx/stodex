@@ -305,7 +305,6 @@ export default function WorkflowEditor(props: {
     } : props.value.scopes)
     set({ selected: id, marked: [], edge: undefined, menu: false, connecting: undefined, error: "" })
     props.onInspect()
-    requestAnimationFrame(() => reveal(item))
   }
   const menu = (connecting?: { id: string; branch?: string }, target = connecting ? containingScope(connecting.id) : editScope()) => {
     if (props.disabled) return
@@ -316,11 +315,14 @@ export default function WorkflowEditor(props: {
   }
   const visibleCanvasWidth = () => {
     const inspector = canvas.closest(".wb-flow-editor")?.querySelector(":scope > .wb-inspector:not([hidden])")
-    if (!inspector) return canvas.clientWidth
-    return Math.max(1, Math.min(canvas.clientWidth, inspector.getBoundingClientRect().left - canvas.getBoundingClientRect().left))
+    const panel = inspector ?? canvas.closest(".wb-studio-editor")?.querySelector(":scope > .wb-studio-run-panel:not([hidden])")
+    if (!panel || !panel.clientWidth) return canvas.clientWidth
+    const width = panel.getBoundingClientRect().left - canvas.getBoundingClientRect().left
+    // On a phone the inspector occupies the whole stage. Leave the canvas as it was.
+    return width < 48 ? canvas.clientWidth : Math.min(canvas.clientWidth, width)
   }
   const reveal = (node: Workbench.Node) => {
-    if (!canvas.isConnected) return
+    if (!canvas.isConnected || !canvas.clientWidth || !canvas.clientHeight) return
     const box = absoluteBoxes().get(node.id)
     if (!box) return
     const zoom = state.zoom
@@ -333,6 +335,27 @@ export default function WorkflowEditor(props: {
       y: state.viewport.y + (top < margin ? margin - top : Math.min(0, canvas.clientHeight - margin - top - Math.min(box.height * zoom, canvas.clientHeight - 2 * margin))),
     })
   }
+  // Panels float over the stage. Opening or resizing them does not resize the canvas.
+  createEffect(on([() => state.selected, () => props.inspectorHidden, () => props.active], () => {
+    if (!props.active) return
+    const target = selected() ?? (props.inspectorHidden && props.reachedNodes?.size ? node([...props.reachedNodes].at(-1)!) : undefined)
+    if (!target) return
+    const ensureVisible = () => {
+      if (!state.pan && !state.drag && props.active) reveal(target)
+    }
+    const observer = new ResizeObserver(ensureVisible)
+    const frame = requestAnimationFrame(() => {
+      const panel = props.inspectorHidden
+        ? canvas.closest(".wb-studio-editor")?.querySelector(":scope > .wb-studio-run-panel:not([hidden])")
+        : canvas.closest(".wb-flow-editor")?.querySelector(":scope > .wb-inspector:not([hidden])")
+      if (panel) observer.observe(panel)
+      ensureVisible()
+    })
+    onCleanup(() => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+    })
+  }))
   const move = (next: number, point: Point = { x: visibleCanvasWidth() / 2, y: canvas.clientHeight / 2 }) => {
     const zoom = Math.max(Math.min(0.25, state.zoom), Math.min(2, next))
     const scale = zoom / state.zoom

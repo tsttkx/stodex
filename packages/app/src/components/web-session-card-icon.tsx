@@ -13,6 +13,7 @@ const referencePaths = {
 } as const
 
 const cardGlyphs = {
+  library: "folder-open", experience: "book-open", video: "circle-play", model: "sparkles", skill: "bookmark",
   changes: "file-diff", terminal: "square-terminal", preview: "globe", details: "list-tree",
   edit: "pencil", context: "scan-text", subagents: "bot", activity: "layout-grid", read: "file-text",
   images: "images", memory: "brain", thinking: "sparkles", computer: "mouse-pointer-2",
@@ -20,6 +21,11 @@ const cardGlyphs = {
 
 export function WebSessionCardIcon(props: {
   kind:
+    | "library"
+    | "experience"
+    | "video"
+    | "model"
+    | "skill"
     | "sources"
     | "disclosure"
     | "plus"

@@ -15,7 +15,7 @@ export function WebAgentActivityLine(props: {
         <For each={props.agents}>
           {(agent) => (
             <button type="button" tabindex={-1} aria-label={agent.name} onClick={() => props.onOpen(agent.childID ?? agent.id)}>
-              <WebSubagentIcon seed={agent.name} />
+              <WebSubagentIcon seed={agent.name} inline />
             </button>
           )}
         </For>

@@ -5,6 +5,7 @@ import { useDialogContext } from "@kobalte/core/dialog"
 import { WebCommandDialog } from "./web-command-dialog"
 import type { DirectorySDK } from "@/context/sdk"
 import { useLanguage } from "@/context/language"
+import "./dialog-web-status.css"
 
 type Section = { title: string; rows: { label: string; value: string }[]; loading: boolean; error?: string }
 
@@ -18,6 +19,8 @@ export function DialogWebStatus(props: {
   const sdk = props.sdk
   const language = useLanguage()
   const t = language.t
+  const zh = () => language.locale().startsWith("zh")
+  const directory = () => zh() ? "工作目录" : "cwd"
   const controller = new AbortController()
   const modal = useDialogContext()
   const current = () => !controller.signal.aborted && props.current() && modal.isOpen()
@@ -64,13 +67,13 @@ export function DialogWebStatus(props: {
       }),
       read(1, async () => {
         if (!props.sessionID)
-          return [row("cwd", sdk.directory), row(t("web.status.session"), t("web.status.newSession"))]
+          return [row(directory(), sdk.directory), row(t("web.status.session"), t("web.status.newSession"))]
         const result = await sdk.client.v2.session.get({ sessionID: props.sessionID }, options)
         const session = result.data.data
         return [
           row(t("web.status.sessionName"), session.title),
-          row("Session ID", session.id),
-          row("cwd", session.location.directory),
+          row(zh() ? "会话 ID" : "Session ID", session.id),
+          row(directory(), session.location.directory),
           row(
             t("web.status.sessionModel"),
             session.model ? `${session.model.providerID}/${session.model.id}` : t("web.status.notSelected"),
@@ -88,7 +91,7 @@ export function DialogWebStatus(props: {
       read(3, async () => {
         const result = await sdk.client.mcp.status({}, options)
         return Object.keys(result.data).length
-          ? Object.entries(result.data).map(([name, status]) => row(name, status.status))
+          ? Object.entries(result.data).map(([name, status]) => row(name, zh() ? t(`mcp.status.${status.status}`) : status.status))
           : none()
       }),
       read(4, async () => {
@@ -103,10 +106,14 @@ export function DialogWebStatus(props: {
       }),
       read(6, async () => {
         const result = await sdk.client.config.doctor({}, options)
+        const type = result.data.installationType
+        const prefix = type === "unknown" ? "" : zh() && type === "desktop" ? "桌面端" : type
         return [
-          row(t("web.status.installation"), `${result.data.installationType}: ${result.data.installationPath}`),
+          row(t("web.status.installation"), [prefix, result.data.installationPath].filter(Boolean).join(" · ")),
           row("Ripgrep", result.data.ripgrepStatus.working ? t("web.status.healthy") : t("web.status.unhealthy")),
-          ...result.data.warnings.map((item) => row(item.issue, item.fix)),
+          ...result.data.warnings.map((item) => zh() && item.issue === "Installation method detection did not finish within 5 seconds."
+            ? row("未能确认安装来源", "检测安装方式超时，可检查系统路径中的包管理器。其他检测结果仍可查看。")
+            : row(item.issue, item.fix)),
           ...result.data.pluginErrors.map((error) => row(t("status.popover.tab.plugins"), error)),
           ...result.data.agentParseErrors.map((item) => row(item.path, item.error)),
         ]
@@ -114,17 +121,20 @@ export function DialogWebStatus(props: {
     ])
   })
   return (
-    <WebCommandDialog title={t("web.status.title")}>
-      <div class="space-y-5" data-component="web-status">
+    <WebCommandDialog title={t("web.status.title")} size="large">
+      <div data-component="web-status">
         <Show when={props.selectedModel}>
-          <p>
-            {t("web.status.selectedModel")}: {props.selectedModel}
-          </p>
+          <dl data-slot="status-summary">
+            <div data-slot="status-row">
+              <dt>{t("web.status.selectedModel")}</dt>
+              <dd>{props.selectedModel}</dd>
+            </div>
+          </dl>
         </Show>
         <For each={sections}>
           {(section) => (
             <section>
-              <h3 class="font-medium mb-2">{section.title}</h3>
+              <h3>{section.title}</h3>
               <Show when={section.loading}>
                 <p>
                   <WebLoading fill />
@@ -133,14 +143,14 @@ export function DialogWebStatus(props: {
               <Show when={section.error}>
                 <p role="alert">{section.error}</p>
               </Show>
-              <dl class="space-y-1">
+              <dl>
                 <For each={section.rows}>
                   {(item) => (
-                    <div class="flex flex-wrap gap-x-2 break-words">
+                    <div data-slot="status-row" data-long-label={item.label.length > 48 || undefined}>
                       <Show when={item.label}>
-                        <dt class="font-medium">{item.label}:</dt>
+                        <dt>{item.label}</dt>
                       </Show>
-                      <dd class="min-w-0 whitespace-pre-wrap">{item.value}</dd>
+                      <dd>{item.value}</dd>
                     </div>
                   )}
                 </For>
@@ -148,7 +158,7 @@ export function DialogWebStatus(props: {
             </section>
           )}
         </For>
-        <p class="text-text-weak">{t("web.status.accountUnavailable")}</p>
+        <p data-slot="status-note">{t("web.status.accountUnavailable")}</p>
       </div>
     </WebCommandDialog>
   )

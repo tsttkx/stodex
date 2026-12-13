@@ -296,7 +296,7 @@ export function WebSubagentMessage(props: {
       <For each={progress() ? [] : parts()}>
         {(part) => (
           <>
-            <Show when={memory()?.anchor === partTextKey(part)}>
+            <Show when={isWebMemoryNotification(part) && memory()?.anchor === partTextKey(part)}>
               <WebMemoryNotice paths={memory()!.paths} />
             </Show>
             <Show when={props.processGroups.anchors.get(partTextKey(part))}>{row =>
@@ -405,6 +405,7 @@ export function WebSubagentMessage(props: {
               useV2Actions={settings.general.newLayoutDesigns()}
               turnDurationMs={(elapsed() ?? 0) * 1000}
             />
+            <Show when={memory()}>{notice => <WebMemoryNotice paths={notice().paths} />}</Show>
           </div>
         )}
       </Show>

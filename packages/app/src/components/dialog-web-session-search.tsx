@@ -126,8 +126,14 @@ export function DialogWebSessionSearch(props: {
     queryKey: [context.sdk.scope, libraryRoot.data, "web-workbench"],
     enabled: !!libraryRoot.data && props.current() && searchingSpaces(),
     initialPageParam: undefined as string | undefined,
-    queryFn: async ({ pageParam, signal }) =>
-      (await context.sdk.createClient({ directory: libraryRoot.data }).workbench.list({ cursor: pageParam }, { signal, throwOnError: true })).data,
+    queryFn: async ({ pageParam, signal }) => {
+      const result = await context.sdk.createClient({ directory: libraryRoot.data }).workbench.list(
+        { cursor: pageParam }, { signal, throwOnError: true },
+      )
+      if (!Array.isArray(result.data?.items) || result.data.items.some((item) => !item || typeof item.kind !== "string"))
+        throw new Error(language.t("web.search.libraryUnavailable"))
+      return result.data
+    },
     getNextPageParam: (page) => page.cursor,
     refetchOnMount: "always",
     retry: false,
@@ -226,21 +232,17 @@ export function DialogWebSessionSearch(props: {
       files: found,
       text: lines,
     }
+    const preview = state.category === "all" && !state.query
     return categories
       .filter((category): category is Exclude<Category, "all"> => category !== "all")
       .filter((category) => (state.category === "all" ? category !== "text" : category === state.category))
       .map((category) => ({
         category,
-        entries: content[category].slice(
-          0,
-          state.category === "spaces" && !state.query
-            ? undefined
-            : state.category !== "all" || state.query
-              ? 40
-              : category === "chats"
-                ? 5
-                : 2,
-        ),
+        entries: preview
+          ? content[category].slice(0, category === "chats" ? 5 : 2)
+          : category === "chats" || (category === "spaces" && !state.query)
+            ? content[category]
+            : content[category].slice(0, 40),
       }))
       .filter((group) => group.entries.length)
   })
@@ -263,7 +265,7 @@ export function DialogWebSessionSearch(props: {
   const busy = () =>
     !settled() ||
     (searchingChats() && history.isFetching) ||
-    (searchingSpaces() && library.isFetching) ||
+    (searchingSpaces() && (libraryRoot.isFetching || library.isFetching)) ||
     files.isFetching ||
     text.isFetching
   const error = () =>
@@ -309,6 +311,7 @@ export function DialogWebSessionSearch(props: {
   }
   const move = (event: KeyboardEvent) => {
     if (event.isComposing || !settled() || !["ArrowDown", "ArrowUp", "Enter"].includes(event.key)) return
+    if (event.currentTarget === results && !(event.target instanceof HTMLElement && event.target.matches("[data-search-result]"))) return
     const rows = [...results.querySelectorAll<HTMLElement>("[data-search-result]")]
     if (!rows.length) return
     event.preventDefault()
@@ -466,12 +469,16 @@ export function DialogWebSessionSearch(props: {
           <Show when={error()}>
             {(failure) => (
               <div class="web-chat-search-state" role="alert">
-                <p>{formatServerError(failure(), language.t)}</p>
+                <p>{searchingSpaces() && failure() === libraryRoot.error ? language.t("web.search.libraryUnavailable") : formatServerError(failure(), language.t)}</p>
                 <button
                   type="button"
+                  disabled={busy()}
                   onClick={() => {
                     if (searchingChats()) void history.refetch()
-                    if (searchingSpaces() && library.isError) void library.refetch()
+                    if (searchingSpaces()) {
+                      if (libraryRoot.isError) void libraryRoot.refetch()
+                      else if (libraryRoot.data && library.isError) void library.refetch()
+                    }
                     if (files.isError) void files.refetch()
                     if (text.isError) void text.refetch()
                   }}

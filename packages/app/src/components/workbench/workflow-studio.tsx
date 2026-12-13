@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createUniqueId, For, Match, on, onCleanup, Show, Switch } from "solid-js"
-import { createStore, unwrap } from "solid-js/store"
+import { createStore, reconcile, unwrap } from "solid-js/store"
 import { useQuery, useQueryClient } from "@tanstack/solid-query"
 import { Popover } from "@kobalte/core/popover"
 import { Hash, Schema } from "effect"
@@ -24,8 +24,9 @@ import WorkflowEditor from "./workflow-editor"
 import { WorkflowPanelResize } from "./workflow-panel-resize"
 import { WorkflowIcon } from "./workflow-nodes"
 import { workflowShortcutAria, workflowShortcutText, type WorkflowShortcut } from "./workflow-shortcuts"
-import { WorkflowLogDetail, runDuration, runTokens } from "./workflow-log-detail"
+import { WorkflowLogDetail, WorkflowLogLoadError, runDuration, runTokens } from "./workflow-log-detail"
 import { WorkflowRunControls, type WorkflowRunAction } from "./workflow-run-controls"
+import { useCanvasActivity } from "./canvas-data"
 import { acceptsMedia, isWorkflowMedia, requestWorkflowMedia } from "./workflow-media"
 import "./workflow-studio.css"
 
@@ -41,6 +42,8 @@ type Sheet = "run" | "variables" | "features" | "history" | "check" | "publish"
 type Snapshot = Pick<Workbench.Save, "title" | "description"> & { data: Workbench.Workflow; at: number }
 
 export default function WorkflowStudio(props: {
+  active?: boolean
+  requestedRunID?: string
   value: Workbench.Save
   runDirectory: string
   dirty: boolean
@@ -73,6 +76,14 @@ export default function WorkflowStudio(props: {
   const language = useLanguage()
   const t = useWorkbenchText()
   const w = useWorkflowText()
+  const canvasActivity = useCanvasActivity()
+  const notificationRuns = createMemo(() => new Map(canvasActivity()?.runs().map(run => [run.runId, run])))
+  const notificationActivity = (runID: string, directory = props.runDirectory) => {
+    const activity = canvasActivity()
+    return activity?.sdk.scope === runtime().target.scope && historyDirectoryKey(activity.sdk.directory) === historyDirectoryKey(directory)
+      && notificationRuns().has(runID)
+      ? activity : undefined
+  }
   const runInputID = createUniqueId()
   const id = () => props.value.id
   const graph = () => props.value.data as Workbench.Workflow
@@ -84,9 +95,16 @@ export default function WorkflowStudio(props: {
     stepInput: "", useNewHost: false, host: "", runID: "", testRunID: "", reviewing: false, runHistory: false,
     filter: "", search: "", responding: "", inspectingNode: false,
     environment: "{}", concurrency: 3, archiveOutputs: false,
+    readRuns: {} as Record<string, Pick<DynamicWorkflowRunProgress, "runId" | "startedAt" | "status" | "runDirectory">>,
   })
   const controller = new AbortController()
-  createEffect(on(runtime, () => set({ host: "", runID: "", testRunID: "", reviewing: false, runHistory: false, responding: "", action: "", input: "", fieldValues: {} }), { defer: true }))
+  createEffect(on(runtime, () => {
+    set({ host: "", runID: "", testRunID: "", reviewing: false, runHistory: false, responding: "", action: "", input: "", fieldValues: {} })
+    set("readRuns", reconcile({}))
+  }, { defer: true }))
+  createEffect(on(() => props.requestedRunID, runID => {
+    if (runID) set({ view: "editor", sheet: undefined, reviewing: true, testRunID: runID, inspectingNode: false, runHistory: false })
+  }))
   onCleanup(() => controller.abort())
   const options = { signal: controller.signal, throwOnError: true as const }
   const working = () => props.busy || !!state.action
@@ -102,6 +120,9 @@ export default function WorkflowStudio(props: {
     enabled: !!id() && (state.view !== "api" || !!state.host || state.runHistory || !!state.testRunID),
     retry: false,
     staleTime: 1000,
+    // A run may recover while this editor is closed; the global query default
+    // disables mount refetches, so its cached terminal history needs revalidation.
+    refetchOnMount: "always",
     refetchInterval: (query) => ["run", "recover", "rerun"].includes(state.action) ||
       query.state.data?.some((run) => run.status === "running") ||
       (!!state.testRunID && !query.state.error && !query.state.data?.some((run) => run.runId === state.testRunID))
@@ -111,11 +132,23 @@ export default function WorkflowStudio(props: {
       return response.data.runs
     },
   }))
-  const runs = () => activity.isSuccess ? activity.data : []
+  const runs = () => activity.isSuccess || activity.isRefetchError ? activity.data ?? [] : []
+  const historyError = () => <WorkflowLogLoadError error={activity.error} fetching={activity.isFetching}
+    retry={() => void activity.refetch()} />
   const runIndex = createMemo(() => new Map(runs().map(run => [run.runId, run])))
   const selection = (getID: () => string) => createMemo<DynamicWorkflowRunProgress | undefined>(previous => {
     const key = getID()
-    return runIndex().get(key) ?? (key && previous?.runId === key ? previous : undefined)
+    const run = runIndex().get(key) ?? (key && previous?.runId === key ? previous : undefined)
+    const activity = notificationActivity(key)
+    const current = activity ? notificationRuns().get(key) : undefined
+    if (!activity || !current || current.canvas?.itemID !== id()) return run
+    if (!run) return current
+    if (historyDirectoryKey(run.runDirectory ?? props.runDirectory) !== historyDirectoryKey(current.runDirectory ?? activity.sdk.directory))
+      return props.requestedRunID === key ? current : run
+    // Use an observed new attempt immediately instead of opening its previous
+    // attempt's permanently fresh detail while shared history revalidates.
+    const attempt = Number(current.startedAt) - Number(run.startedAt)
+    return attempt > 0 || (attempt === 0 && Number(current.updatedAt) > Number(run.updatedAt)) ? current : run
   })
   const selected = selection(() => state.runID)
   const selectedTest = selection(() => state.testRunID)
@@ -136,10 +169,17 @@ export default function WorkflowStudio(props: {
   const historical = () => state.view === "editor" && state.reviewing && !!state.testRunID
   const activeRuns = createMemo(() => runs().filter(run => run.status === "running" && run.hostSessionID &&
     historyDirectoryKey(directoryOf(run)) === historyDirectoryKey(props.runDirectory)))
-  const toolbarRun = () => selectedTest()?.status === "running" ? selectedTest()
-    : !historical() && !showRunPanel() && activeRuns().length === 1 ? activeRuns()[0] : undefined
+  const toolbarRun = () => showRunPanel() ? undefined : selectedTest()?.status === "running" ? selectedTest()
+    : !historical() && activeRuns().length === 1 ? activeRuns()[0] : undefined
   const runPanelLabel = () => state.sheet === "run" ? w("runInputPanel") : state.testRunID ? w("runResultPanel") : undefined
   const showRunPanel = () => !!runPanelLabel() && !state.inspectingNode
+  createEffect(() => {
+    if (props.active === false) return
+    const runID = state.view === "editor" && showRunPanel() ? state.testRunID : state.view === "logs" ? state.runID : ""
+    const run = state.readRuns[runID]
+    // Loading or selecting a row is not evidence that its result was displayed.
+    if (run) notificationActivity(runID, run.runDirectory)?.markRun(run)
+  })
   createEffect(on([() => state.testRunID, () => state.sheet === "run"], () => set("inspectingNode", false)))
   const archivedGraph = useQuery(() => ({
     queryKey: [server().scope, directoryOf(selectedTest()), "studio-run-graph", id(), state.testRunID],
@@ -391,14 +431,27 @@ export default function WorkflowStudio(props: {
   let testTrigger: HTMLButtonElement | undefined
   const logDetail = (run: () => DynamicWorkflowRunProgress, close: () => void, test = false) => (
     <WorkflowLogDetail directory={directoryOf(run())} summary={run()} title={test ? runTitle(run().runId) : undefined}
-      onSnapshot={(snapshot) => cache.setQueryData<DynamicWorkflowRunProgress[]>(activityKey(), list => {
-        const previous = list?.find(item => item.runId === snapshot.runId)
-        if (!previous || Number(snapshot.updatedAt) < Number(previous.updatedAt)) return list
-        return list?.map(item => item === previous
-          ? { ...item, status: snapshot.status, updatedAt: snapshot.updatedAt, agents: snapshot.agents, paused: snapshot.paused,
-              nodeTrace: snapshot.nodeTrace?.map(({ input, output, ...metadata }) => metadata) }
-          : item)
-      })}
+      onSnapshot={(snapshot) => {
+        const directory = snapshot.runDirectory ?? directoryOf(run())
+        set("readRuns", snapshot.runId, {
+          runId: snapshot.runId, startedAt: snapshot.startedAt, status: snapshot.status,
+          runDirectory: directory,
+        })
+        const previous = cache.getQueryData<DynamicWorkflowRunProgress[]>(activityKey())?.find(item => item.runId === snapshot.runId)
+        if (!previous || historyDirectoryKey(previous.runDirectory ?? props.runDirectory) !== historyDirectoryKey(directory) ||
+          Number(snapshot.startedAt) < Number(previous.startedAt) ||
+          (snapshot.startedAt === previous.startedAt && Number(snapshot.updatedAt) < Number(previous.updatedAt))) return
+        if (snapshot.startedAt === previous.startedAt && snapshot.updatedAt === previous.updatedAt &&
+          snapshot.status === previous.status && snapshot.paused === previous.paused &&
+          snapshot.archive?.status === previous.archive?.status && snapshot.archive?.count === previous.archive?.count) return
+        cache.setQueryData<DynamicWorkflowRunProgress[]>(activityKey(), list => {
+          return list?.map(item => item === previous
+            ? { ...item, status: snapshot.status, startedAt: snapshot.startedAt, updatedAt: snapshot.updatedAt, agents: snapshot.agents, paused: snapshot.paused,
+                archive: snapshot.archive,
+                nodeTrace: snapshot.nodeTrace?.map(({ input, output, ...metadata }) => metadata) }
+            : item)
+        })
+      }}
       stamp={stamp} openChat={props.onOpenConversation}
       controls={<WorkflowRunControls run={run()} busy={working()} onAction={action => control(run(), action)} />}
       close={close} busy={working()}>
@@ -550,7 +603,7 @@ export default function WorkflowStudio(props: {
           <div class="wb-studio-status">
             <Show when={historical()} fallback={<>
             <span role="status" data-dirty={props.dirty} data-saving={props.saving || undefined}>
-              {props.saving ? t("saving") : props.dirty ? t("unsaved") : props.savedAt ? `${t("saved")} · ${stamp(props.savedAt)}` : t("saved")}
+              {props.saving ? t("saving") : props.dirty ? t("unsaved") : <>{t("saved")}<Show when={props.savedAt}>{at => <span class="wb-saved-time">· {stamp(at())}</span>}</Show></>}
             </span>
             <Show when={props.savedAt && !props.dirty}><span class="wb-autosave-label">{w("autoSaved")}</span></Show>
             <Show when={!id() || !publication.isPending}>
@@ -566,7 +619,9 @@ export default function WorkflowStudio(props: {
             <Show when={!historical()}>
             <button type="button" title={`${t("save")} (${workflowShortcutText("save")})`} aria-keyshortcuts={workflowShortcutAria("save")} class="wb-studio-action" onClick={() => void props.onSave()} disabled={!props.dirty || working() || props.saving}>{t("save")}</button>
             <button type="button" title={w("variables")} aria-label={w("variables")} disabled={working()} onClick={() => open("variables")}><WorkflowIcon name="code" /></button>
-            <button type="button" class="wb-studio-action" title={`${w("run")} (${workflowShortcutText("run")})`} aria-keyshortcuts={workflowShortcutAria("run")} disabled={working()} onClick={() => open("run")}><WorkflowIcon name="play" />{w("run")}</button>
+            <Show when={!selectedTest()?.paused}>
+              <button type="button" class="wb-studio-action" title={`${w("run")} (${workflowShortcutText("run")})`} aria-keyshortcuts={workflowShortcutAria("run")} disabled={working()} onClick={() => open("run")}><WorkflowIcon name="play" />{w("run")}</button>
+            </Show>
             </Show>
             <Show when={toolbarRun()}>{run => (
               <WorkflowRunControls run={run()} busy={working()} onAction={action => control(run(), action)} />
@@ -585,7 +640,7 @@ export default function WorkflowStudio(props: {
                   <header><h2>{w("runHistory")}</h2>
                     <Popover.CloseButton type="button" aria-label={w("logClose")}><WorkflowIcon name="close" /></Popover.CloseButton>
                   </header>
-                  <Show when={activity.isError}><p class="wb-studio-notice" role="alert">{formatServerError(activity.error, language.t)}</p></Show>
+                  <Show when={activity.isError}>{historyError()}</Show>
                   <Show when={runs().length} fallback={<Show when={!activity.isError}><p>{id() && activity.isFetching ? t("loading") : w("noRuns")}</p></Show>}>
                     <ul>
                       <For each={[...runIndex().keys()]}>{runID => {
@@ -597,7 +652,9 @@ export default function WorkflowStudio(props: {
                           }
                           set({ view: "editor", sheet: undefined, reviewing: true, testRunID: runID, inspectingNode: false, runHistory: false, error: "" })
                         }}>
-                          <span><strong>{runTitle(runID)}</strong><small>{stamp(item().startedAt, true)}</small>
+                          <span><strong>{runTitle(runID)}<Show when={notificationActivity(runID, directoryOf(item()))?.runUnread(item())}>
+                            <i class="canvas-unread wb-run-unread" role="status" aria-label={t("canvasUnreadResults")} />
+                          </Show></strong><small>{stamp(item().startedAt, true)}</small>
                             <small class="wb-run-project" title={directoryOf(item())}>{w("runProject")} · {projectName(item())}</small></span>
                           <span data-run-status={item().status}>{status(item())}</span>
                         </button></li>
@@ -706,7 +763,7 @@ export default function WorkflowStudio(props: {
                 <header class="wb-log-heading"><h2>{w("testing")}</h2>
                   <button type="button" aria-label={w("logClose")} onClick={closeTest}><WorkflowIcon name="close" /></button>
                 </header>
-                <p role="status">{activity.isError ? formatServerError(activity.error, language.t) : t("loading")}</p>
+                <Show when={activity.isError} fallback={<p role="status">{t("loading")}</p>}>{historyError()}</Show>
               </section>}>
                 {(_runID) => logDetail(() => selectedTest()!, closeTest, true)}
               </Show>
@@ -742,11 +799,13 @@ export default function WorkflowStudio(props: {
                   <label><WorkbenchIcon name="search" /><input type="search" aria-label={w("logSearch")} title={w("logSearchHelp")}
                     placeholder={w("logSearch")} value={state.search} onInput={event => set("search", event.currentTarget.value)} /></label>
                 </div>
-                <Show when={activity.isError}><p role="alert" class="wb-studio-notice">{formatServerError(activity.error, language.t)}</p></Show>
-                <Show when={matchingRuns().length} fallback={<p class="wb-log-empty">{activity.isFetching ? t("loading") : w(runs().length ? "logNoMatch" : "noRuns")}</p>}>
+                <Show when={activity.isError}>{historyError()}</Show>
+                <Show when={matchingRuns().length} fallback={<Show when={!activity.isError}><p class="wb-log-empty">{activity.isFetching ? t("loading") : w(runs().length ? "logNoMatch" : "noRuns")}</p></Show>}>
                   <table class="wb-log-table"><thead><tr><th>{w("logStart")}</th><th>{w("runProject")}</th><th>{w("statusFilter")}</th><th>{w("duration")}</th><th>Tokens</th></tr></thead>
                     <tbody><For each={matchingRuns()}>{item => <tr data-active={state.runID === item.runId} onClick={() => set("runID", item.runId)}>
-                      <td><button type="button" aria-pressed={state.runID === item.runId} title={item.runId}>{stamp(item.startedAt, true)}</button></td>
+                      <td><button type="button" aria-pressed={state.runID === item.runId} title={item.runId}>{stamp(item.startedAt, true)}<Show when={notificationActivity(item.runId, directoryOf(item))?.runUnread(item)}>
+                        <i class="canvas-unread wb-run-unread" role="status" aria-label={t("canvasUnreadResults")} />
+                      </Show></button></td>
                       <td title={directoryOf(item)}>{projectName(item)}</td>
                       <td><span data-state={item.status}>{status(item)}</span></td><td>{runDuration(elapsed(item))}</td>
                       <td>{runTokens(item)?.toLocaleString(language.intl()) ?? "—"}</td>
@@ -762,7 +821,7 @@ export default function WorkflowStudio(props: {
           <Match when={state.view === "monitor"}>
             <section class="wb-studio-content">
               <header><h1>{w("monitor")}</h1></header>
-              <Show when={activity.isError}><p role="alert" class="wb-studio-notice">{formatServerError(activity.error, language.t)}</p></Show>
+              <Show when={activity.isError}>{historyError()}</Show>
               <div class="wb-studio-metrics">
                 <div><small>{w("allRuns")}</small><strong>{runs().length.toLocaleString(language.intl())}</strong></div>
                 <div><small>{w("successRate")}</small><strong>{activityMetrics().finished.length ?
