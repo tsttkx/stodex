@@ -80,8 +80,9 @@ updater requests and external link, including the timed startup check. Neither
 test runs the installer. Check installation, in-place upgrade and uninstall in
 a disposable Windows profile or VM before public distribution.
 
-The production feed is `tsttkx/tech` on GitHub Releases. Clients need anonymous
-access to the release and its assets. Never ship a GitHub token. An unsigned
+The production feed is `tsttkx/stodex` on GitHub Releases. Clients need anonymous
+access to the release and its assets. Private preview releases require a signed-in
+browser and manual installation. Never ship a GitHub token. An unsigned
 review build can show the official release page but cannot download or install
 an update. The first signed build must be installed manually. Signed Windows
 builds use the repository's Azure signing setup and `STODEX_WINDOWS_PUBLISHER`
