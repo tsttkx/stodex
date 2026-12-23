@@ -1907,6 +1907,10 @@ export function MessageTimeline(props: {
         id={anchor() ? props.anchor(input.row().userMessageID) : undefined}
         data-message-id={input.row().userMessageID}
         data-timeline-row={input.row()._tag}
+        data-process-only={
+          webLayout() && input.row()._tag === "Process" &&
+          timelineRows()[messageLastRowIndex().get(input.row().userMessageID) ?? -1] === input.row() ? "" : undefined
+        }
         classList={{
           "min-w-0 w-full max-w-full": true,
           "md:max-w-200 2xl:max-w-[1000px]": props.centered,

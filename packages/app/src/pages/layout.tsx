@@ -2425,7 +2425,10 @@ function UpdateAvailableToast(props: {
       persistent: true,
       icon: "download",
       title: props.language.t("toast.update.title"),
-      description: props.language.t(platform.os === "windows" ? "toast.update.onExit" : "toast.update.description", { version: props.version }),
+      description: props.language.t(
+        platform.os === "windows" && platform.updater?.state().automatic !== false ? "toast.update.onExit" : "toast.update.description",
+        { version: props.version },
+      ),
       actions: [
         {
           label: props.language.t("toast.update.action.installRestart"),

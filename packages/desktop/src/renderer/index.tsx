@@ -245,6 +245,7 @@ const createPlatform = (windowState: DesktopWindowState): Platform => {
       state: updaterState,
       check: () => window.api.updater.check(),
       cancel: () => window.api.updater.cancel(),
+      setAutomatic: (enabled) => window.api.updater.setAutomatic(enabled),
       install: () => window.api.updater.install(),
     },
 

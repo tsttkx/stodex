@@ -27,6 +27,7 @@ export type UpdaterAPI = {
   subscribe: (cb: (state: UpdaterState) => void) => Promise<() => void>
   check: () => Promise<UpdaterState>
   cancel: () => Promise<UpdaterState>
+  setAutomatic: (enabled: boolean) => Promise<void>
   install: () => Promise<void>
 }
 

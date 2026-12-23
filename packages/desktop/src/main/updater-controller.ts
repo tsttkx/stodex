@@ -21,12 +21,23 @@ export function createUpdaterController(input: {
   enabled: boolean
   currentVersion: string
   backend: UpdaterBackend
+  automatic?: { get(): boolean; set(enabled: boolean): void }
   persistence: UpdaterPersistence
   prepare: () => Promise<void>
   reviewUrl?: string
   log?: (message: string, data?: object) => void
 }) {
-  let state: UpdaterState = input.enabled ? { status: "idle" } : { status: "disabled" }
+  let automatic = input.enabled
+  if (input.enabled && input.automatic) {
+    try {
+      automatic = input.automatic.get()
+    } catch {
+      automatic = false
+      input.log?.("could not read automatic update preference, skipping background updates")
+    }
+  }
+  const snapshot = (status: UpdaterState): UpdaterState => automatic ? status : { ...status, automatic: false }
+  let state: UpdaterState = input.enabled ? snapshot({ status: "idle" }) : { status: "disabled" }
   let pending: { abort: AbortController; result: Promise<UpdaterState>; work: Promise<UpdaterState> } | undefined
   let cleanup: Promise<void> | undefined
   let launched = false
@@ -34,7 +45,8 @@ export function createUpdaterController(input: {
 
   const transition = (next: UpdaterState) => {
     input.log?.("updater state changed", { from: state.status, to: next.status })
-    state = next
+    const current = snapshot(next)
+    state = current
     for (const listener of listeners) {
       try {
         listener(state)
@@ -43,13 +55,13 @@ export function createUpdaterController(input: {
         listeners.delete(listener)
       }
     }
-    return state
+    return current
   }
 
   const check = (mode: "manual" | "automatic" = "manual"): Promise<UpdaterState> => {
     if (!input.enabled) return Promise.resolve(state)
     if (state.status === "ready" || state.status === "installing") return Promise.resolve(state)
-    if (mode === "automatic" && state.status === "cancelled") return Promise.resolve(state)
+    if (mode === "automatic" && (!automatic || state.status === "cancelled")) return Promise.resolve(state)
     if (pending) return pending.result
 
     const abort = new AbortController()
@@ -93,10 +105,22 @@ export function createUpdaterController(input: {
         if (pending?.abort === abort) pending = undefined
       })
     const stopped = new Promise<UpdaterState>(resolve => {
-      signal.addEventListener("abort", () => resolve({ status: "cancelled" }), { once: true })
+      signal.addEventListener("abort", () => {
+        resolve(snapshot({ status: signal.reason === "idle" ? "idle" : "cancelled" }))
+      }, { once: true })
     })
     pending = { abort, work, result: Promise.race([stopped, work]) }
     return pending.result
+  }
+
+  const stop = (status: "idle" | "cancelled") => {
+    const request = pending
+    pending = undefined
+    cleanup = (request?.work ?? cleanup ?? Promise.resolve())
+      .then(() => input.persistence.clear())
+      .catch(() => input.log?.("failed to clear cancelled update record"))
+    request?.abort.abort(status)
+    return transition({ status })
   }
 
   const controller = {
@@ -107,7 +131,7 @@ export function createUpdaterController(input: {
       return () => listeners.delete(listener)
     },
     async start() {
-      if (!input.enabled) return state
+      if (!automatic) return state
       try {
         const ready = await input.persistence.get()
         if (ready?.version === input.currentVersion) await input.persistence.clear()
@@ -117,15 +141,26 @@ export function createUpdaterController(input: {
       return check("automatic")
     },
     check,
+    setAutomatic(enabled: boolean) {
+      if (!input.enabled || automatic === enabled) return
+      if (launched || (enabled && state.status === "installing")) throw new Error("更新正在安装。")
+      input.automatic?.set(enabled)
+      automatic = enabled
+      if (!enabled) {
+        stop("idle")
+        return
+      }
+      // Keep an existing manual check or verified download when the user opts back in.
+      if (pending || state.status === "ready") {
+        transition({ ...state, automatic: true })
+        return
+      }
+      transition({ status: "idle" })
+      void check("automatic")
+    },
     cancel(): UpdaterState {
       if (launched || (!pending && state.status !== "ready" && state.status !== "installing")) return state
-      const request = pending
-      pending = undefined
-      cleanup = (request?.work ?? cleanup ?? Promise.resolve())
-        .then(() => input.persistence.clear())
-        .catch(() => input.log?.("failed to clear cancelled update record"))
-      request?.abort.abort()
-      return transition({ status: "cancelled" })
+      return stop("cancelled")
     },
     progress(value: number) {
       if (state.status !== "downloading" || !Number.isFinite(value)) return
@@ -137,9 +172,9 @@ export function createUpdaterController(input: {
       if (state.status === "installing") return
       if (state.status !== "ready") throw new Error("更新尚未准备就绪。")
       const version = state.version
-      const attempt = { status: "installing", version } as const
+      const attempt = transition({ status: "installing", version })
       const active = () => state === attempt
-      transition(attempt)
+      if (!active()) return
       try {
         // The normal quit path has already flushed all editors and stopped the sidecar.
         if (!exit) await input.prepare()
@@ -182,7 +217,7 @@ export function createUpdaterController(input: {
     ...controller,
     install: () => controller.install(),
     async installOnExit(relaunch: boolean) {
-      if (state.status !== "ready") return false
+      if (!automatic || state.status !== "ready") return false
       await controller.install({ relaunch })
       return controller.getState().status === "installing"
     },

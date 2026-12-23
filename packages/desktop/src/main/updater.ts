@@ -59,6 +59,10 @@ export function setupAutoUpdater() {
   const controller = createUpdaterController({
     enabled: UPDATER_ENABLED,
     currentVersion: app.getVersion(),
+    automatic: {
+      get: () => store().get("automatic", true) === true,
+      set: (enabled) => store().set("automatic", enabled),
+    },
     reviewUrl: UPDATER_NOTIFY_ONLY ? url : undefined,
     backend: {
       async checkForUpdates(signal) {

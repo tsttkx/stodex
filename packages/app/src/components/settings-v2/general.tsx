@@ -728,6 +728,19 @@ export const SettingsGeneralV2: Component<{
           </div>
         </SettingsRowV2>
 
+        <Show when={updater.supportsAutomatic()}>
+          <SettingsRowV2
+            title={language.t("settings.updates.automatic.title")}
+            description={updater.automaticDescription()}
+          >
+            <div data-action="settings-auto-update">
+              <Switch hideLabel checked={updater.automatic()} disabled={updater.locked()} onChange={updater.setAutomatic}>
+                {language.t("settings.updates.automatic.title")}
+              </Switch>
+            </div>
+          </SettingsRowV2>
+        </Show>
+
         <SettingsRowV2
           title={language.t("settings.updates.row.check.title")}
           description={updater.description()}

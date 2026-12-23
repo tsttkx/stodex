@@ -1,6 +1,6 @@
 import type { Accessor } from "solid-js"
 
-export type UpdaterState =
+type UpdateStatus =
   | { status: "disabled" }
   | { status: "idle" }
   | { status: "checking" }
@@ -12,8 +12,11 @@ export type UpdaterState =
   | { status: "installing"; version: string }
   | { status: "error"; message: string }
 
+export type UpdaterState = UpdateStatus & { automatic?: boolean }
+
 export type UpdaterPlatform = {
   state: Accessor<UpdaterState>
+  setAutomatic(enabled: boolean): Promise<void>
   check(): Promise<UpdaterState>
   cancel(): Promise<UpdaterState>
   install(): Promise<void>

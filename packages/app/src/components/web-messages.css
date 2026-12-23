@@ -13,6 +13,12 @@ body[data-web-layout],
   --web-chat-body: light-dark(#292a2d, #e4e4e7);
   --web-chat-muted: light-dark(#70747a, #a1a1aa);
   --web-chat-subtle: light-dark(#8e949f, #8e8e93);
+  --web-message-weight: 460;
+  --reply-action-size: 28px;
+  --reply-footer-height: calc(var(--reply-action-size) + 12px);
+  @media (pointer: coarse) {
+    --reply-action-size: 36px;
+  }
   --web-output-code-size: calc(var(--web-message-font-size, 15px) - 2px);
   --web-output-label-size: calc(var(--web-message-font-size, 14px) - 1px);
   --web-output-background: light-dark(#f3f4f4, #242426);
@@ -58,18 +64,18 @@ body[data-web-layout],
   .web-assistant-row[data-timeline-row="Process"] {
     padding-top: 12px;
   }
-  /* The first reply can be a tool, text or the waiting row. Keep the same
-     minimum only next to the user bubble, never between successive tools. */
+  /* Keep a tool-only turn stable when interrupted or followed by a new prompt.
+     Once the turn has an answer, its own footer provides that space. */
   [data-timeline-key^="user-message:"] + [data-timeline-key] .web-assistant-row[data-timeline-row="Thinking"] {
     display: flow-root;
   }
-  [data-timeline-key^="user-message:"] + [data-timeline-key] .web-assistant-row:is([data-timeline-row="Thinking"], [data-timeline-row="Process"]) {
-    min-height: calc(12px + var(--web-message-font-size, 15px) * 1.65 + 40px);
+  [data-timeline-key^="user-message:"] + [data-timeline-key] .web-assistant-row:is([data-timeline-row="Thinking"], [data-process-only]) {
+    min-height: calc(12px + var(--web-message-font-size, 15px) * 1.65 + var(--reply-footer-height));
   }
   [data-slot="session-turn-thinking"] {
     margin-top: 8px;
     /* Match the completed action row so finishing a reply keeps its position. */
-    min-height: 40px;
+    min-height: var(--reply-footer-height);
     padding-bottom: 12px;
   }
   .web-turn-error {
@@ -96,6 +102,7 @@ body[data-web-layout],
       max-width: 70%;
     }
     [data-slot="user-message-text"] {
+      font-weight: var(--web-message-weight);
       border-radius: 16px;
       background: light-dark(#e8f3fe, #253849);
       color: light-dark(#223f60, #d8eaff);
@@ -119,13 +126,12 @@ body[data-web-layout],
   }
   .web-response-footer {
     padding-block: 6px;
-    min-height: 40px;
+    min-height: var(--reply-footer-height);
     &[data-after-changes] .web-response-actions { opacity: 1; }
     time { font-size: var(--web-output-code-size); margin-inline-start: 4px; color: var(--web-chat-muted); }
     .web-response-actions { margin-inline-start: -5px; }
   }
   .web-response-actions {
-    --reply-action-size: 28px;
     display: flex;
     align-items: center;
     width: fit-content;
@@ -177,9 +183,6 @@ body[data-web-layout],
       }
     }
   }
-  @media (pointer: coarse) {
-    .web-response-actions { --reply-action-size: 36px; }
-  }
   /* Both transcript surfaces reveal actions near their footer, independently
      of hovering the long reply above. Keep keyboard focus equally visible. */
   :is(.web-response-footer, .web-subagent-turn-footer):is(:hover, :focus-within)
@@ -203,7 +206,7 @@ body[data-web-layout],
     color: var(--web-chat-body);
     font-family: var(--font-family-sans);
     font-size: var(--web-message-font-size, 15px);
-    font-weight: 400;
+    font-weight: var(--web-message-weight);
     line-height: 1.65;
     letter-spacing: 0;
     overflow-wrap: anywhere;
@@ -268,6 +271,12 @@ body[data-web-layout],
       padding: 0;
       margin: 0;
       vertical-align: baseline;
+      &[data-inline-code-kind="path"] {
+        font-family: inherit;
+      }
+    }
+    .web-file-link:has(> code) {
+      font-family: inherit;
     }
     :where(:not(pre):not(.web-file-link):not(.web-page-link)) > code {
       white-space: break-spaces;
@@ -1757,13 +1766,22 @@ body[data-web-layout],
 
 [data-component="web-layout"] .web-turn-timing {
   width: 100%;
-  margin-top: 14px;
-  padding-bottom: 5px;
+  margin-top: 3px;
   border-bottom: 1px solid light-dark(#e8e8e8, #383838);
   color: light-dark(#8e8e8e, #a1a1aa);
   font-size: calc(var(--web-message-font-size, 14px) - 2px);
-  line-height: 1.5;
+  line-height: max(1.5em, calc(var(--reply-action-size) - 1px));
   font-variant-numeric: tabular-nums;
+}
+
+/* Share the copy/undo row without covering its buttons or any intervening attachments. */
+[data-component="web-layout"] [data-slot="session-turn-message-content"]:has(.web-user-actions) + .web-turn-timing {
+  margin-top: calc(-1 * var(--reply-action-size));
+  padding-inline-end: calc(3 * var(--reply-action-size) + 12px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
 }
 
 [data-component="web-layout"] .web-live-command-list {

@@ -60,7 +60,7 @@ export function DesktopUpdate() {
   const label = () => {
     const current = state()
     if (current?.status === "ready") {
-      if (platform.os === "windows") return language.t("settings.updates.ready", { version: current.version })
+      if (platform.os === "windows" && updater.automatic()) return language.t("settings.updates.ready", { version: current.version })
       return language.t("toast.update.description", { version: current.version })
     }
     return language.t("settings.updates.progress")
