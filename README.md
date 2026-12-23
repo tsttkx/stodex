@@ -108,13 +108,13 @@ Stodex 是一款桌面 AI 工作台。打开一个项目文件夹，就能在同
 
 ## 安装与更新
 
-**Windows x64 正式版正在准备中，尚未开放下载。** 待受信任的代码签名证书签发、安装包通过验证，且 Windows 能显示「已验证的发布者」后，再公开发行。
+**[下载 Stodex · Windows x64](https://github.com/tsttkx/stodex/releases/latest/download/stodex-desktop-win-x64.exe)** · [版本说明与 SHA-256](https://github.com/tsttkx/stodex/releases/latest)
 
-安装包和更新文件计划发布到独立的公开仓库 `tsttkx/stodex-releases`。源码继续保留在私有仓库。正式发行后，用户无需登录 GitHub 或申请源码权限。
+首次安装请从本仓库下载 EXE，核对版本说明中的 SHA-256。当前安装包没有 Windows 发布者证书，系统可能显示「未知发布者」。安装向导支持选择独立目录，例如 `D:\Apps\Stodex`。
 
-Windows 安装向导允许选择安装目录，建议使用独立文件夹，例如 `D:\Apps\Stodex`。使用旧更新地址的客户端需要手动安装一次新版。接入新地址的正式版会自动检查、下载和校验更新，等你选择「安装并重启」后再安装。
+从 1.17.20 起，Windows 正式版自动检查、验证更新清单签名并下载新版本。正常退出时，Stodex 保存资料并再次核对文件后自动安装。无需登录 GitHub。仍使用旧更新地址或仅提醒更新的客户端需要先手动升级一次。
 
-已有内部测试版的用户可以按 [中文上手指南](./README.zh.md) 练习资料引用和课堂复盘。
+按 [中文上手指南](./README.zh.md) 练习资料引用和课堂复盘。
 
 ## 数据管理
 
@@ -124,15 +124,15 @@ Windows 安装向导允许选择安装目录，建议使用独立文件夹，例
 
 桌面版通过 Electron 复用 Web 界面，随安装包提供本地后端。服务器默认只监听本机。开发者还可以使用命令行和终端界面。
 
-有私有源码访问权限的开发者请从 [`terminal-continuity` 分支](https://github.com/tsttkx/stodex/tree/terminal-continuity) 开始，查看 [桌面端构建与验收说明](https://github.com/tsttkx/stodex/blob/terminal-continuity/packages/desktop/README.md) 和 [许可证](./LICENSE)。
+开发者请从 [`terminal-continuity` 分支](https://github.com/tsttkx/stodex/tree/terminal-continuity) 开始，查看 [桌面端构建与验收说明](https://github.com/tsttkx/stodex/blob/terminal-continuity/packages/desktop/README.md) 和 [许可证](./LICENSE)。
 
 ## English
 
 Stodex is a desktop AI workspace for projects and files. Cite a document in a conversation, inspect edits, save the criteria you use to review work and turn recurring tasks into visual workflows. Each run has a trace so you can inspect what each step received and returned.
 
-**The public Windows x64 release is in preparation.** Distribution will begin once the installer has a trusted signature and Windows displays a verified publisher. Public installers and updates are planned for `tsttkx/stodex-releases`. Source access will remain private.
+**[Download Stodex for Windows x64](https://github.com/tsttkx/stodex/releases/latest/download/stodex-desktop-win-x64.exe)**. Check the SHA-256 in the [release notes](https://github.com/tsttkx/stodex/releases/latest). The installer lacks a Windows publisher certificate. Windows may display “Unknown publisher”.
 
-The setup wizard lets you choose an installation folder. Use a dedicated folder such as `D:\Apps\Stodex`. Clients using the old update address will need a one-time manual upgrade.
+The setup wizard lets you choose a dedicated installation folder. Clients using the old update address need a one-time manual upgrade. Starting with 1.17.20, stable Windows builds verify signed update manifests, download updates in the background and install them on normal exit.
 
 [Getting started in Chinese](./README.zh.md) · [License](./LICENSE)
 
