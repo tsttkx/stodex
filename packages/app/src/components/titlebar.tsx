@@ -45,7 +45,7 @@ import { newTabTooltipKeybind } from "./command-tooltip-keybind"
 import { useDirectoryPicker } from "./directory-picker"
 import { useWebSessionTitle } from "./use-web-session-title"
 import { createSessionOwnership } from "@/pages/session/session-ownership"
-import { DesktopToolbar } from "./desktop-toolbar"
+import { DesktopToolbar, DesktopUpdate } from "./desktop-toolbar"
 
 type TauriDesktopWindow = {
   startDragging?: () => Promise<void>
@@ -298,13 +298,16 @@ export function Titlebar(props: {
       <Show when={toolbarMount()}>
         {(mount) => (
           <Portal mount={mount()}>
-            <DesktopToolbar
-              canBack={canBack()}
-              canForward={canForward()}
-              back={back}
-              forward={forward}
-              sidebar={props.navigation}
-            />
+            <div class="desktop-toolbar-row">
+              <DesktopToolbar
+                canBack={canBack()}
+                canForward={canForward()}
+                back={back}
+                forward={forward}
+                sidebar={props.navigation}
+              />
+              <DesktopUpdate />
+            </div>
           </Portal>
         )}
       </Show>

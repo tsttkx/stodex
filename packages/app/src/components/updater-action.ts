@@ -11,6 +11,8 @@ export function updaterAction(state: UpdaterState | undefined) {
       return { label: "settings.updates.action.checking" as const }
     case "downloading":
       return { label: "settings.updates.action.downloading" as const }
+    case "cancelled":
+      return { label: "settings.updates.action.retry" as const, run: "check" as const }
     case "available":
       return { label: "settings.updates.action.viewRelease" as const, run: "view" as const }
     case "ready":
@@ -31,6 +33,19 @@ export function useUpdaterAction() {
 
   return {
     action,
+    canCancel() {
+      const status = platform.updater?.state().status
+      return status === "checking" || status === "downloading" || status === "ready"
+    },
+    async cancel() {
+      try {
+        const result = await platform.updater?.cancel()
+        if (result?.status === "cancelled")
+          showToast({ title: language.t("settings.updates.stopped"), description: language.t("settings.updates.onRetry") })
+      } catch {
+        showToast({ title: language.t("common.requestFailed"), description: language.t("settings.updates.stopFailed") })
+      }
+    },
     label() {
       const state = platform.updater?.state()
       const label = language.t(action().label)
@@ -38,6 +53,9 @@ export function useUpdaterAction() {
     },
     description() {
       const state = platform.updater?.state()
+      if (state?.status === "cancelled") return language.t("settings.updates.onRetry")
+      if (state?.status === "downloading")
+        return language.t("settings.updates.downloading", { version: state.version })
       if (state?.status === "available") return language.t("settings.updates.review", { version: state.version })
       if (state?.status === "ready")
         return language.t(platform.os === "windows" ? "toast.update.onExit" : "toast.update.description", { version: state.version })

@@ -36,6 +36,24 @@ export function setupAutoUpdater() {
   })
 
   const store = () => getStore("stodex.updater")
+  // Cancelling electron-updater's promise alone can leave an HTTP transfer
+  // running. Only close its dedicated session, and drain it before a retry.
+  async function request<T>(signal: AbortSignal, run: () => Promise<T>) {
+    signal.throwIfAborted()
+    let closing: Promise<void> | undefined
+    const stop = () => {
+      closing = autoUpdater.netSession.closeAllConnections().catch(() => {
+        logger.warn("could not close updater connections")
+      })
+    }
+    signal.addEventListener("abort", stop, { once: true })
+    try {
+      return await run()
+    } finally {
+      signal.removeEventListener("abort", stop)
+      if (closing) await closing
+    }
+  }
   let expected: ReturnType<typeof windowsReleaseFile> | undefined
   let installer: string | undefined
   const controller = createUpdaterController({
@@ -43,22 +61,35 @@ export function setupAutoUpdater() {
     currentVersion: app.getVersion(),
     reviewUrl: UPDATER_NOTIFY_ONLY ? url : undefined,
     backend: {
-      async checkForUpdates() {
+      async checkForUpdates(signal) {
         expected = undefined
         installer = undefined
-        const result = await autoUpdater.checkForUpdates()
+        const result = await request(signal, () => autoUpdater.checkForUpdates())
+        signal.throwIfAborted()
         if (process.platform === "win32" && result?.isUpdateAvailable) {
           expected = windowsReleaseFile(result.updateInfo)
           if (SIGNED_UPDATES) verifyReleaseSignature(result.updateInfo, expected)
         }
         return result
       },
-      async downloadUpdate() {
+      async downloadUpdate(signal, progress) {
         if (process.platform === "win32" && (!expected || (!SIGNED_UPDATES && !WINDOWS_PUBLISHER)))
           throw new Error("无法确认更新包来源，已停止下载。")
-        const files = await autoUpdater.downloadUpdate()
-        if (!files.length) throw new Error("更新下载未完成。")
-        installer = files[0]
+        signal.throwIfAborted()
+        const token = new pkg.CancellationToken()
+        const stop = () => token.cancel()
+        const report = (info: { percent: number }) => progress(info.percent)
+        signal.addEventListener("abort", stop, { once: true })
+        autoUpdater.on("download-progress", report)
+        try {
+          const files = await request(signal, () => autoUpdater.downloadUpdate(token))
+          signal.throwIfAborted()
+          if (!files.length) throw new Error("更新下载未完成。")
+          installer = files[0]
+        } finally {
+          autoUpdater.removeListener("download-progress", report)
+          signal.removeEventListener("abort", stop)
+        }
       },
       async verifyDownload(version) {
         if (process.platform !== "win32") return
@@ -97,7 +128,6 @@ export function setupAutoUpdater() {
     log: (message, data) => logger.log(message, data),
   })
   if (UPDATER_ENABLED) {
-    autoUpdater.on("download-progress", ({ percent }) => controller.progress(percent))
     autoUpdater.on("error", (error) => {
       if (controller.getState().status !== "installing") return
       setAppQuitting(false)
@@ -150,7 +180,7 @@ export async function showUpdaterDialog(controller: ReturnType<typeof setupAutoU
     defaultId: 0,
     cancelId: 1,
   })
-  if (response.response !== 0) return
+  if (response.response !== 0 || controller.getState() !== state) return
   if (state.status === "available") return shell.openExternal(state.url)
   await requestUpdateInstall(controller)
 }

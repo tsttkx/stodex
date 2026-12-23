@@ -5,8 +5,8 @@ export type { UpdaterState } from "@stodex-ai/app/updater"
 export type UpdaterReadyRecord = { version: string }
 
 export type UpdaterBackend = {
-  checkForUpdates(): Promise<{ isUpdateAvailable?: boolean; updateInfo?: { version?: string } } | null | undefined>
-  downloadUpdate(): Promise<unknown>
+  checkForUpdates(signal: AbortSignal): Promise<{ isUpdateAvailable?: boolean; updateInfo?: { version?: string } } | null | undefined>
+  downloadUpdate(signal: AbortSignal, progress: (value: number) => void): Promise<unknown>
   verifyDownload(version: string): Promise<void>
   quitAndInstall(relaunch: boolean): void
 }
@@ -27,7 +27,9 @@ export function createUpdaterController(input: {
   log?: (message: string, data?: object) => void
 }) {
   let state: UpdaterState = input.enabled ? { status: "idle" } : { status: "disabled" }
-  let pending: Promise<UpdaterState> | undefined
+  let pending: { abort: AbortController; result: Promise<UpdaterState>; work: Promise<UpdaterState> } | undefined
+  let cleanup: Promise<void> | undefined
+  let launched = false
   const listeners = new Set<(state: UpdaterState) => void>()
 
   const transition = (next: UpdaterState) => {
@@ -44,36 +46,57 @@ export function createUpdaterController(input: {
     return state
   }
 
-  const check = () => {
+  const check = (mode: "manual" | "automatic" = "manual"): Promise<UpdaterState> => {
     if (!input.enabled) return Promise.resolve(state)
     if (state.status === "ready" || state.status === "installing") return Promise.resolve(state)
-    if (pending) return pending
+    if (mode === "automatic" && state.status === "cancelled") return Promise.resolve(state)
+    if (pending) return pending.result
 
-    pending = Promise.resolve().then(async () => {
-      transition({ status: "checking" })
-      const result = await input.backend.checkForUpdates()
+    const abort = new AbortController()
+    const signal = abort.signal
+    const previous = cleanup
+    const work = Promise.resolve().then(async () => {
+      if (!signal.aborted) transition({ status: "checking" })
+      // electron-updater shares in-flight requests. A retry must not inherit a
+      // cancelled operation's response, paths, or pending cache writes.
+      if (previous) await previous
+      signal.throwIfAborted()
+      const result = await input.backend.checkForUpdates(signal)
+      signal.throwIfAborted()
       const version = result?.updateInfo?.version
       if (!result || !version || typeof result.isUpdateAvailable !== "boolean")
         throw new Error("未收到完整的更新信息，请稍后重试。")
       if (!result.isUpdateAvailable || !isNewerRelease(version, input.currentVersion)) {
         await input.persistence.clear()
+        signal.throwIfAborted()
         return transition({ status: "up-to-date" })
       }
 
       if (input.reviewUrl) {
         await input.persistence.clear()
+        signal.throwIfAborted()
         return transition({ status: "available", version, url: input.reviewUrl })
       }
       transition({ status: "downloading", version })
-      await input.backend.downloadUpdate()
-      await input.backend.verifyDownload(version)
-      await input.persistence.set({ version })
-      return transition({ status: "ready", version })
-    }).catch((error) => transition({ status: "error", message: updateFailure(error) }))
-      .finally(() => {
-        pending = undefined
+      signal.throwIfAborted()
+      await input.backend.downloadUpdate(signal, value => {
+        if (!signal.aborted) controller.progress(value)
       })
-    return pending
+      signal.throwIfAborted()
+      await input.backend.verifyDownload(version)
+      signal.throwIfAborted()
+      await input.persistence.set({ version })
+      signal.throwIfAborted()
+      return transition({ status: "ready", version })
+    }).catch((error) => signal.aborted ? state : transition({ status: "error", message: updateFailure(error) }))
+      .finally(() => {
+        if (pending?.abort === abort) pending = undefined
+      })
+    const stopped = new Promise<UpdaterState>(resolve => {
+      signal.addEventListener("abort", () => resolve({ status: "cancelled" }), { once: true })
+    })
+    pending = { abort, work, result: Promise.race([stopped, work]) }
+    return pending.result
   }
 
   const controller = {
@@ -91,9 +114,19 @@ export function createUpdaterController(input: {
       } catch {
         input.log?.("updater cache unavailable, checking the release again")
       }
-      return check()
+      return check("automatic")
     },
     check,
+    cancel(): UpdaterState {
+      if (launched || (!pending && state.status !== "ready" && state.status !== "installing")) return state
+      const request = pending
+      pending = undefined
+      cleanup = (request?.work ?? cleanup ?? Promise.resolve())
+        .then(() => input.persistence.clear())
+        .catch(() => input.log?.("failed to clear cancelled update record"))
+      request?.abort.abort()
+      return transition({ status: "cancelled" })
+    },
     progress(value: number) {
       if (state.status !== "downloading" || !Number.isFinite(value)) return
       const percent = Math.min(100, Math.max(0, Math.floor(value)))
@@ -111,7 +144,8 @@ export function createUpdaterController(input: {
         // The normal quit path has already flushed all editors and stopped the sidecar.
         if (!exit) await input.prepare()
       } catch (error) {
-        if (active()) transition({ status: "ready", version })
+        if (!active()) return
+        transition({ status: "ready", version })
         throw error
       }
       if (!active()) return
@@ -127,16 +161,20 @@ export function createUpdaterController(input: {
       }
       if (!active()) return
       try {
+        launched = true
         input.backend.quitAndInstall(exit?.relaunch ?? true)
         // electron-updater requests quit on a later tick. Never re-enable the
         // install button or start a second download in that interval.
       } catch (error) {
+        launched = false
         if (active()) transition({ status: "ready", version })
         throw error
       }
     },
     installationFailed(error: unknown) {
-      if (state.status === "installing") transition({ status: "error", message: updateFailure(error) })
+      if (state.status !== "installing") return
+      launched = false
+      transition({ status: "error", message: updateFailure(error) })
     },
   }
 

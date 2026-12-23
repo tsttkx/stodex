@@ -320,7 +320,7 @@ const main = Effect.gen(function* () {
   registerWslIpcHandlers(wslServers)
   if (UPDATER_ENABLED) {
     const initial = setTimeout(() => void updater.start(), 15_000)
-    const periodic = setInterval(() => void updater.check(), 10 * 60 * 1000)
+    const periodic = setInterval(() => void updater.check("automatic"), 10 * 60 * 1000)
     initial.unref()
     periodic.unref()
     app.once("will-quit", () => {

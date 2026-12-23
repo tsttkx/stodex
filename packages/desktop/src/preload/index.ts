@@ -73,6 +73,7 @@ const api: ElectronAPI = {
       }
     },
     check: () => ipcRenderer.invoke("updater-check"),
+    cancel: () => ipcRenderer.invoke("updater-cancel"),
     install: () => ipcRenderer.invoke("updater-install"),
   },
   consumeInitialDeepLinks: () => ipcRenderer.invoke("consume-initial-deep-links"),

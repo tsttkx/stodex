@@ -68,9 +68,87 @@
 #stodex-desktop-toolbar {
   min-width: 0;
   max-width: 100%;
+  flex: 1;
+}
+.desktop-toolbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(12px / var(--native-titlebar-zoom));
+}
+.desktop-update {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 0.75em;
+  margin-inline-end: 0.6em;
+  font-size: calc(12px / var(--native-titlebar-zoom));
+  white-space: nowrap;
+  color: light-dark(#525258, #c5c5cb);
+  -webkit-app-region: no-drag;
+}
+.desktop-update [data-component="update-progress"] {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+.desktop-update [data-component="update-progress"] > :last-child {
+  min-width: 4.6ch;
+}
+.desktop-update-track {
+  overflow: hidden;
+  width: 6em;
+  height: 0.3em;
+  border-radius: 1em;
+  background: light-dark(#dedee2, #414145);
+}
+.desktop-update-track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: light-dark(#303035, #eeeef2);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .desktop-update-track > span { transition: width 180ms ease-out; }
+}
+.desktop-update [data-action="update-cancel"] {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5em;
+  height: 2.25em;
+  padding-inline: 0.75em;
+  border-radius: 0.6em;
+  background: light-dark(#ebebed, #303033);
+  color: light-dark(#292a2d, #e4e4e7);
+  font: inherit;
+}
+.desktop-update [data-action="update-cancel"] > span {
+  width: 0.65em;
+  height: 0.65em;
+  border-radius: 0.14em;
+  background: currentColor;
+}
+.desktop-update [data-action="update-cancel"]:hover {
+  background: light-dark(#dedee1, #424246);
+}
+.desktop-update [data-action="update-cancel"]:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+@container desktop-caption (max-width: 680px) {
+  .desktop-update-track { display: none; }
+}
+@container desktop-caption (max-width: 480px) {
+  .desktop-update-label { max-width: 8em; overflow: hidden; text-overflow: ellipsis; }
+}
+@container desktop-caption (max-width: 400px) {
+  .desktop-update:has([role="progressbar"]) .desktop-update-label { display: none; }
 }
 .desktop-toolbar {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: calc(6px / var(--native-titlebar-zoom));
   padding-inline-start: calc(6px / var(--native-titlebar-zoom));
@@ -197,7 +275,7 @@
   font-size: calc(11px / var(--native-titlebar-zoom));
   white-space: nowrap;
 }
-.desktop-titlebar[data-dimmed="true"] .desktop-toolbar {
+.desktop-titlebar[data-dimmed="true"] :is(.desktop-toolbar, .desktop-update) {
   pointer-events: none;
 }
 @media (max-width: 1023px) {

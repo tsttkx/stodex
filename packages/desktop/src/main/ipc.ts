@@ -157,6 +157,7 @@ export function registerIpcHandlers(deps: Deps) {
   })
   handleRenderer("updater-unsubscribe", (event) => updaterSubscriptions.delete(event.sender.id))
   handleRenderer("updater-check", () => deps.updater.check())
+  handleRenderer("updater-cancel", () => deps.updater.cancel())
   handleRenderer("updater-install", () => requestUpdateInstall(deps.updater))
   handleRenderer("set-background-color", (_event: IpcMainInvokeEvent, color: string) => deps.setBackgroundColor(color))
   handleRenderer("export-debug-logs", () => deps.exportDebugLogs())

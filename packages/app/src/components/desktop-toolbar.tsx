@@ -8,6 +8,7 @@ import { useLanguage } from "@/context/language"
 import { usePlatform } from "@/context/platform"
 import { DESKTOP_MENU, desktopMenuVisible, type DesktopMenuEntry } from "@/desktop-menu"
 import { useSettingsDialog } from "./settings-dialog"
+import { useUpdaterAction } from "./updater-action"
 
 const menuLabels = {
   file: "desktop.menu.file",
@@ -46,6 +47,46 @@ const labels = {
   "About Stodex": "desktop.menu.about",
   "Exit Stodex": "desktop.menu.quit",
 } as const
+
+export function DesktopUpdate() {
+  const platform = usePlatform()
+  const language = useLanguage()
+  const updater = useUpdaterAction()
+  const state = () => platform.updater?.state()
+  const percent = () => {
+    const current = state()
+    if (current?.status === "downloading") return current.percent
+  }
+  const label = () => {
+    const current = state()
+    if (current?.status === "ready") {
+      if (platform.os === "windows") return language.t("settings.updates.ready", { version: current.version })
+      return language.t("toast.update.description", { version: current.version })
+    }
+    return language.t("settings.updates.progress")
+  }
+  return (
+    <Show when={state()?.status === "downloading" || state()?.status === "ready"}>
+      <div class="desktop-update" title={updater.description()}>
+        <span class="desktop-update-label" role="status">{label()}</span>
+        <Show when={state()?.status === "downloading"}>
+          <div data-component="update-progress" role="progressbar" aria-label={updater.description()}
+            aria-valuenow={percent()} aria-valuemin={0} aria-valuemax={100}>
+            <span class="desktop-update-track">
+              <span style={{ width: `${percent() ?? 0}%` }} />
+            </span>
+            <span>{percent() === undefined ? "…" : `${percent()}%`}</span>
+          </div>
+        </Show>
+        <button type="button" data-action="update-cancel" onClick={updater.cancel}
+          title={language.t("settings.updates.action.stop")} aria-label={language.t("settings.updates.action.stop")}>
+          <span aria-hidden="true" />
+          {language.t("settings.updates.action.stop")}
+        </button>
+      </div>
+    </Show>
+  )
+}
 
 export function DesktopToolbar(props: {
   canBack: boolean

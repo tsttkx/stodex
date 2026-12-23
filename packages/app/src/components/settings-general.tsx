@@ -744,9 +744,16 @@ export const SettingsGeneral: Component = () => {
           title={language.t("settings.updates.row.check.title")}
           description={updater.description()}
         >
-          <Button size="small" variant="secondary" disabled={!updater.action().run} onClick={updater.run}>
-            {updater.label()}
-          </Button>
+          <div class="flex flex-wrap items-center justify-end gap-2">
+            <Show when={updater.canCancel()}>
+              <Button size="small" variant="secondary" data-action="update-cancel" onClick={updater.cancel}>
+                {language.t("settings.updates.action.stop")}
+              </Button>
+            </Show>
+            <Button size="small" variant="secondary" disabled={!updater.action().run} onClick={updater.run}>
+              {updater.label()}
+            </Button>
+          </div>
         </SettingsRow>
       </SettingsList>
     </div>

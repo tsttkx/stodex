@@ -5,6 +5,7 @@ export type UpdaterState =
   | { status: "idle" }
   | { status: "checking" }
   | { status: "downloading"; version: string; percent?: number }
+  | { status: "cancelled" }
   | { status: "available"; version: string; url: string }
   | { status: "ready"; version: string }
   | { status: "up-to-date" }
@@ -14,5 +15,6 @@ export type UpdaterState =
 export type UpdaterPlatform = {
   state: Accessor<UpdaterState>
   check(): Promise<UpdaterState>
+  cancel(): Promise<UpdaterState>
   install(): Promise<void>
 }
