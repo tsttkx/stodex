@@ -2549,11 +2549,6 @@
   flex-shrink: 0;
   overflow: hidden;
 }
-.wb-node-symbol img {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-}
 .wb-node p {
   font-size: 11px;
   line-height: 1.7;

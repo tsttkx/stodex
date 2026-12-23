@@ -6,7 +6,6 @@ import type { Agent } from "@stodex-ai/sdk/v2"
 import { Icon } from "@stodex-ai/ui/v2/icon"
 import { InterfaceIcon } from "@stodex-ai/ui/interface-icon"
 import { useLanguage } from "@/context/language"
-import { agentCharacter, agentCharacters } from "@/utils/agent-character"
 import { WorkbenchIcon } from "./icon"
 import { useWorkbenchText } from "./copy"
 import { useWorkflowText } from "./workflow-copy"
@@ -723,9 +722,7 @@ export default function WorkflowEditor(props: {
             }}>
             <h3>
               <span class="wb-node-symbol">
-                <Show when={item().kind === "agent"} fallback={<WorkflowIcon name={item().kind} />}>
-                  <img loading="lazy" src={agentCharacters[agentCharacter(item().agent)].image} alt="" />
-                </Show>
+                <WorkflowIcon name={item().kind} />
               </span>
               <span>{item().title || w(item().kind)}</span>
             </h3>
