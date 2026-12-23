@@ -7,11 +7,20 @@ import { promisify } from "node:util"
 
 type FileInfo = { url: string; sha512: string; size?: number }
 
+export function windowsReleaseFile(info: { version: string; files: FileInfo[] }) {
+  if (!/^\d+\.\d+\.\d+$/.test(info.version) || !("tag" in info) || info.tag !== "v" + info.version ||
+      "packages" in info || "isAdminRightsRequired" in info && info.isAdminRightsRequired !== false)
+    throw new Error("更新版本与发布标签不一致，或安装方式不受支持。")
+  return windowsUpdateFile(info.files)
+}
+
 export function windowsUpdateFile(files: FileInfo[], arch = process.arch) {
   const name = "stodex-desktop-win-" + arch + ".exe"
   // electron-updater selects the first URL containing the architecture. Reject
   // aliases and additional executables before it can choose a different URL.
-  if (!Array.isArray(files) || files.some(file => !file || !/^stodex-desktop-win-(?:x64|arm64)\.exe$/.test(file.url)))
+  if (!Array.isArray(files) || files.some(file => !file || typeof file.url !== "string" ||
+    !/^stodex-desktop-win-(?:x64|arm64)\.exe$/.test(file.url) ||
+    "isAdminRightsRequired" in file && file.isAdminRightsRequired !== false))
     throw new Error("更新清单包含无法确认来源的 Windows 安装包。")
   const matches = files.filter(file => file.url === name)
   const entry = matches[0]

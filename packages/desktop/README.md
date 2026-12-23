@@ -80,16 +80,47 @@ updater requests and external link, including the timed startup check. Neither
 test runs the installer. Check installation, in-place upgrade and uninstall in
 a disposable Windows profile or VM before public distribution.
 
-The production feed is `tsttkx/stodex` on GitHub Releases. Clients need anonymous
-access to the release and its assets. Private preview releases require a signed-in
-browser and manual installation. Never ship a GitHub token. An unsigned
-review build can show the official release page but cannot download or install
-an update. The first signed build must be installed manually. Signed Windows
-builds use the repository's Azure signing setup and `STODEX_WINDOWS_PUBLISHER`
-(the signing certificate's subject common name). Keep both the signing settings
-and the channel identical throughout the public build. Publish the signed NSIS
-installer, its blockmap and matching `latest.yml` together under the corresponding
-stable `vX.Y.Z` tag only after validating the signed upgrade.
+## Windows installation and updates
+
+The NSIS wizard lets the user choose a dedicated installation directory, such as
+`D:\Apps\Stodex`. Changing this directory leaves existing project and user data
+in place. Do not select a directory containing other applications or documents.
+
+The closed source repository is `tsttkx/stodex`. The production update source
+is the independent public binary repository `tsttkx/stodex-releases`. The
+installed app checks without GitHub credentials after 15 seconds and then every
+10 minutes. Earlier private-feed and unsigned review clients need one manual
+installation of the first trusted build. Later signed clients download the
+newer stable installer automatically. The user chooses when to install and
+restart. A failed save, signature check or checksum blocks installation.
+
+### Release checklist for maintainers
+
+1. Obtain a public-trust Windows code signing certificate. The dedicated
+   workflow uses Azure Artifact Signing with GitHub OIDC. Set up the
+   `windows-release` environment on the private repository, restrict it to
+   `terminal-continuity` and require an approver. Configure `AZURE_CLIENT_ID`,
+   `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_TRUSTED_SIGNING_ACCOUNT_NAME`,
+   `AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE` and `AZURE_TRUSTED_SIGNING_ENDPOINT`.
+   Set the variable `STODEX_WINDOWS_PUBLISHER` to the exact certificate subject
+   common name. Changing this identity will prevent existing clients updating.
+2. Run **Signed Windows release** on `terminal-continuity` with an increasing
+   `X.Y.Z` version. Leave **publish** unchecked. Verify the signed installer,
+   first install to a custom directory, in-place update, backup and uninstall
+   in a disposable Windows profile. Confirm the verified publisher in Windows.
+3. Once approved, initialize the standalone public release repository with
+   its own README and no source history. Scope the `STODEX_RELEASES_TOKEN`
+   environment secret to Contents read/write for that repository alone.
+   Do not change the source repository's visibility or copy its Git refs.
+4. Run the same workflow at the reviewed revision with **publish** enabled.
+   It rechecks the signed package and stages only `stodex-desktop-win-x64.exe`,
+   its `.blockmap` and `latest.yml` as a draft. It compares GitHub's SHA-256
+   digests before making the stable release available. Check anonymous access
+   to the release and test updating from the previous signed version.
+   A failed upload can leave an unpublished draft for manual inspection.
+
+This Windows-only workflow is manually triggered. The general source release
+workflow and unsigned desktop CI do not publish to the binary repository.
 
 ## Verification
 

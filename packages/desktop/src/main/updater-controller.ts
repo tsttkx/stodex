@@ -7,7 +7,7 @@ export type UpdaterReadyRecord = { version: string }
 export type UpdaterBackend = {
   checkForUpdates(): Promise<{ isUpdateAvailable?: boolean; updateInfo?: { version?: string } } | null | undefined>
   downloadUpdate(): Promise<unknown>
-  verifyDownload?(version: string): Promise<void>
+  verifyDownload(version: string): Promise<void>
   quitAndInstall(): void
 }
 
@@ -66,7 +66,7 @@ export function createUpdaterController(input: {
       }
       transition({ status: "downloading", version })
       await input.backend.downloadUpdate()
-      await input.backend.verifyDownload?.(version)
+      await input.backend.verifyDownload(version)
       await input.persistence.set({ version })
       return transition({ status: "ready", version })
     }).catch((error) => transition({ status: "error", message: updateFailure(error) }))
@@ -104,21 +104,33 @@ export function createUpdaterController(input: {
       if (state.status === "installing") return
       if (state.status !== "ready") throw new Error("更新尚未准备就绪。")
       const version = state.version
-      transition({ status: "installing", version })
-      try {
-        await input.backend.verifyDownload?.(version)
-      } catch (error) {
-        transition({ status: "error", message: updateFailure(error) })
-        await Promise.resolve().then(input.persistence.clear).catch(() => undefined)
-        throw error
-      }
+      const attempt = { status: "installing", version } as const
+      const active = () => state === attempt
+      transition(attempt)
       try {
         await input.prepare()
+      } catch (error) {
+        if (active()) transition({ status: "ready", version })
+        throw error
+      }
+      if (!active()) return
+      // Flushing every editor can take time. Verify the actual file after the
+      // last save, with no asynchronous work between verification and launch.
+      try {
+        await input.backend.verifyDownload(version)
+      } catch (error) {
+        if (!active()) return
+        await Promise.resolve().then(input.persistence.clear).catch(() => undefined)
+        if (active()) transition({ status: "error", message: updateFailure(error) })
+        throw error
+      }
+      if (!active()) return
+      try {
         input.backend.quitAndInstall()
         // electron-updater requests quit on a later tick. Never re-enable the
         // install button or start a second download in that interval.
       } catch (error) {
-        transition({ status: "ready", version })
+        if (active()) transition({ status: "ready", version })
         throw error
       }
     },

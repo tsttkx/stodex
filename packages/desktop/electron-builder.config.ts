@@ -123,7 +123,8 @@ const getBase = (appId: string): Configuration => ({
     verifyUpdateCodeSignature: !unsigned,
   },
   nsis: {
-    oneClick: true,
+    oneClick: false,
+    allowToChangeInstallationDirectory: true,
     perMachine: false,
     deleteAppDataOnUninstall: false,
   },

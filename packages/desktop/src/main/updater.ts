@@ -6,7 +6,7 @@ import { createUpdaterController, type UpdaterReadyRecord } from "./updater-cont
 import { getLogger } from "./logging"
 import { getStore } from "./store"
 import { flushLibraryWindows, setAppQuitting } from "./windows"
-import { verifyUpdateBytes, verifyWindowsInstaller, windowsUpdateFile } from "./windows-update"
+import { verifyUpdateBytes, verifyWindowsInstaller, windowsReleaseFile } from "./windows-update"
 
 const key = "ready"
 
@@ -32,7 +32,7 @@ export function setupAutoUpdater() {
   })
 
   const store = () => getStore("stodex.updater")
-  let expected: ReturnType<typeof windowsUpdateFile> | undefined
+  let expected: ReturnType<typeof windowsReleaseFile> | undefined
   let installer: string | undefined
   const controller = createUpdaterController({
     enabled: UPDATER_ENABLED,
@@ -44,7 +44,7 @@ export function setupAutoUpdater() {
         installer = undefined
         const result = await autoUpdater.checkForUpdates()
         if (process.platform === "win32" && result?.isUpdateAvailable)
-          expected = windowsUpdateFile(result.updateInfo.files)
+          expected = windowsReleaseFile(result.updateInfo)
         return result
       },
       async downloadUpdate() {

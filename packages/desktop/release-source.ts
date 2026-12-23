@@ -3,7 +3,7 @@ export function releaseSource(channel: "prod" | "beta" | "dev") {
   return {
     provider: "github" as const,
     owner: "tsttkx",
-    repo: channel === "beta" ? "tech-beta" : "stodex",
+    repo: channel === "beta" ? "tech-beta" : "stodex-releases",
     channel: "latest",
   }
 }
