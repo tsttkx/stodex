@@ -9,6 +9,7 @@ import { createRequire } from "node:module"
 import { join, resolve } from "node:path"
 import { gunzipSync } from "node:zlib"
 import { releaseSource } from "../release-source"
+import { verifyReleaseSignature } from "../update-signature"
 import { verifyUpdateBytes, verifyWindowsInstaller, windowsReleaseFile } from "../src/main/windows-update"
 
 if (process.platform !== "win32" || process.arch !== "x64") throw new Error("Windows x64 required")
@@ -63,7 +64,14 @@ if (signed) {
   assert(main.toString("utf8").includes(JSON.stringify(publisher)), "Missing expected updater publisher")
   await verifyWindowsInstaller(installer, publisher!, "Stodex", release.version)
 } else {
-  assert.match(main.toString("utf8"), /UPDATER_NOTIFY_ONLY = (?:Boolean\(true\)|true)/)
+  if (process.env.STODEX_SIGNED_UPDATES === "1") {
+    assert.equal(release.version, process.env.STODEX_VERSION)
+    assert.equal(process.env.STODEX_CHANNEL, "prod")
+    assert.match(main.toString("utf8"), /SIGNED_UPDATES = process\.platform === "win32"/)
+    verifyReleaseSignature({ ...release, version: release.version }, expected)
+  } else {
+    assert.match(main.toString("utf8"), /UPDATER_NOTIFY_ONLY = (?:Boolean\(true\)|true)/)
+  }
   await assert.rejects(verifyWindowsInstaller(installer, "Stodex", "Stodex", release.version), /签名/)
 }
 assert.equal(await digest(join(resources, "stodex-cli.exe")), await digest("resources/stodex-cli.exe"))
@@ -98,6 +106,7 @@ const report = {
   version: release.version, installer, sha256: await digest(installer), sha512: expected.sha512,
   blockmapSha256: await digest(installer + ".blockmap"), manifestSha256: await digest(join(directory, "latest.yml")),
   size: expected.size, source, details, verifiedFiles: files.length, signatureRejected: !signed,
+  updateSignatureVerified: !signed && process.env.STODEX_SIGNED_UPDATES === "1",
   verifiedBlocks: JSON.parse(blockMap.toString("utf8")).files[0].sizes.length,
 }
 await Bun.write(join(root, "package-report.json"), JSON.stringify(report, null, 2))

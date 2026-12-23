@@ -7,7 +7,7 @@ import { join, resolve } from "node:path"
 import { releaseSource } from "../release-source"
 import { verifyUpdateBytes, verifyWindowsInstaller, windowsReleaseFile } from "../src/main/windows-update"
 
-// Only the private Windows signing job has permission to push these three files.
+// Only the Windows signing job may publish through this script.
 const env = process.env
 assert.equal(env.GITHUB_ACTIONS, "true")
 assert.equal(env.GITHUB_REPOSITORY, "tsttkx/stodex")
@@ -18,7 +18,7 @@ assert.equal(env.STODEX_PUBLISH_WINDOWS, "true")
 assert(env.GH_TOKEN && env.STODEX_WINDOWS_PUBLISHER && env.STODEX_DESKTOP_UNSIGNED !== "1")
 const source = releaseSource("prod")
 const repository = source.owner + "/" + source.repo
-assert.equal(repository, "tsttkx/stodex-releases")
+assert.equal(repository, "tsttkx/stodex")
 const [directory, report] = Bun.argv.slice(2)
 assert(directory && report)
 const audit = await Bun.file(report).json()
@@ -46,7 +46,8 @@ const hashes = await Promise.all(files.map(async file => {
 }))
 assert.deepEqual(hashes, [audit.sha256, audit.blockmapSha256, audit.manifestSha256])
 
-// Use the public repo's own default branch. Never push the source commit or copy its tags.
+const target = env.GITHUB_SHA
+assert(target && /^[a-f0-9]{40}$/i.test(target), "Expected a release commit")
 const repo = await gh(["api", "repos/" + repository])
 assert(repo.full_name === repository && repo.visibility === "public" && !repo.fork && !repo.archived)
 const releases = await gh(["api", "repos/" + repository + "/releases?per_page=100"])
@@ -61,13 +62,13 @@ const notes = [
   "请核对 Windows 数字签名和发布者 " + env.STODEX_WINDOWS_PUBLISHER + "。",
   "SHA-256  " + audit.sha256,
 ].join("\n\n")
-await gh(["release", "create", tag, "--repo", repository, "--target", repo.default_branch,
+await gh(["release", "create", tag, "--repo", repository, "--target", target,
   "--draft", "--title", "Stodex " + audit.version, "--notes", notes, ...files], false)
 const staged = await gh(["api", "repos/" + repository + "/releases?per_page=100"])
 const drafts = staged.filter((item: { tag_name: string }) => item.tag_name === tag)
 assert.equal(drafts.length, 1)
 const [draft] = drafts
-assert(draft.draft && !draft.prerelease && draft.target_commitish === repo.default_branch)
+assert(draft.draft && !draft.prerelease && draft.target_commitish === target)
 const assets = await gh(["api", "repos/" + repository + "/releases/" + draft.id + "/assets"])
 assert.equal(assets.length, files.length)
 for (const [index, name] of [expected.name, expected.name + ".blockmap", "latest.yml"].entries()) {

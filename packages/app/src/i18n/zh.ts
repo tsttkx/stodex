@@ -990,6 +990,7 @@ export const dict = {
   "toast.session.listFailed.title": "无法加载 {{project}} 的会话",
   "toast.update.title": "有可用更新",
   "toast.update.description": "Stodex 有新版本 ({{version}}) 可安装。",
+  "toast.update.onExit": "Stodex {{version}} 已下载，退出时会自动安装。",
   "toast.update.action.installRestart": "安装并重启",
   "toast.update.action.notYet": "稍后",
 

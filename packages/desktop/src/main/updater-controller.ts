@@ -8,7 +8,7 @@ export type UpdaterBackend = {
   checkForUpdates(): Promise<{ isUpdateAvailable?: boolean; updateInfo?: { version?: string } } | null | undefined>
   downloadUpdate(): Promise<unknown>
   verifyDownload(version: string): Promise<void>
-  quitAndInstall(): void
+  quitAndInstall(relaunch: boolean): void
 }
 
 type UpdaterPersistence = {
@@ -76,7 +76,7 @@ export function createUpdaterController(input: {
     return pending
   }
 
-  return {
+  const controller = {
     getState: () => state,
     subscribe(listener: (state: UpdaterState) => void) {
       listeners.add(listener)
@@ -100,7 +100,7 @@ export function createUpdaterController(input: {
       if (percent <= (state.percent ?? -1)) return
       transition({ status: "downloading", version: state.version, percent })
     },
-    async install() {
+    async install(exit?: { relaunch: boolean }) {
       if (state.status === "installing") return
       if (state.status !== "ready") throw new Error("更新尚未准备就绪。")
       const version = state.version
@@ -108,7 +108,8 @@ export function createUpdaterController(input: {
       const active = () => state === attempt
       transition(attempt)
       try {
-        await input.prepare()
+        // The normal quit path has already flushed all editors and stopped the sidecar.
+        if (!exit) await input.prepare()
       } catch (error) {
         if (active()) transition({ status: "ready", version })
         throw error
@@ -126,7 +127,7 @@ export function createUpdaterController(input: {
       }
       if (!active()) return
       try {
-        input.backend.quitAndInstall()
+        input.backend.quitAndInstall(exit?.relaunch ?? true)
         // electron-updater requests quit on a later tick. Never re-enable the
         // install button or start a second download in that interval.
       } catch (error) {
@@ -136,6 +137,16 @@ export function createUpdaterController(input: {
     },
     installationFailed(error: unknown) {
       if (state.status === "installing") transition({ status: "error", message: updateFailure(error) })
+    },
+  }
+
+  return {
+    ...controller,
+    install: () => controller.install(),
+    async installOnExit(relaunch: boolean) {
+      if (state.status !== "ready") return false
+      await controller.install({ relaunch })
+      return controller.getState().status === "installing"
     },
   }
 }

@@ -173,16 +173,24 @@ const main = Effect.gen(function* () {
     await killSidecar()
     wslServers.stopAll()
   }
+  // An early quit can arrive before the updater is initialized at app readiness.
+  let updater: ReturnType<typeof setupAutoUpdater> | undefined
   const shutdown = createShutdown({
     save: flushLibraryWindows,
     stop: stopSidecars,
     quitting: setAppQuitting,
-    complete: (relaunch) => {
+    installOnExit: async (relaunch) => {
+      if (process.platform !== "win32" || !updater) return false
+      return updater.installOnExit(relaunch)
+    },
+    complete: (relaunch, installing) => {
       approveSavedWindowClose()
+      // quitAndInstall schedules app.quit() itself and owns any requested restart.
+      if (installing) return
       if (relaunch) app.relaunch()
       app.quit()
     },
-    failed: (error) => logger.error("desktop shutdown interrupted", error),
+    failed: (error) => logger.error("desktop shutdown error", error),
   })
   const relaunch = () => void shutdown.request(true)
 
@@ -278,7 +286,7 @@ const main = Effect.gen(function* () {
   if (!TEST_ONBOARDING) app.setAsDefaultProtocolClient("stodex")
   registerRendererProtocol()
   setDockIcon()
-  const updater = setupAutoUpdater()
+  updater = setupAutoUpdater()
   registerIpcHandlers({
     relaunch,
     awaitInitialization: Effect.fnUntraced(

@@ -39,7 +39,8 @@ export function useUpdaterAction() {
     description() {
       const state = platform.updater?.state()
       if (state?.status === "available") return language.t("settings.updates.review", { version: state.version })
-      if (state?.status === "ready") return language.t("toast.update.description", { version: state.version })
+      if (state?.status === "ready")
+        return language.t(platform.os === "windows" ? "toast.update.onExit" : "toast.update.description", { version: state.version })
       if (state?.status === "error") return state.message
       return language.t("settings.updates.row.check.description")
     },

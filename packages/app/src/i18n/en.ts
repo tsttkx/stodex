@@ -1016,6 +1016,7 @@ export const dict = {
 
   "toast.update.title": "Update available",
   "toast.update.description": "A new version of Stodex ({{version}}) is now available to install.",
+  "toast.update.onExit": "Stodex {{version}} is ready and will install automatically when you quit.",
   "toast.update.action.installRestart": "Install and restart",
   "toast.update.action.notYet": "Not yet",
 

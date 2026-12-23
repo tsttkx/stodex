@@ -1384,6 +1384,7 @@ export const dict = {
 
   "toast.update.title": "有可用更新",
   "toast.update.description": "Stodex 有新版本 ({{version}}) 可安裝。",
+  "toast.update.onExit": "Stodex {{version}} 已下載，結束時會自動安裝。",
   "toast.update.action.installRestart": "安裝並重新啟動",
   "toast.update.action.notYet": "稍後",
 

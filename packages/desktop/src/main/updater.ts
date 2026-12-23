@@ -1,7 +1,8 @@
 import { app, dialog, Notification, shell } from "electron"
 import pkg from "electron-updater"
 import { releaseSource } from "../../release-source"
-import { CHANNEL, UPDATER_ENABLED, UPDATER_NOTIFY_ONLY, WINDOWS_PUBLISHER } from "./constants"
+import { verifyReleaseSignature } from "../../update-signature"
+import { CHANNEL, SIGNED_UPDATES, UPDATER_ENABLED, UPDATER_NOTIFY_ONLY, WINDOWS_PUBLISHER } from "./constants"
 import { createUpdaterController, type UpdaterReadyRecord } from "./updater-controller"
 import { getLogger } from "./logging"
 import { getStore } from "./store"
@@ -19,6 +20,8 @@ export function setupAutoUpdater() {
   autoUpdater.channel = source.channel
   autoUpdater.allowPrerelease = false
   autoUpdater.allowDowngrade = false
+  // The controller starts the download after authenticating its metadata and
+  // launches it only after the shutdown save gate and final file check.
   autoUpdater.autoDownload = false
   autoUpdater.autoInstallOnAppQuit = false
   autoUpdater.disableWebInstaller = true
@@ -26,6 +29,7 @@ export function setupAutoUpdater() {
   logger.log("auto updater configured", {
     enabled: UPDATER_ENABLED,
     notifyOnly: UPDATER_NOTIFY_ONLY,
+    signedUpdates: SIGNED_UPDATES,
     channel: autoUpdater.channel,
     repository: source.repo,
     currentVersion: app.getVersion(),
@@ -43,12 +47,15 @@ export function setupAutoUpdater() {
         expected = undefined
         installer = undefined
         const result = await autoUpdater.checkForUpdates()
-        if (process.platform === "win32" && result?.isUpdateAvailable)
+        if (process.platform === "win32" && result?.isUpdateAvailable) {
           expected = windowsReleaseFile(result.updateInfo)
+          if (SIGNED_UPDATES) verifyReleaseSignature(result.updateInfo, expected)
+        }
         return result
       },
       async downloadUpdate() {
-        if (process.platform === "win32" && !WINDOWS_PUBLISHER) throw new Error("未配置 Windows 发布者，无法安全下载更新。")
+        if (process.platform === "win32" && (!expected || (!SIGNED_UPDATES && !WINDOWS_PUBLISHER)))
+          throw new Error("无法确认更新包来源，已停止下载。")
         const files = await autoUpdater.downloadUpdate()
         if (!files.length) throw new Error("更新下载未完成。")
         installer = files[0]
@@ -57,14 +64,15 @@ export function setupAutoUpdater() {
         if (process.platform !== "win32") return
         if (!installer || !expected) throw new Error("找不到已下载的更新文件。")
         await verifyUpdateBytes(installer, expected)
-        await verifyWindowsInstaller(installer, WINDOWS_PUBLISHER, app.getName(), version)
+        if (!SIGNED_UPDATES) await verifyWindowsInstaller(installer, WINDOWS_PUBLISHER, app.getName(), version)
       },
-      quitAndInstall() {
+      quitAndInstall(relaunch) {
         // Keep the server alive until the actual before-quit event. A failed
         // installer must leave the running application fully usable.
         setAppQuitting()
         try {
-          autoUpdater.quitAndInstall()
+          if (process.platform === "win32") autoUpdater.quitAndInstall(true, relaunch)
+          else autoUpdater.quitAndInstall()
         } catch (error) {
           setAppQuitting(false)
           throw error

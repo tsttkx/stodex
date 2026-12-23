@@ -2417,6 +2417,7 @@ function UpdateAvailableToast(props: {
   install: () => void
   language: ReturnType<typeof useLanguage>
 }) {
+  const platform = usePlatform()
   let toastId: number | undefined
 
   onMount(() => {
@@ -2424,7 +2425,7 @@ function UpdateAvailableToast(props: {
       persistent: true,
       icon: "download",
       title: props.language.t("toast.update.title"),
-      description: props.language.t("toast.update.description", { version: props.version }),
+      description: props.language.t(platform.os === "windows" ? "toast.update.onExit" : "toast.update.description", { version: props.version }),
       actions: [
         {
           label: props.language.t("toast.update.action.installRestart"),

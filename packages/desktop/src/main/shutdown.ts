@@ -4,7 +4,8 @@ export function createShutdown(input: {
   save: () => Promise<boolean>
   stop: () => Promise<void>
   quitting: (value: boolean) => void
-  complete: (relaunch: boolean) => void
+  installOnExit: (relaunch: boolean) => Promise<boolean>
+  complete: (relaunch: boolean, installing: boolean) => void
   failed: (error: unknown) => void
 }) {
   let pending: Promise<void> | undefined
@@ -20,8 +21,15 @@ export function createShutdown(input: {
         .then(async (saved) => {
           if (!saved) return
           await input.stop()
+          // A rejected update must never leave a window open without its backend.
+          const installing = await Promise.resolve()
+            .then(() => input.installOnExit(relaunch))
+            .catch((error) => {
+              input.failed(error)
+              return false
+            })
           complete = true
-          input.complete(relaunch)
+          input.complete(relaunch, installing)
         })
         .catch(input.failed)
         .finally(() => {

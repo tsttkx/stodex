@@ -44,9 +44,10 @@ arm64/x64 independently, runs desktop checks, and uploads review artifacts witho
 publishing a release.
 
 For a production-name review build, set `STODEX_CHANNEL=prod` and
-`STODEX_DESKTOP_UNSIGNED=1` before building and packaging. Unsigned Windows builds
-and ad-hoc-signed macOS builds are review artifacts. Public distribution requires
-the appropriate Windows signing and Apple Developer ID/notarization credentials.
+`STODEX_DESKTOP_UNSIGNED=1` before building and packaging. Windows review builds
+only notify about updates. Public Windows builds without Authenticode also
+require the signed update manifest procedure below. Public macOS distribution
+requires Apple Developer ID and notarization credentials.
 
 ### Local Windows x64 acceptance
 
@@ -86,19 +87,34 @@ The NSIS wizard lets the user choose a dedicated installation directory, such as
 `D:\Apps\Stodex`. Changing this directory leaves existing project and user data
 in place. Do not select a directory containing other applications or documents.
 
-The closed source repository is `tsttkx/stodex`. The production update source
-is the independent public binary repository `tsttkx/stodex-releases`. The
-installed app checks without GitHub credentials after 15 seconds and then every
-10 minutes. Earlier private-feed and unsigned review clients need one manual
-installation of the first trusted build. Later signed clients download the
-newer stable installer automatically. The user chooses when to install and
-restart. A failed save, signature check or checksum blocks installation.
+The production feed is [tsttkx/stodex Releases](https://github.com/tsttkx/stodex/releases).
+Beginning with 1.17.20, Windows release clients check anonymously after 15 seconds
+and every 10 minutes, authenticate the manifest, then download the stable installer.
+A normal exit saves documents and rechecks the file before installing silently.
+An explicit restart also reopens the app. A failed save or verification blocks
+installation. Older clients on other feeds or in review mode need a one-time
+manual upgrade.
 
-### Release checklist for maintainers
+### Windows releases with signed update manifests
+
+Build with the production environment above and set `STODEX_SIGNED_UPDATES=1`
+before the Electron build. Run `bun scripts/sign-release.ts "$output/latest.yml"`
+after packaging, then run the Windows verifier with the same environment.
+The release operator needs the original Windows account and machine holding
+`%LOCALAPPDATA%\StodexRelease\update-ed25519.dpapi`. Never distribute that file.
+Clients embed only the public key. The update signature covers the version,
+filename, size and SHA-512. Windows can still show an unknown publisher on
+first install. Publish the verified EXE, blockmap and signed manifest together
+on a stable GitHub release tagged at the exact build commit.
+
+### Optional Windows Authenticode workflow
+
+Keep the manifest signature for existing 1.17.20 clients when migrating to
+Authenticode. Do not publish a release without that signature.
 
 1. Obtain a public-trust Windows code signing certificate. The dedicated
    workflow uses Azure Artifact Signing with GitHub OIDC. Set up the
-   `windows-release` environment on the private repository, restrict it to
+   `windows-release` environment on the repository, restrict it to
    `terminal-continuity` and require an approver. Configure `AZURE_CLIENT_ID`,
    `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_TRUSTED_SIGNING_ACCOUNT_NAME`,
    `AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE` and `AZURE_TRUSTED_SIGNING_ENDPOINT`.
@@ -108,10 +124,8 @@ restart. A failed save, signature check or checksum blocks installation.
    `X.Y.Z` version. Leave **publish** unchecked. Verify the signed installer,
    first install to a custom directory, in-place update, backup and uninstall
    in a disposable Windows profile. Confirm the verified publisher in Windows.
-3. Once approved, initialize the standalone public release repository with
-   its own README and no source history. Scope the `STODEX_RELEASES_TOKEN`
-   environment secret to Contents read/write for that repository alone.
-   Do not change the source repository's visibility or copy its Git refs.
+3. Scope the `STODEX_RELEASES_TOKEN` environment secret to Contents read/write
+   for `tsttkx/stodex`. Verify the update manifest signature before publication.
 4. Run the same workflow at the reviewed revision with **publish** enabled.
    It rechecks the signed package and stages only `stodex-desktop-win-x64.exe`,
    its `.blockmap` and `latest.yml` as a draft. It compares GitHub's SHA-256
@@ -120,7 +134,7 @@ restart. A failed save, signature check or checksum blocks installation.
    A failed upload can leave an unpublished draft for manual inspection.
 
 This Windows-only workflow is manually triggered. The general source release
-workflow and unsigned desktop CI do not publish to the binary repository.
+workflow and unsigned desktop CI do not publish Windows installers.
 
 ## Verification
 

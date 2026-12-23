@@ -34,6 +34,9 @@ export default defineConfig({
       "import.meta.env.STODEX_CHANNEL": JSON.stringify(channel),
       "import.meta.env.STODEX_WINDOWS_PUBLISHER": JSON.stringify(process.env.STODEX_WINDOWS_PUBLISHER?.trim() ?? ""),
       "import.meta.env.STODEX_DESKTOP_UNSIGNED": JSON.stringify(process.env.STODEX_DESKTOP_UNSIGNED === "1"),
+      "import.meta.env.STODEX_SIGNED_UPDATES": JSON.stringify(
+        channel === "prod" && process.env.STODEX_DESKTOP_UNSIGNED === "1" && process.env.STODEX_SIGNED_UPDATES === "1",
+      ),
     },
     build: {
       rollupOptions: {
