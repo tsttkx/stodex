@@ -240,6 +240,7 @@ export const Workflow = Schema.Struct({
 export interface Experience extends Schema.Schema.Type<typeof Experience> {}
 export const Experience = Schema.Struct({
   kind: Schema.Literal("experience"),
+  fileID: optional(ID),
   status: Schema.Literals(["draft", "ready", "inactive"]),
   when: Schema.String,
   steps: Schema.Array(Schema.String),

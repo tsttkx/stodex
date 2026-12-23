@@ -106,13 +106,21 @@ export function prepare(
         if (data.kind === "file" && typeof data.path !== "string") continue
         if (data.kind === "experience" && !Array.isArray(data.steps)) continue
         if (!isKind(data.kind)) continue
-        if (selection?.ids.has(input.id)) {
+        const attached = selection?.ids.has(input.id)
+        if (attached) {
           if (data.kind === "folder" || data.kind === "space" || data.kind === "workflow") container = true
           if (data.kind === "file") file = true
-          if (data.kind === "experience") experience = true
           delivered.add(input.id)
         }
-        if (data.kind === "experience" && data.status === "ready" && ready.has(input.id)) experience = true
+        if (data.kind === "experience" && (attached || (data.status === "ready" && ready.has(input.id)))) {
+          experience = true
+          // A linked document is a file reference, not another workspace selection.
+          const linked = structured.linkedFile
+          if (
+            isID(data.fileID) && isInput(linked) && linked.id === data.fileID &&
+            typeof linked.path === "string" && linked.path.trim() && !linked.path.includes("\0")
+          ) file = true
+        }
       } else {
         if (!Array.isArray(structured.items)) continue
         if (selection?.rules && input.kind === "experience" && input.cursor === cursor &&
@@ -164,7 +172,7 @@ export function prepare(
     ? [
         "The selected workspace items have already been returned.",
         file
-          ? "For attached files, read the actual contents with an available file or media tool. A path alone is not file content."
+          ? "For attached files and documents linked to work experiences, read the actual contents at data.path or linkedFile.path with an available file or media tool. A path alone is not file content."
           : "The selected content is in the tool results. No further lookup is needed.",
         ...(policy ? [
           "No applicable saved rule is available. Do not search again. Report facts the material actually establishes, but never turn a proposed choice into an approved requirement or use an item's position as its missing ID.",

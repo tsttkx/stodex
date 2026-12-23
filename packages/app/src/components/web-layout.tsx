@@ -298,11 +298,14 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
   // A restored draft briefly has no tab while persistence hydrates. Its route
   // still owns navigation. Never substitute a different server for that tab.
   const resolvingRoute = () => location.pathname === "/" || (location.pathname === "/new-session" && !tabs.ready())
+  // Existing experience links share the library shell and retain their item IDs.
+  const libraryActive = createMemo(() => query.activity === "library" || query.activity === "experience")
+  const libraryVisible = () => displayed() === "library" || displayed() === "experience"
   const openedLibrary = createMemo<ServerConnection.Any | undefined>((previous) =>
-    query.activity === "library" ? libraryServer() : previous,
+    libraryActive() ? libraryServer() : previous,
   )
   const openedShared = createMemo<ServerConnection.Any | undefined>((previous) =>
-    query.activity === "workflows" || query.activity === "experience" ? managementServer() : previous,
+    query.activity === "workflows" ? managementServer() : previous,
   )
   const prepareLibrary = (connection: ServerConnection.Any) =>
     queryClient.prefetchQuery(personalLibraryQuery(global.ensureServerCtx(connection).sdk))
@@ -550,7 +553,7 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
             size="large" variant="ghost-muted" aria-pressed={activity() === "usage" || activity() === "stats"}
             title={language.t("web.activity.usage")} aria-label={language.t("web.activity.usage")}
             disabled={!managementServer() && !resolvingRoute()} onClick={() => showActivity("usage")} />
-          <For each={["library", "workflows", "experience"] as const}>
+          <For each={["library", "workflows"] as const}>
             {(page) => <div class="canvas-rail-wrap"><IconButtonV2 data-action={`activity-${page}`} size="large" variant="ghost-muted"
               icon={<WorkbenchIcon name={page} size={20} />}
               onPointerEnter={() => void Library.preload()} onFocus={() => void Library.preload()}
@@ -558,10 +561,10 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
                 language.t("web.workspace.workflows"),
                 canvasActivity()?.runningCount() && `${workbenchText("canvasRunningWorkflows")} ${canvasActivity()?.runningCount()}`,
                 canvasActivity()?.unread() && workbenchText("canvasUnread"),
-              ].filter(Boolean).join(" · ") : language.t(`web.workspace.${page}`)} aria-pressed={query.activity === page}
+              ].filter(Boolean).join(" · ") : language.t(`web.workspace.${page}`)} aria-pressed={page === "library" ? libraryActive() : query.activity === page}
                disabled={!resolvingRoute() && !(page === "library" ? libraryServer() : managementServer())} onClick={() => {
                 close()
-                 if (page === "library" && query.activity === page) return
+                 if (page === "library" && libraryActive()) return
                  setQuery({ activity: page, marketPlugin: undefined, workbenchItem: undefined, workbenchTable: undefined, workbenchDirectory: undefined, workbenchCreate: undefined, libraryLocal: undefined }, { scroll: false, replace: !!query.activity })
               }} />
               <Show when={page === "workflows" && canvasActivity()}>
@@ -765,32 +768,26 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
               </Suspense>
             </div>
           </Show>
-          <Show when={(displayed() === "agents" || displayed() === "settings") && !managingContext() || (displayed() === "library" && !openedLibrary())}>
-            <WebApplicationLoading library={displayed() === "library"} />
+          <Show when={(displayed() === "agents" || displayed() === "settings") && !managingContext() || (libraryVisible() && !openedLibrary())}>
+            <WebApplicationLoading library={libraryVisible()} />
           </Show>
-          <Show when={openedShared()} keyed>{(connection) => {
-            const pages = createMemo<("workflows" | "experience")[]>((previous = []) => {
-              const current = query.activity
-              return (current === "workflows" || current === "experience") && !previous.includes(current) ? [...previous, current] : previous
-            })
-            return <ServerSDKProvider server={() => connection}><ServerSyncProvider server={() => connection}>
-              <For each={pages()}>{(page) =>
-                <div class="web-standalone-page" data-workbench-page={page} style={{ display: displayed() === page ? undefined : "none" }} inert={query.activity !== page}>
-                  <Suspense fallback={<WebApplicationLoading />}>
-                    <Library page={page} active={query.activity === page} hostDirectory={() => connection === managementServer() ? activityDirectory() : undefined}
-                      hostSessionID={() => connection === managementServer() ? currentSessionID() : undefined} onClose={home} />
-                  </Suspense>
-                </div>
-              }</For>
+          <Show when={openedShared()} keyed>{(connection) => (
+            <ServerSDKProvider server={() => connection}><ServerSyncProvider server={() => connection}>
+              <div class="web-standalone-page" data-workbench-page="workflows" style={{ display: displayed() === "workflows" ? undefined : "none" }} inert={query.activity !== "workflows"}>
+                <Suspense fallback={<WebApplicationLoading />}>
+                  <Library page="workflows" active={query.activity === "workflows"} hostDirectory={() => connection === managementServer() ? activityDirectory() : undefined}
+                    hostSessionID={() => connection === managementServer() ? currentSessionID() : undefined} onClose={home} />
+                </Suspense>
+              </div>
             </ServerSyncProvider></ServerSDKProvider>
-          }}</Show>
+          )}</Show>
           <Show when={openedLibrary()} keyed>
             {(connection) => (
               <ServerSDKProvider server={() => connection}>
                 <ServerSyncProvider server={() => connection}>
-                  <div class="web-standalone-page" data-workbench-page="library" style={{ display: displayed() === "library" ? undefined : "none" }} inert={query.activity !== "library"}>
+                  <div class="web-standalone-page" data-workbench-page="library" style={{ display: libraryVisible() ? undefined : "none" }} inert={!libraryActive()}>
                     <Suspense fallback={<WebApplicationLoading library />}>
-                      <Library page="library" active={query.activity === "library"}
+                      <Library page="library" active={libraryActive()}
                         hostDirectory={() => connection === managementServer() ? activityDirectory() : undefined}
                         hostSessionID={() => connection === managementServer() ? currentSessionID() : undefined}
                         onClose={home} />

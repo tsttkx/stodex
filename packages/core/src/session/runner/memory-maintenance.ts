@@ -20,6 +20,7 @@ import type { CacheSafeParams, QueryParams, RunError } from "./index"
 import type { SessionSchema } from "../schema"
 import { SessionStore } from "../store"
 import { MemoryExtractionPrompt } from "./memory-extraction-prompt"
+import { ExperienceExtraction } from "./experience-extraction"
 import { MemoryWrites } from "./memory-writes"
 import { isReadOnlyBashCommand } from "../../tool/bash-read-only"
 
@@ -42,6 +43,7 @@ type Input = {
 }
 
 export function make(input: {
+  readonly experience: ExperienceExtraction.Interface
   readonly config: Config.Interface
   readonly events: EventV2.Interface
   readonly fs: FSUtil.Interface
@@ -64,9 +66,20 @@ export function make(input: {
       global: input.global,
       location: input.location,
     })
-    if (!memoryPath) return
+    if (!memoryPath) {
+      if (state) state.cursor = current.messages.at(-1)?.id
+      return
+    }
     const memoryDirectory = dirname(memoryPath)
-    if (MemoryWrites.paths(messages, memoryDirectory, input.location.directory).length > 0) {
+    const experience = current.parent.parentID ? undefined : input.experience
+    const direct = MemoryWrites.paths(messages, memoryDirectory, input.location.directory)
+    if (direct.length > 0) {
+      if (experience?.save)
+        yield* ExperienceExtraction.extract(experience, {
+          sessionID: current.parent.id,
+          directory: memoryDirectory,
+          paths: direct,
+        })
       const cursor = current.messages.at(-1)?.id
       if (state && cursor) state.cursor = cursor
       return
@@ -75,7 +88,10 @@ export function make(input: {
     const result = yield* SessionFork.run(
       {
         parent: current.parent,
-        prompt: Prompt.make({ text: MemoryExtractionPrompt.build(modelVisibleCount(messages), manifest) }),
+        prompt: Prompt.make({
+          text: MemoryExtractionPrompt.build(modelVisibleCount(messages), manifest) +
+            (experience?.save ? ExperienceExtraction.prompt : ""),
+        }),
         cacheSafeParams: current.cacheSafeParams,
         canUseTool: (tool, value) =>
           Effect.promise(() => canUseMemoryTool(tool.name, value, memoryDirectory, input.location.directory)).pipe(
@@ -121,6 +137,16 @@ export function make(input: {
         text: `Saved ${paths.length} ${paths.length === 1 ? "memory" : "memories"}`,
         metadata: { modelVisible: false, memorySavedPaths: paths, memorySavedVerb: "Saved" },
       })
+    const assistant = result.messages.findLast((message) => message.type === "assistant")
+    if (experience?.save && assistant?.finish === "stop" && !assistant.error &&
+      !assistant.content.some((part) => part.type === "tool")) {
+      yield* ExperienceExtraction.extract(experience, {
+        sessionID: current.parent.id,
+        directory: memoryDirectory,
+        paths,
+        reply: assistant.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n"),
+      })
+    }
     const cursor = current.messages.at(-1)?.id
     if (state && cursor) state.cursor = cursor
   })

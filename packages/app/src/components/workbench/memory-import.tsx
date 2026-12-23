@@ -35,11 +35,14 @@ export default function MemoryImport(props: { onSelect: (title: string, content:
     await sdk.client.webMemory.read({ path }, { signal: controller.signal, throwOnError: true }).then(
       (response) => {
         if (controller.signal.aborted) return
+        const content = response.data.content
+        const heading = content.match(/^\uFEFF?#[ \t]+([^\r\n]+)(?:\r?\n|$)/)
         const name =
-          response.data.content.match(/^#\s+(.+)$/m)?.[1] ??
+          heading?.[1].trim() ?? content.match(/^#[ \t]+(.+)$/m)?.[1] ??
           path.split(/[\\/]/).at(-1)?.replace(/\.md$/i, "") ??
           t("newExperience")
-        props.onSelect(name, response.data.content, path)
+        const body = heading ? content.slice(heading[0].length).replace(/^(?:\r?\n)+/, "") : content
+        props.onSelect(name, body, path)
       },
       (error: unknown) => {
         if (!controller.signal.aborted) set("error", formatServerError(error, language.t))

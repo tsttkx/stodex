@@ -19,6 +19,7 @@ export type LibraryCatalogEntry = {
   local?: boolean
   favorite?: boolean
   source?: string
+  status?: Workbench.Summary["status"]
   updatedAt?: number
   lastActivityAt?: number
   size?: number
@@ -30,7 +31,7 @@ const year = 365 * 24 * 60 * 60 * 1_000
 export default function LibraryCatalogItems<Entry extends LibraryCatalogEntry>(props: {
   items: readonly Entry[]
   view: "grid" | "list"
-  columns?: "activity" | "slides"
+  columns?: "activity" | "slides" | "experience"
   query?: string
   label?: string
   onOpen: (item: Entry) => void
@@ -38,6 +39,7 @@ export default function LibraryCatalogItems<Entry extends LibraryCatalogEntry>(p
   const t = useWorkbenchText()
   const language = useLanguage()
   const slides = () => props.columns === "slides"
+  const experience = () => props.columns === "experience"
   const icon = (item: Entry) => item.kind === "folder" || item.kind === "space" ? item.kind : libraryFileIcon(item.path)
   const dateTime = createMemo(() => new Intl.DateTimeFormat(language.intl(), { dateStyle: "medium", timeStyle: "short" }))
   const fullDateTime = createMemo(() => new Intl.DateTimeFormat(language.intl(), { dateStyle: "long", timeStyle: "long" }))
@@ -101,12 +103,12 @@ export default function LibraryCatalogItems<Entry extends LibraryCatalogEntry>(p
           </button>
         )}</For>
       }>
-        <table class="wb-catalog-table" aria-label={props.label ?? t("library")}>
+        <table class="wb-catalog-table" aria-label={props.label ?? t(experience() ? "experience" : "library")}>
           <colgroup><col /><col /><col /></colgroup>
           <thead>
             <tr>
               <th scope="col">{t("librarySpaceName")}</th>
-              <th scope="col">{t(slides() ? "libraryCatalogModified" : "libraryCatalogSource")}</th>
+              <th scope="col">{t(experience() ? "experienceStatus" : slides() ? "libraryCatalogModified" : "libraryCatalogSource")}</th>
               <th scope="col">{t(slides() ? "libraryCatalogSize" : "librarySpaceRecentActivity")}</th>
             </tr>
           </thead>
@@ -116,7 +118,7 @@ export default function LibraryCatalogItems<Entry extends LibraryCatalogEntry>(p
                 <td>
                   <button type="button" class="wb-catalog-name" data-item-id={item.id} data-project-directory={item.directory}
                     aria-label={item.title} title={item.title}>
-                    <span class="wb-catalog-file-badge" data-icon={icon(item)} data-page={item.kind === "page" || undefined}>
+                    <span class="wb-catalog-file-badge" data-icon={icon(item)} data-page={item.kind === "page" || (experience() && !item.path) || undefined}>
                       <WorkbenchIcon name={icon(item)} size={17} />
                     </span>
                     <span class="wb-catalog-copy">
@@ -131,12 +133,14 @@ export default function LibraryCatalogItems<Entry extends LibraryCatalogEntry>(p
                 <Show when={slides()} fallback={
                   <>
                     <td class="wb-catalog-metadata" title={item.source}>
+                      <Show when={!experience()} fallback={item.status ? t(item.status) : "—"}>
                       <Show when={item.source} fallback="—">{(source) => (
                         <span class="wb-catalog-source">
                           <WorkbenchIcon name="space" size={15} />
                           <span>{source()}</span>
                         </span>
                       )}</Show>
+                      </Show>
                     </td>
                     <td class="wb-catalog-metadata">{time(item, true)}</td>
                   </>

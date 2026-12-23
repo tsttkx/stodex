@@ -8,6 +8,8 @@ import { Location } from "@stodex-ai/core/location"
 import { buildLocationServiceMap, type HostServices } from "@stodex-ai/core/location-service-layer"
 import { FileMutationLsp } from "@/tool/file-mutation-lsp"
 import { FileMutationHooks } from "@stodex-ai/core/file-mutation-hooks"
+import { ExperienceExtraction } from "@stodex-ai/core/session/runner/experience-extraction"
+import { WorkbenchExperience } from "@/workbench/experience-extraction"
 import { MCPInstructions } from "@stodex-ai/core/mcp-instructions"
 import { MCPResource } from "@stodex-ai/core/mcp-resource"
 import { MCPTools } from "@stodex-ai/core/mcp-tools"
@@ -727,10 +729,12 @@ export const services = (input: {
     [MCPResource.node, resourceNode(input)],
     [MCPTools.node, toolsNode(input)],
     [FileMutationHooks.node, FileMutationLsp.node],
+    [ExperienceExtraction.node, WorkbenchExperience.node],
   ],
   extras: [
     LspV2Tools.node,
     FileMutationLsp.node,
+    WorkbenchExperience.node,
     ConfigV2Tool.node,
     WorkbenchV2Tools.node,
     WorktreeV2Tools.node({ worktree: input.worktree }),

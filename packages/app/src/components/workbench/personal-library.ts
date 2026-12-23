@@ -67,6 +67,7 @@ export async function uploadLibraryBlob(server: ServerConnection.HttpBase, direc
   const headers = new Headers({ "x-stodex-directory": encodeURIComponent(directory), "content-type": "application/octet-stream" })
   if (server.password) headers.set("authorization", "Basic " + authTokenFromCredentials({ username: server.username, password: server.password }))
   const response = await fetch(url, { method: "POST", headers, body: blob, signal, credentials: "omit", redirect: "error" })
+  if (response.status === 409) throw new Error(await response.text(), { cause: { body: { _tag: "ConflictError" } } })
   if (!response.ok) throw new Error(await response.text())
   return { data: await response.json() as unknown }
 }

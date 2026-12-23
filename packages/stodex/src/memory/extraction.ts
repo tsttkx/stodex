@@ -12,7 +12,6 @@ export interface Input {
   sessionID: SessionID
   messages: SessionV1.WithParts[]
   memoryDir: string
-  worktree: string
 }
 
 export interface Context {
@@ -56,42 +55,49 @@ export function release(sessionID: string) {
   if (state) state.running = false
 }
 
+function unprocessed(input: Input) {
+  const cursor = states.get(input.sessionID)?.cursor
+  const index = cursor ? input.messages.findIndex((message) => message.info.id === cursor) : -1
+  return input.messages.slice(index >= 0 ? index + 1 : 0)
+}
+
 export function count(input: Input) {
-  const cursor = states.get(input.sessionID)?.cursor
-  const index = cursor ? input.messages.findIndex((message) => message.info.id === cursor) : -1
-  return input.messages.slice(index >= 0 ? index + 1 : 0).filter(modelVisible).length
+  return unprocessed(input).filter(modelVisible).length
 }
 
-export function hasDirectWrite(input: Input) {
-  const cursor = states.get(input.sessionID)?.cursor
-  const index = cursor ? input.messages.findIndex((message) => message.info.id === cursor) : -1
-  return input.messages.slice(index >= 0 ? index + 1 : 0).some((message) =>
-    message.info.role === "assistant"
-      ? message.parts.some((part) => {
-          if (part.type !== "tool") return false
-          if (part.tool !== "write" && part.tool !== "edit") return false
-          const target = filePath(part.state.input)
-          if (!target) return false
-          return MemoryPaths.contains(input.memoryDir, path.isAbsolute(target) ? target : path.resolve(input.worktree, target))
-        })
-      : false,
-  )
+export function directPaths(input: Context) {
+  return writtenPaths(unprocessed(input.extraction), input.extraction.memoryDir, input.instance.directory)
 }
 
-export function writtenPaths(messages: SessionV1.WithParts[]) {
-  return Array.from(
-    new Set(
-      messages.flatMap((message) =>
-        message.info.role === "assistant"
-          ? message.parts.flatMap((part) => {
-              if (part.type !== "tool" || (part.tool !== "write" && part.tool !== "edit")) return []
-              const target = filePath(part.state.input)
-              return target ? [target] : []
-            })
-          : [],
-      ),
-    ),
-  )
+export function experienceDirectory(instance: InstanceContext) {
+  const root = MemoryPaths.projectRoot(instance)
+  return instance.project.vcs === "git" && root !== "/" ? root : instance.directory
+}
+
+export function writtenPaths(messages: SessionV1.WithParts[], memoryDir: string, directory: string) {
+  const paths = new Set<string>()
+  for (const message of messages) {
+    if (message.info.role !== "assistant") continue
+    for (const part of message.parts) {
+      if (part.type !== "tool" || (part.tool !== "write" && part.tool !== "edit")) continue
+      if (part.state.status !== "completed") continue
+      const target = filePath(part.state.input)
+      if (!target) continue
+      const file = path.resolve(directory, target)
+      if (MemoryPaths.contains(memoryDir, file)) paths.add(file)
+    }
+  }
+  return [...paths]
+}
+
+export function completedReply(messages: SessionV1.WithParts[]) {
+  const last = messages.at(-1)
+  if (last?.info.role !== "assistant" || last.info.error || last.info.finish !== "stop") return
+  if (last.parts.some((part) => part.type === "tool")) return
+  return last.parts
+    .flatMap((part) => (part.type === "text" && !part.synthetic && !part.ignored ? [part.text] : []))
+    .join("")
+    .trim()
 }
 
 export function advance(input: Input) {

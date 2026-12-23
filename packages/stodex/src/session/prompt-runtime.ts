@@ -1,4 +1,6 @@
 import { LayerNode } from "@stodex-ai/core/effect/layer-node"
+import { Global } from "@stodex-ai/core/global"
+import { ExperienceExtraction } from "@stodex-ai/core/session/runner/experience-extraction"
 import { Workbench } from "@stodex-ai/schema/workbench"
 import { CrossSpawnSpawner } from "@stodex-ai/core/cross-spawn-spawner"
 import { PermissionV1 } from "@stodex-ai/core/v1/permission"
@@ -50,6 +52,7 @@ import { TaskTool, type TaskPromptOps } from "@/tool/task"
 import { SessionRunState } from "./run-state"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { EventV2Bridge } from "@/event-v2-bridge"
+import { WorkbenchExperience } from "@/workbench/experience-extraction"
 import { Hook } from "@stodex-ai/core/hook"
 import { Location } from "@stodex-ai/core/location"
 import { LocationServiceMap } from "@stodex-ai/core/location-service-map"
@@ -150,6 +153,7 @@ export const make = Effect.gen(function* () {
   const plugin = yield* Plugin.Service
   const commands = yield* Command.Service
   const config = yield* Config.Service
+  const global = yield* Global.Service
   const permission = yield* Permission.Service
   const fsys = yield* FSUtil.Service
   const mcp = yield* MCP.Service
@@ -1252,13 +1256,17 @@ export const make = Effect.gen(function* () {
     } satisfies SessionV1.TextPart)
   })
 
-  const processMemoryExtraction = Effect.fn("SessionPrompt.processMemoryExtraction")(function* (input: {
-    extraction: MemoryExtraction.Input
-    instance: Parameters<typeof MemoryPrompt.readEntrypoint>[0]["instance"]
-    user: SessionV1.User
-    cacheSafeParams: ForkedAgent.CacheSafeParams
-  }) {
-    if (MemoryExtraction.hasDirectWrite(input.extraction)) {
+  const experienceFor = (instance: MemoryExtraction.Context["instance"]) =>
+    WorkbenchExperience.make(global.data, MemoryExtraction.experienceDirectory(instance), events)
+
+  const processMemoryExtraction = Effect.fn("SessionPrompt.processMemoryExtraction")(function* (
+    input: MemoryExtraction.Context,
+  ) {
+    const experience = experienceFor(input.instance)
+    const source = { sessionID: input.extraction.sessionID, directory: input.extraction.memoryDir }
+    const direct = MemoryExtraction.directPaths(input)
+    if (direct.length) {
+      yield* ExperienceExtraction.extract(experience, { ...source, paths: direct })
       MemoryExtraction.advance(input.extraction)
       return
     }
@@ -1269,11 +1277,12 @@ export const make = Effect.gen(function* () {
       ForkedAgent.runForkedAgent({
         promptMessages: [
           ForkedAgent.createUserMessage({
-            content: MemoryExtractionPrompt.autoOnly(
-              MemoryExtraction.count(input.extraction),
-              MemoryScan.manifest(headers),
-              MemoryPrompt.SKIP_MEMORY_INDEX,
-            ),
+            content:
+              MemoryExtractionPrompt.autoOnly(
+                MemoryExtraction.count(input.extraction),
+                MemoryScan.manifest(headers),
+                MemoryPrompt.SKIP_MEMORY_INDEX,
+              ) + ExperienceExtraction.prompt,
             cacheSafeParams: input.cacheSafeParams,
           }),
         ],
@@ -1285,12 +1294,12 @@ export const make = Effect.gen(function* () {
         maxTurns: 5,
       }),
     )
-    yield* attachMemorySaved(
-      input.extraction.messages,
-      MemoryExtraction.writtenPaths(result.messages).filter(
-        (writtenPath) => path.basename(writtenPath) !== MemoryPaths.ENTRYPOINT_NAME,
-      ),
+    const paths = MemoryExtraction.writtenPaths(result.messages, source.directory, input.instance.directory).filter(
+      (file) => path.basename(file) !== MemoryPaths.ENTRYPOINT_NAME,
     )
+    yield* attachMemorySaved(input.extraction.messages, paths)
+    const reply = MemoryExtraction.completedReply(result.messages)
+    if (reply) yield* ExperienceExtraction.extract(experience, { ...source, paths, reply })
     MemoryExtraction.advance(input.extraction)
   })
 
@@ -1543,11 +1552,23 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
           },
         },
       })
+      const paths = MemoryExtraction.writtenPaths(result.messages, memoryRoot, input.instance.directory)
       yield* attachMemorySaved(
         yield* sessions.messages({ sessionID: input.session.id }).pipe(Effect.orDie),
-        MemoryExtraction.writtenPaths(result.messages),
+        paths,
         "Improved",
       )
+      if (
+        paths.length &&
+        !abortController.signal.aborted &&
+        MemoryExtraction.completedReply(result.messages) !== undefined
+      ) {
+        yield* ExperienceExtraction.extract(experienceFor(input.instance), {
+          sessionID: input.session.id,
+          directory: memoryRoot,
+          paths,
+        })
+      }
       yield* sessions.remove(dream.id).pipe(Effect.ignore)
     }).pipe(
       Effect.catchCause((cause) =>
@@ -2243,7 +2264,6 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
               sessionID,
               messages: finalMessages,
               memoryDir: MemoryPaths.auto({ instance: ctx, globalConfig }),
-              worktree: ctx.worktree,
             },
             instance: ctx,
             user: finalUser,
@@ -2590,6 +2610,7 @@ export const node = LayerNode.make({
     Plugin.node,
     Command.node,
     Config.node,
+    Global.node,
     Permission.node,
     FSUtil.node,
     MCP.node,

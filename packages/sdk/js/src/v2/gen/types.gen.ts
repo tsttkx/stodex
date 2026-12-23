@@ -6287,6 +6287,7 @@ export type WorkbenchWorkflow = {
 
 export type WorkbenchExperience = {
   kind: "experience"
+  fileID?: WorkbenchId
   status: "draft" | "ready" | "inactive"
   when: string
   steps: Array<string>

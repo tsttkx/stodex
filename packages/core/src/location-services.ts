@@ -7,6 +7,7 @@ import { Config } from "./config"
 import { LayerNode } from "./effect/layer-node"
 import { FileMutation } from "./file-mutation"
 import { FileMutationHooks } from "./file-mutation-hooks"
+import { ExperienceExtraction } from "./session/runner/experience-extraction"
 import { FileSystem } from "./filesystem"
 import { FileSystemSearch } from "./filesystem/search"
 import { Watcher } from "./filesystem/watcher"
@@ -78,6 +79,7 @@ export const locationServices = LayerNode.group([
   MCPTools.node,
   FileMutation.node,
   FileMutationHooks.node,
+  ExperienceExtraction.node,
   PermissionV2.node,
   ToolOutputStore.node,
   ToolRegistry.node,

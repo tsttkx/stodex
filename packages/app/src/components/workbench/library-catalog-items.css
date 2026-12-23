@@ -243,4 +243,6 @@ svg[data-workbench-icon="video"] { color: light-dark(#b41e59, #ff9ec1); }
   .wb-catalog-items[data-columns="activity"] col:nth-child(3) { width: 31%; }
   .wb-catalog-items[data-columns="slides"] col:nth-child(2) { width: 32%; }
   .wb-catalog-items[data-columns="slides"] col:nth-child(3) { width: 19%; }
+  .wb-page[data-page="experience"] .wb-catalog-table col:nth-child(2) { width: 92px; }
+  .wb-page[data-page="experience"] .wb-catalog-table :is(col, th, td):nth-child(3) { display: none; }
 }

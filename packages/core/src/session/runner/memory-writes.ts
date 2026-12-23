@@ -50,7 +50,9 @@ export function paths(messages: ReadonlyArray<SessionMessage.Message>, directory
                   ? input.path
                   : typeof input.file_path === "string"
                     ? input.file_path
-                    : undefined
+                    : typeof input.filePath === "string"
+                      ? input.filePath
+                      : undefined
               if (!file) return []
               const target = resolve(cwd, file)
               const offset = relative(resolve(directory), target)

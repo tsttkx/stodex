@@ -123,7 +123,7 @@ export const workbenchHandlers = HttpApiBuilder.group(InstanceHttpApi, "workbenc
           const directory = sharedKind(ctx.payload.data.kind)
             ? yield* Effect.tryPromise({ try: () => sharedWorkbench(global.data, instance.directory), catch: failure }) : instance.directory
           const item = yield* Effect.tryPromise({
-            try: () => saveWorkbench(directory, ctx.payload, { preserveLayout: !!ctx.payload.id }),
+            try: () => saveWorkbench(directory, ctx.payload, { preserveLayout: !!ctx.payload.id, personalData: global.data }),
             catch: writeFailure,
           })
           yield* publishItem(directory, item.id, ctx.payload.id ? "change" : "add")

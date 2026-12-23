@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, lazy, on, Show, Suspense } from "solid-js"
+import { createEffect, createMemo, createSignal, For, lazy, on, Show, Suspense, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { getFilename } from "@stodex-ai/core/util/path"
 import { Icon } from "@stodex-ai/ui/icon"
@@ -36,7 +36,8 @@ export default function LibraryFile(props: {
   busy: boolean
   favorite?: boolean
   historyOpen?: boolean
-  onLibraryAction: (action: LibraryAction) => void
+  statusControl?: JSX.Element
+  onLibraryAction?: (action: LibraryAction) => void
   onVersionHistory?: (trigger: HTMLButtonElement) => void
   onBack: () => void
   onAdd: () => void
@@ -173,11 +174,13 @@ export default function LibraryFile(props: {
                   <WorkbenchIcon name="info" size={16} />
                   {t("fileInfo")}
                 </MenuV2.Item>
-                <LibraryMenu saved={props.saved} favorite={!!props.favorite} disabled={props.busy || props.saving}
-                  onAction={(action) => {
-                    if (markdown() && action === "history" && titleButton && props.onVersionHistory) return props.onVersionHistory(titleButton)
-                    props.onLibraryAction(action)
-                  }} />
+                <Show when={props.onLibraryAction}>
+                  {(onAction) => <LibraryMenu saved={props.saved} favorite={!!props.favorite} disabled={props.busy || props.saving}
+                    onAction={(action) => {
+                      if (markdown() && action === "history" && titleButton && props.onVersionHistory) return props.onVersionHistory(titleButton)
+                      onAction()(action)
+                    }} />}
+                </Show>
                 <MenuV2.Separator />
                 <MenuV2.Item onSelect={props.onBack}><InterfaceIcon name="arrow-left" />{t("back")}</MenuV2.Item>
                 <Show when={actions.local()}>
@@ -199,6 +202,7 @@ export default function LibraryFile(props: {
             </MenuV2.Content>
           </MenuV2.Portal>
         </MenuV2>
+        {props.statusControl}
         <Show when={props.onSaveContents && (["pptx", "xlsx"].includes(extension()) || editableMarkdown())}>
           <span class="wb-saving-slot" role="status" aria-live="polite">
             <Show when={props.saving}>

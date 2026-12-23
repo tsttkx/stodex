@@ -1,6 +1,6 @@
 import path from "node:path"
 import { constants, type Stats } from "node:fs"
-import { copyFile, lstat, realpath, readdir, mkdir, rename, unlink, open } from "node:fs/promises"
+import { access, copyFile, lstat, realpath, readdir, mkdir, rename, unlink, open } from "node:fs/promises"
 import { Schema, type Types } from "effect"
 import { Workbench } from "@stodex-ai/schema/workbench"
 import { Flock } from "@stodex-ai/core/util/flock"
@@ -8,6 +8,7 @@ import { arrangeDraftNodes, checkCanvasWorkflow } from "./workflow"
 import { personalMaterialsRoot } from "@stodex-ai/core/personal-materials"
 import { captionSuffix, isMediaType, LibraryIndex, type IndexFilter, type LibraryScope } from "./search-index"
 import { librarySearch } from "./search"
+import { resolvePersonalLibrary } from "./personal-library"
 
 export class WorkbenchConflict extends Error {}
 const missing = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT"
@@ -133,6 +134,23 @@ async function fileSummary(root: string, relative: string, checks: Map<string, P
   // Missing or inaccessible originals should not hide the rest of the library.
   const info = await checkPath(root, path.resolve(root, relative), checks).catch(() => undefined)
   return info?.isFile() ? { path: relative, size: info.size } : { path: relative }
+}
+
+export async function readExperienceFile(library: string, fileID: string) {
+  const file = await readWorkbench(library, fileID)
+  if (file.data.kind !== "file" || path.isAbsolute(file.data.path)) throw new Error("请选择资料空间中的文件")
+  const absolute = path.resolve(library, file.data.path)
+  const info = await checkPath(library, absolute)
+  if (!info?.isFile()) throw new Error("关联文件不可用，请检查资料空间中的原文件")
+  await access(absolute, constants.R_OK)
+  return { id: file.id, title: file.title, path: file.data.path }
+}
+
+async function experienceLibrary(root: string, data: string) {
+  const library = await resolvePersonalLibrary(data)
+  if (path.relative(root, path.join(path.dirname(library), "workbench")))
+    throw new Error("仅个人工作经验可关联资料空间文件")
+  return library
 }
 
 export async function listWorkbench(
@@ -273,6 +291,8 @@ export async function listWorkbench(
     found.sort((a, b) => a.id === b.id ? 0 : a.id > b.id ? -1 : 1)
     more ||= found.length > pageSize
   }
+  const library = storage && found.some(item => item.data.kind === "experience" && item.data.fileID)
+    ? await experienceLibrary(root, storage.data).catch(() => undefined) : undefined
   const items = await Promise.all(found.slice(0, pageSize).map(async (item) => ({
     id: item.id,
     kind: item.data.kind,
@@ -287,6 +307,8 @@ export async function listWorkbench(
     ...(item.deletedAt === undefined ? {} : { deletedAt: item.deletedAt }),
     ...(item.sourceSessionID ? { sourceSessionID: item.sourceSessionID } : {}),
     ...(item.data.kind === "experience" ? { status: item.data.status } : {}),
+    ...(library && item.data.kind === "experience" && item.data.fileID
+      ? await readExperienceFile(library, item.data.fileID).then(file => ({ path: file.path }), () => ({})) : {}),
     ...(item.data.kind === "file" ? await fileSummary(root, item.data.path, checks) : {}),
     ...(item.image ? { image: item.image } : {}),
     ...(matches.has(item.id) ? { searchMatch: matches.get(item.id) } : {}),
@@ -365,6 +387,8 @@ export async function saveWorkbench(directory: string, payload: Workbench.Save, 
   image?: Workbench.Image
   creationRevision?: string
   preserveLayout?: boolean
+  personalData?: string
+  preserveExperienceFile?: boolean
 }) {
   const root = await projectRoot(directory)
   const input = Schema.decodeUnknownSync(Schema.toType(Workbench.Save))(payload)
@@ -392,7 +416,15 @@ export async function saveWorkbench(directory: string, payload: Workbench.Save, 
     if (previous && previous.data.kind !== input.data.kind) throw new Error("An item's type cannot be changed")
     const parentID = input.parentID === undefined ? previous?.parentID : input.parentID
     if (parentID) await validateParent(root, id, input.data.kind, parentID)
-    const data = await validateData(root, input.data)
+    const data = options?.preserveExperienceFile && previous?.data.kind === "experience" && previous.data.fileID &&
+        input.data.kind === "experience" && !input.data.fileID
+      ? { ...input.data, fileID: previous.data.fileID } : await validateData(root, input.data)
+    const fileID = data.kind === "experience" ? data.fileID : undefined
+    if (fileID && (!options?.personalData || fileID === id)) throw new Error("请选择资料空间中的文件")
+    const library = fileID && options?.personalData ? await experienceLibrary(root, options.personalData) : undefined
+    // Serialize against moving the file or any of its ancestors to the trash.
+    await using lease = library ? await Flock.acquire(treeLock(library), { timeoutMs: 15_000 }) : undefined
+    if (library && fileID) await readExperienceFile(library, fileID)
     const sourceRun = previous?.sourceRun ?? delivery?.sourceRun
     const image = previous ? previous.image : options?.image
     const revision = (!previous && options?.creationRevision) || crypto.randomUUID()

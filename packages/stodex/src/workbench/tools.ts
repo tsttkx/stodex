@@ -30,6 +30,7 @@ export const WriteInput = Schema.Union([SaveInput, TrashInput])
 export const ReadOutput = Schema.Union([Workbench.Item, Workbench.Listing])
 export const readDescription =
   "Read each attached item with workspace_read using the exact id. Read attached experiences and their documents in the same turn before searching. " +
+  'For an experience with data.fileID and no linkedFile, request its original file separately using workspace_read with that id and scope "library". ' +
   "When asked to answer from attachments, use those sources only. A draft under review is not the rule for judging it. " +
   "If the allowed sources lack evidence, report what is missing or use the requested unknown value. Do not browse unrelated items or repeat exhausted searches. " +
   "For missing rules when lookup is appropriate, use {\"kind\":\"experience\"} without scope, then read a relevant ready id. " +
@@ -48,7 +49,7 @@ export const writeDescription =
   "For a Jianying film delivery with an editable project and SRT, declare config.filmDelivery with width, height, seconds, toleranceSeconds and audio (whether an audio track is required). Declare required Agent outputs movie (video), project and subtitles (string). The editor gets built-in Jianying-scoped computer tools only. Put shell, scripts, asset and subtitle preparation in upstream nodes. Optional references.project and references.subtitles accept a project-relative editable draft folder and UTF-8 SRT for host archival. When Jianying already exports to the current project root, references.exportFile may bind the exact new MP4 basename from an upstream field. Never bind an existing file. Users can also create a new project directly in Jianying using the host-assigned draft name. The editor receives fresh export paths for every attempt. Wire the final Output to these verified fields. " +
   "Use the action field only for trash or restore. Set parentID to organize related items or create a subpage. Omit parentID to preserve an item's current location. For a file (up to 128 MiB for MP4, WebM, MP3, WAV, OGG or M4A, otherwise 20 MiB), create the finished file in the current conversation directory and use copyFileToLibrary: true with data containing kind: file and its path. To replace a saved file, edit a working copy in the original format and pass the saved item's id and expectedRevision. Metadata-only edits use the existing file path. When the user asks to remove or recover a library item, pass action: trash or restore with its id and current expectedRevision. Trash is reversible and does not delete the original local file. Use workspace_read with trash: true to identify items to restore. Read the latest item first and merge on conflict. Refer to materials by title in replies. New experiences start as draft unless the user approves them. Workflow edits do not run or authorize a workflow. Never change permissions, model or effort settings."
 
-type Target = { directory: string; dataDirectory?: string }
+type Target = { directory: string; dataDirectory?: string; personalData?: string }
 
 const libraryKind = (kind: Workbench.Kind) => kind !== "workflow" && kind !== "experience"
 
@@ -98,7 +99,7 @@ export async function writeTarget(
     if (kind !== "file") throw new Error("Only files can be copied into the library")
     return { directory: await resolvePersonalLibrary(dataDirectory), dataDirectory }
   }
-  if (sharedKind(kind)) return { directory: await sharedWorkbench(dataDirectory, projectDirectory) }
+  if (sharedKind(kind)) return { directory: await sharedWorkbench(dataDirectory, projectDirectory), personalData: dataDirectory }
   if (kind === "file" && !id) return { directory: projectDirectory }
   const directory = await resolvePersonalLibrary(dataDirectory)
   if (id && !await hasItem(directory, id) && await hasItem(projectDirectory, id)) return { directory: projectDirectory }
@@ -145,7 +146,9 @@ export async function write(
     if (previous?.data.kind !== "file" || path.resolve(directory, input.data.path) !== path.resolve(directory, previous.data.path))
       throw new Error("Upload new file contents from the personal library before updating its reference")
   }
-  return saveWorkbench(directory, { ...input, sourceSessionID: sessionID }, { delivery })
+  return saveWorkbench(directory, { ...input, sourceSessionID: sessionID }, {
+    delivery, personalData: target.personalData, preserveExperienceFile: true,
+  })
 }
 
 export async function libraryCopySource(projectDirectory: string, input: typeof SaveInput.Type) {

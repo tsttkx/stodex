@@ -41,7 +41,7 @@
   .wb-library-rename input:focus,
   .wb-page-proposal textarea:focus,
   .wb-use-form :is(textarea, select):focus,
-  .wb-experience-editor :is(input, textarea, select):focus {
+  select.wb-experience-status:focus {
     border-color: var(--editor-focus-line);
     outline: var(--editor-focus-outline);
     outline-offset: -1px;
@@ -146,6 +146,13 @@
   --wb-library-history-size: clamp(220px, var(--wb-library-history-width, clamp(236px, 22vw, 304px)), var(--wb-library-history-max));
   --wb-library-history-reserve: 0px;
 }
+.wb-page[data-page="library"] > .wb-page[data-page="experience"] {
+  position: relative;
+  inset: auto;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
 .wb-page[data-page="library"]:has(> .wb-reference-pane:not([hidden])) {
   --wb-library-reference-reserve: 280px;
 }
@@ -218,6 +225,7 @@
   padding: 8px;
 }
 .wb-navigation .wb-library-create {
+  width: 100%;
   margin-bottom: 7px;
 }
 .wb-navigation .wb-nav-more {
@@ -1497,8 +1505,7 @@
 .wb-detail fieldset {
   min-width: 0;
 }
-.wb-page .wb-document,
-.wb-experience-editor {
+.wb-page .wb-document {
   width: min(100%, 796px);
   padding: 42px 30px 70px;
   margin-inline: auto;
@@ -2320,86 +2327,22 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.wb-experience-intro {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-  padding: 14px 16px;
-  border: 1px solid light-dark(#e6e9e6, #3d443b);
-  background: light-dark(#fbfcfa, #282e26);
-  border-radius: 13px;
-  margin-bottom: 16px;
-}
-.wb-experience-intro > svg {
-  color: light-dark(#8b9c88, #b0c2aa);
-  width: 25px;
-  height: 25px;
-}
-.wb-experience-intro p {
-  flex: 1 1 min(260px, 75%);
-  margin: 0;
-  color: var(--wb-muted);
-  font-size: 12px;
-  line-height: 1.7;
-}
-.wb-inline-actions {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.wb-inline-actions button {
+.wb-page[data-page="experience"] .wb-detail-toolbar .wb-detail-back,
+.wb-page[data-page="experience"] .wb-library-toolbar > .wb-library-back {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  border: 1px solid var(--wb-line);
-  border-radius: 8px;
-  background: var(--background-base);
+  justify-content: center;
+}
+.wb-page select.wb-experience-status {
+  height: 34px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--wb-paper);
   font-size: 12px;
-  color: var(--text-strong);
+  cursor: pointer;
 }
-.wb-inline-actions button:is(:hover, :focus-visible) { background: var(--wb-tint); }
-.wb-experience-editor {
-  overflow-y: auto;
-}
-.wb-experience-editor fieldset {
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
-}
-.wb-experience-heading {
-  display: flex;
-  align-items: center;
-  gap: 18px;
-}
-.wb-experience-heading .wb-item-icon {
-  margin: 0;
-}
-.wb-experience-heading label {
-  flex: 1;
-}
-.wb-experience-heading input {
-  font-size: 20px;
-  font-weight: 550;
-}
-.wb-experience-status {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
-.wb-experience-status select {
-  flex-shrink: 0;
-  font-size: 12px;
-}
-.wb-experience-status span {
-  font-size: 12px;
-  line-height: 1.8;
-  color: var(--wb-muted);
-}
-.wb-experience-editor small {
-  font-size: 11px;
-  color: var(--wb-muted);
+.wb-page[data-page="experience"] .wb-library-file .wb-library-toolbar {
+  flex-wrap: wrap;
 }
 .wb-source-link {
   align-self: flex-start;
@@ -2927,19 +2870,11 @@
   .wb-canvas-chat {
     display: none;
   }
-  .wb-page .wb-document,
-  .wb-experience-editor {
+  .wb-page .wb-document {
     padding: 28px 20px 50px;
-  }
-  .wb-experience-status {
-    flex-wrap: wrap;
   }
   .wb-file-metadata {
     flex-wrap: wrap;
-  }
-  .wb-inline-actions {
-    flex-wrap: wrap;
-    gap: 12px;
   }
 }
 @media (max-width: 450px) {

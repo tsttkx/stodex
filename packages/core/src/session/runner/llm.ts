@@ -120,6 +120,7 @@ import { readDynamicWorkflowSessionPermission } from "../../dynamic-workflow/per
 import { MCPInstructionsDelta } from "./mcp-instructions-delta"
 import { PromptCacheBreak } from "./prompt-cache-break"
 import { MemoryMaintenance } from "./memory-maintenance"
+import { ExperienceExtraction } from "./experience-extraction"
 import { SessionMemoryMaintenance } from "./session-memory-maintenance"
 import { AutoDreamMaintenance } from "./auto-dream-maintenance"
 import { ReadState } from "../../tool/read-state"
@@ -407,7 +408,9 @@ const layer = Layer.effect(
     const titlePendingPrompts = new Map<SessionSchema.ID, string>()
     const instructionsLoadedSessions = new Set<SessionSchema.ID>()
     const instructionsLoadedReasons = new Map<SessionSchema.ID, "session_start" | "compact">()
+    const experience = yield* ExperienceExtraction.Service
     const memoryMaintenance = MemoryMaintenance.make({
+      experience,
       config,
       events,
       fs,
@@ -440,6 +443,7 @@ const layer = Layer.effect(
         .where(eq(SessionTable.id, sessionID)).get().pipe(Effect.orDie, Effect.map((row) => RevertHistory.summaryScope(row?.revert))),
     })
     const autoDreamMaintenance = AutoDreamMaintenance.make({
+      experience,
       config,
       events,
       fs,
@@ -4095,6 +4099,7 @@ export const node: LocationNode<Service, FSUtil.Error> = makeLocationNode({
   layer,
   deps: [
     EventV2.node,
+    ExperienceExtraction.node,
     BackgroundJob.node,
     SessionCwd.node,
     TeamStore.node,

@@ -16,9 +16,10 @@ import { Tools } from "@stodex-ai/core/tool/tools"
 import { ToolRegistry } from "@stodex-ai/core/tool/registry"
 import { makeLocationNode } from "@stodex-ai/core/effect/app-node"
 import { WorkbenchTools } from "@/workbench/tools"
+import { experiencePreview } from "@/workbench/auto-experience"
 import { CanvasFields, CanvasNodeChanges, canvasConfigurationHelp, changeCanvasNodes } from "@/workbench/canvas-authoring"
 import { knownWorkbench, sharedKind, sharedPath, sharedWorkbench } from "@/workbench/shared"
-import { listWorkbench, publishWorkbench, readWorkbench } from "@/workbench/store"
+import { listWorkbench, publishWorkbench, readExperienceFile, readWorkbench } from "@/workbench/store"
 import { checkCanvasWorkflow, compileWorkflow } from "@/workbench/workflow"
 import { checkCanvasModels } from "@/workbench/model-selection"
 import { workbenchConversations } from "@/workbench/conversation"
@@ -36,6 +37,34 @@ const nodeEditHelp =
   'For existing nodes send id, expectedRevision and nodeChanges, e.g. [{"id":"n_script","prompt":"Write the script for {{n_start.story}}","config":{"model":"provider/model"}}]. ' +
   "Use node IDs from canvas_workflow_get. Other nodes and connections stay in place. Nested config objects merge, null removes a key, arrays replace the whole array. To change kind, include its complete new config. To add or remove nodes or edges send title, description and complete data."
 const CanvasRun = Schema.Struct({ runId: Schema.String })
+const ExperienceText = Schema.Struct({
+  kind: Schema.Literal("experience"),
+  content: Schema.String.check(Schema.isPattern(/\S/)),
+})
+const WriteExperience = Schema.Struct({
+  title: Schema.String,
+  description: Schema.optional(Schema.String),
+  id: Schema.optional(Workbench.ID),
+  expectedRevision: Schema.optional(Schema.String),
+  data: Schema.Struct({
+    ...ExperienceText.fields,
+    status: Schema.optional(Workbench.Experience.fields.status),
+    source: Schema.optional(Schema.String),
+  }),
+})
+const WriteInput = Schema.Union([WriteExperience, WorkbenchTools.WriteInput])
+const ReadOutput = Schema.Union([
+  Schema.Struct({
+    ...Workbench.Item.fields,
+    linkedFile: Schema.Struct({
+      id: Workbench.ID, title: Schema.optional(Schema.String), path: Schema.optional(Schema.String), guidance: Schema.String,
+    }),
+  }),
+  WorkbenchTools.ReadOutput,
+])
+function isExperienceText(input: typeof WriteInput.Type): input is typeof WriteExperience.Type {
+  return "data" in input && input.data.kind === "experience" && "content" in input.data
+}
 const CanvasStatus = Schema.Struct({
   runId: Schema.String,
   status: Schema.Literals(["running", "completed", "failed", "killed"]),
@@ -150,28 +179,56 @@ export const layer = Layer.effectDiscard(
       .register({
         workspace_read: Tool.withPermission(
           Tool.make({
-            description: WorkbenchTools.readDescription,
+            description: WorkbenchTools.readDescription + " For a free-form experience, data.steps[0] contains the complete original text.",
             searchHint: "find or read shared library files office workbook slides by title pages workflow canvas work experiences",
             shouldDefer: true,
             input: WorkbenchTools.ReadInput,
-            output: WorkbenchTools.ReadOutput,
+            output: ReadOutput,
             execute: (input, context) => Effect.gen(function* () {
               if (sharedKind(input.kind)) yield* catalog
               const target = yield* attempt(() => WorkbenchTools.readTarget(global.data, location.directory, input))
-              return yield* allowed("read", context, WorkbenchTools.itemResource(target.directory, input.id),
+              const item = yield* allowed("read", context, WorkbenchTools.itemResource(target.directory, input.id),
                 () => WorkbenchTools.read(target, input, global.cache), undefined, WorkbenchTools.itemDirectory(target.directory))
+              if (!("data" in item) || item.data.kind !== "experience" || !item.data.fileID) return item
+              const id = item.data.fileID
+              const library = yield* attempt(() => WorkbenchTools.readTarget(global.data, location.directory, { id, scope: "library" }))
+              const linkedFile = yield* allowed("read", context, WorkbenchTools.itemResource(library.directory, id),
+                () => readExperienceFile(library.directory, id).then(
+                  file => ({
+                    ...file, path: path.resolve(library.directory, file.path),
+                    guidance: "Read the actual file with an authorized file or media tool. This path is not its contents.",
+                  }),
+                  () => ({ id, guidance: "The original library file is unavailable. Do not guess its contents." }),
+                ), undefined, WorkbenchTools.itemDirectory(library.directory))
+              return { ...item, linkedFile }
             }),
           }),
           "read",
         ),
         workspace_write: Tool.withPermission(
           Tool.make({
-            description: WorkbenchTools.writeDescription,
+            description: WorkbenchTools.writeDescription + ' For work experiences use {"title":"…","data":{"kind":"experience","content":"…"}} with the full text as written, including formatting and line breaks. No fixed sections are required.',
             searchHint: "save update edit trash delete restore shared library office XLSX PPTX DOCX files pages workflow canvas work experience",
             shouldDefer: true,
-            input: WorkbenchTools.WriteInput,
+            input: WriteInput,
             output: Workbench.Item,
-            execute: saveItem,
+            execute: (input, context) => Effect.gen(function* () {
+              if (!isExperienceText(input)) return yield* saveItem(input, context)
+              const id = input.id
+              const previous = id ? yield* allowed("read", context, WorkbenchTools.itemResource(definitions(), id),
+                async () => readWorkbench(await sharedWorkbench(global.data, location.directory), id),
+                undefined, documents()) : undefined
+              const prior = previous?.data.kind === "experience" ? previous.data : undefined
+              return yield* saveItem({
+                ...input,
+                description: input.description || experiencePreview(input.data.content),
+                data: {
+                  kind: "experience", when: "", steps: [input.data.content], exceptions: "",
+                  status: input.data.status ?? prior?.status ?? "draft",
+                  source: input.data.source ?? prior?.source ?? "",
+                },
+              }, context)
+            }),
           }),
           "edit",
         ),
@@ -305,13 +362,14 @@ export const layer = Layer.effectDiscard(
           }))),
         }), "read"),
         canvas_workflow_save_result: Tool.withPermission(Tool.make({
-          description: "Save the actual recorded canvas output as a personal library page, or provide reusable steps and their conditions to create a reusable personal experience draft with the real run as its source. Returns a shared item ID for workspace_read, workspace_write or SendMessage. Retrying the same destination reuses the item and preserves any edits.",
+          description: 'Save the actual recorded canvas output as a personal library page, or use destination {"kind":"experience","content":"…"} for a free-form personal experience draft with the real run as its source. No fixed sections are required. Returns a shared item ID for workspace_read, workspace_write or SendMessage. Retrying the same destination reuses the item and preserves any edits.',
           searchHint: "save handoff share canvas output library experience 交付 资料空间 工作经验",
           shouldDefer: true,
           input: Schema.Struct({
             runId: Schema.String, title: Schema.String,
             destination: Schema.Union([
               Schema.Struct({ kind: Schema.Literal("page") }),
+              ExperienceText,
               Schema.Struct({ kind: Schema.Literal("experience"), when: Schema.String, steps: Schema.Array(Schema.String), exceptions: Schema.optional(Schema.String) }),
             ]),
           }),
@@ -320,15 +378,17 @@ export const layer = Layer.effectDiscard(
             const { run, origin, conversation } = yield* readRun(input.runId, context)
             if (run.status !== "completed" || run.returnValue === undefined)
               return yield* new Tool.Failure({ message: "Only a completed canvas run with a recorded output can be delivered" })
-            const destination = input.destination
-            if (destination.kind === "experience" && (!destination.when.trim() || !destination.steps.length || destination.steps.some((step) => !step.trim())))
-              return yield* new Tool.Failure({ message: "Describe when the experience applies and supply its concrete steps" })
+            const destination = "content" in input.destination
+              ? { kind: "experience" as const, when: "", steps: [input.destination.content], exceptions: "" }
+              : input.destination
+            if (destination.kind === "experience" && (!destination.steps.length || destination.steps.some((step) => !step.trim())))
+              return yield* new Tool.Failure({ message: "Supply non-empty experience text" })
             const { canvasDeliveryID } = yield* Effect.promise(() => import("@/workbench/runs"))
             const id = canvasDeliveryID(run, destination.kind)
             const source = `${origin.title ?? run.workflowName} · ${run.runId} · ${origin.revision}`
             const target = yield* attempt(() => WorkbenchTools.writeTarget(global.data, location.directory, destination.kind, id))
             const item = yield* allowed("edit", context, WorkbenchTools.itemResource(target.directory, id), () => WorkbenchTools.write(target, {
-              title: input.title, description: source,
+              title: input.title, description: "content" in input.destination ? experiencePreview(input.destination.content) : source,
               data: destination.kind === "page"
                 ? { kind: "page", content: typeof run.returnValue === "string" ? run.returnValue : JSON.stringify(run.returnValue, null, 2) }
                 : { ...destination, status: "draft", exceptions: destination.exceptions ?? "", source },

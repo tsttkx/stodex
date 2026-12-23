@@ -25,6 +25,7 @@ import type { SessionTranscript } from "../transcript"
 import { SessionV1 } from "../../v1/session"
 import type { CacheSafeParams, QueryParams, RunError } from "./index"
 import { AutoDreamPrompt } from "./auto-dream-prompt"
+import { ExperienceExtraction } from "./experience-extraction"
 import { MemoryWrites } from "./memory-writes"
 
 const SESSION_SCAN_INTERVAL_MS = 10 * 60 * 1_000
@@ -44,6 +45,7 @@ type Input = {
 }
 
 export function make(input: {
+  readonly experience: ExperienceExtraction.Interface
   readonly config: Config.Interface
   readonly events: EventV2.Interface
   readonly fs: FSUtil.Interface
@@ -202,6 +204,12 @@ export function make(input: {
             text: `Improved ${paths.length} ${paths.length === 1 ? "memory" : "memories"}`,
             metadata: { modelVisible: false, memorySavedPaths: paths, memorySavedVerb: "Improved" },
           })
+          if (!current.parent.parentID)
+            yield* ExperienceExtraction.extract(input.experience, {
+              sessionID: current.parent.id,
+              directory: memoryRoot,
+              paths,
+            })
         }),
       ),
       Effect.as("Memory consolidation completed"),
