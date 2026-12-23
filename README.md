@@ -1,129 +1,56 @@
 <p align="center">
-  <a href="https://opencode.ai">
-    <picture>
-      <source srcset="packages/console/app/src/asset/logo-ornate-dark.svg" media="(prefers-color-scheme: dark)">
-      <source srcset="packages/console/app/src/asset/logo-ornate-light.svg" media="(prefers-color-scheme: light)">
-      <img src="packages/console/app/src/asset/logo-ornate-light.svg" alt="OpenCode logo">
-    </picture>
-  </a>
+  <img src="./.github/assets/stodex.svg" width="72" height="72" alt="Stodex">
 </p>
-<p align="center">The open source AI coding agent.</p>
-<p align="center">
-  <a href="https://opencode.ai/discord"><img alt="Discord" src="https://img.shields.io/discord/1391832426048651334?style=flat-square&label=discord" /></a>
-  <a href="https://www.npmjs.com/package/opencode-ai"><img alt="npm" src="https://img.shields.io/npm/v/opencode-ai?style=flat-square" /></a>
-  <a href="https://github.com/anomalyco/opencode/actions/workflows/publish.yml"><img alt="Build status" src="https://img.shields.io/github/actions/workflow/status/anomalyco/opencode/publish.yml?style=flat-square&branch=dev" /></a>
-</p>
+
+<h1 align="center">Stodex</h1>
+
+<p align="center">在桌面上和 AI 一起查资料、整理文件，把常做的事存成工作流。</p>
 
 <p align="center">
-  <a href="README.md">English</a> |
-  <a href="README.zh.md">简体中文</a> |
-  <a href="README.zht.md">繁體中文</a> |
-  <a href="README.ko.md">한국어</a> |
-  <a href="README.de.md">Deutsch</a> |
-  <a href="README.es.md">Español</a> |
-  <a href="README.fr.md">Français</a> |
-  <a href="README.it.md">Italiano</a> |
-  <a href="README.da.md">Dansk</a> |
-  <a href="README.ja.md">日本語</a> |
-  <a href="README.pl.md">Polski</a> |
-  <a href="README.ru.md">Русский</a> |
-  <a href="README.bs.md">Bosanski</a> |
-  <a href="README.ar.md">العربية</a> |
-  <a href="README.no.md">Norsk</a> |
-  <a href="README.br.md">Português (Brasil)</a> |
-  <a href="README.th.md">ไทย</a> |
-  <a href="README.tr.md">Türkçe</a> |
-  <a href="README.uk.md">Українська</a> |
-  <a href="README.bn.md">বাংলা</a> |
-  <a href="README.gr.md">Ελληνικά</a> |
-  <a href="README.vi.md">Tiếng Việt</a>
+  <a href="https://github.com/tsttkx/stodex/releases">下载 Windows 版</a> ·
+  <a href="./README.zh.md">上手指南</a> ·
+  <a href="https://github.com/tsttkx/stodex/tree/terminal-continuity">桌面端源码</a> ·
+  <a href="#english">English</a>
 </p>
 
-[![OpenCode Terminal UI](packages/web/src/assets/lander/screenshot.png)](https://opencode.ai)
+## 从一份会议记录开始
 
----
+把会议记录和上周的任务表放进**资料空间**，在会话里引用这两份文件，试着这样提问。
 
-### Installation
+> 对照上周的任务表，把这次会议里已经决定的事整理成一张表。列出负责人、截止日期和原文依据。没有提到的内容标为“待确认”，最后列出仍未解决的问题。
 
-```bash
-# YOLO
-curl -fsSL https://opencode.ai/install | bash
+核对回答里的资料来源。下次开完会，换掉输入文件，就可以用同一个工作流继续整理。
 
-# Package managers
-npm i -g opencode-ai@latest        # or bun/pnpm/yarn
-scoop install opencode             # Windows
-choco install opencode             # Windows
-brew install anomalyco/tap/opencode # macOS and Linux (recommended, always up to date)
-brew install opencode              # macOS and Linux (official brew formula, updated less)
-sudo pacman -S opencode            # Arch Linux (Stable)
-paru -S opencode-bin               # Arch Linux (Latest from AUR)
-mise use -g opencode               # Any OS
-nix run nixpkgs#opencode           # or github:anomalyco/opencode for latest dev branch
-```
+| 想做的事 | 在 Stodex 里怎么做 |
+| --- | --- |
+| 找到一段原文 | 在资料空间搜索文件名或正文，查看命中片段，打开原文件核对。 |
+| 边做边调整 | 在会话里补充要求，展开工具记录，查看改动了哪些文件。 |
+| 沿用自己的做法 | 把确认过的规则存进工作经验，后续任务可以检索和引用。 |
+| 重复处理同类任务 | 在工作流画布上配置输入、处理步骤和输出，逐个查看节点的运行结果。 |
 
-> [!TIP]
-> Remove versions older than 0.1.x before installing.
+## 安装与使用
 
-### Desktop App (BETA)
+1. 登录有仓库访问权限的 GitHub 账号，打开 [Releases](https://github.com/tsttkx/stodex/releases)，下载 `stodex-desktop-win-x64.exe`。
+2. 先查看发布说明中的签名状态和 SHA-256 校验值。当前 Windows x64 预览包未签名，需要手动安装和更新。
+3. 打开 Stodex，在 **设置 → 模型设置** 中配置供应商并启用模型，然后选择项目文件夹，新建会话。
 
-OpenCode is also available as a desktop application. Download directly from the [releases page](https://github.com/anomalyco/opencode/releases) or [opencode.ai/download](https://opencode.ai/download).
+使用在线模型时，请先确认所选资料可以发送给相应的服务商。处理敏感资料前，建议先用脱敏样例试跑工作流。
 
-| Platform              | Download                           |
-| --------------------- | ---------------------------------- |
-| macOS (Apple Silicon) | `opencode-desktop-mac-arm64.dmg`   |
-| macOS (Intel)         | `opencode-desktop-mac-x64.dmg`     |
-| Windows               | `opencode-desktop-windows-x64.exe` |
-| Linux                 | `.deb`, `.rpm`, or `.AppImage`     |
+## 开发
 
-```bash
-# macOS (Homebrew)
-brew install --cask opencode-desktop
-# Windows (Scoop)
-scoop bucket add extras; scoop install extras/opencode-desktop
-```
+当前桌面版代码在 [`terminal-continuity`](https://github.com/tsttkx/stodex/tree/terminal-continuity) 分支。请从该分支查看 [构建与验收说明](https://github.com/tsttkx/stodex/blob/terminal-continuity/packages/desktop/README.md)，复现某次发布时以发布页关联的标签为准。
 
-#### Installation Directory
+## English
 
-The install script respects the following priority order for the installation path:
+Stodex is a desktop AI workspace for working with files. Search your library, cite documents in a conversation, review file changes and save recurring tasks as workflows.
 
-1. `$OPENCODE_INSTALL_DIR` - Custom installation directory
-2. `$XDG_BIN_DIR` - XDG Base Directory Specification compliant path
-3. `$HOME/bin` - Standard user binary directory (if it exists or can be created)
-4. `$HOME/.opencode/bin` - Default fallback
+The [Windows x64 preview](https://github.com/tsttkx/stodex/releases) requires repository access. The installer is unsigned and updates are manual. Check the release notes and SHA-256 digest before installing. Configure a provider under **Settings → Models** and choose a project folder to start.
 
-```bash
-# Examples
-OPENCODE_INSTALL_DIR=/usr/local/bin curl -fsSL https://opencode.ai/install | bash
-XDG_BIN_DIR=$HOME/.local/bin curl -fsSL https://opencode.ai/install | bash
-```
+[License](./LICENSE) · [Source](https://github.com/tsttkx/stodex/tree/terminal-continuity)
 
-### Agents
+<details>
+<summary>其他语言 · Other languages</summary>
 
-OpenCode includes two built-in agents you can switch between with the `Tab` key.
+[简体中文](./README.zh.md) · [العربية](./README.ar.md) · [বাংলা](./README.bn.md) · [Português (Brasil)](./README.br.md) · [Bosanski](./README.bs.md) · [Dansk](./README.da.md) · [Deutsch](./README.de.md) · [Español](./README.es.md) · [Français](./README.fr.md) · [Ελληνικά](./README.gr.md) · [Italiano](./README.it.md) · [日本語](./README.ja.md) · [한국어](./README.ko.md) · [Norsk](./README.no.md) · [Polski](./README.pl.md) · [Русский](./README.ru.md) · [ไทย](./README.th.md) · [Türkçe](./README.tr.md) · [Українська](./README.uk.md) · [Tiếng Việt](./README.vi.md) · [繁體中文](./README.zht.md)
 
-- **build** - Default, full-access agent for development work
-- **plan** - Read-only agent for analysis and code exploration
-  - Denies file edits by default
-  - Asks permission before running bash commands
-  - Ideal for exploring unfamiliar codebases or planning changes
-
-Also included is a **general** subagent for complex searches and multistep tasks.
-This is used internally and can be invoked using `@general` in messages.
-
-Learn more about [agents](https://opencode.ai/docs/agents).
-
-### Documentation
-
-For more info on how to configure OpenCode, [**head over to our docs**](https://opencode.ai/docs).
-
-### Contributing
-
-If you're interested in contributing to OpenCode, please read our [contributing docs](./CONTRIBUTING.md) before submitting a pull request.
-
-### Building on OpenCode
-
-If you are working on a project that's related to OpenCode and is using "opencode" as part of its name, for example "opencode-dashboard" or "opencode-mobile", please add a note to your README to clarify that it is not built by the OpenCode team and is not affiliated with us in any way.
-
----
-
-**Join our community** [Discord](https://discord.gg/opencode) | [X.com](https://x.com/opencode)
+</details>
