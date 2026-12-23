@@ -93,7 +93,10 @@ export const workbenchHandlers = HttpApiBuilder.group(InstanceHttpApi, "workbenc
           const instance = yield* InstanceState.context
           const directory = sharedKind(ctx.query.kind) ? yield* knownWorkbench(global.data, instance.directory) : instance.directory
           return yield* Effect.tryPromise({
-            try: () => listWorkbench(directory, ctx.query.cursor, ctx.query.kind, ctx.query.trash === "true", undefined, ctx.query.query),
+            try: (signal) => listWorkbench(
+              directory, ctx.query.cursor, ctx.query.kind, ctx.query.trash === "true",
+              ctx.query, ctx.query.query, signal, global,
+            ),
             catch: failure,
           })
         }),

@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 
 import type { Configuration } from "electron-builder"
+import { releaseSource, requireWindowsSigner } from "./release-source"
 
 const execFileAsync = promisify(execFile)
 const packageDir = path.dirname(fileURLToPath(import.meta.url))
@@ -16,10 +17,9 @@ const legacyDesktopEntry = path.join(packageDir, "resources", "linux", "stodex-d
 const legacyDesktopEntryFpm = `${legacyDesktopEntry}=/usr/share/applications/stodex-desktop.desktop`
 
 async function signWindows(configuration: { path: string }) {
-  if (process.platform !== "win32") return
-  if (process.env.GITHUB_ACTIONS !== "true") return
-  if (!process.env.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME) return
-  if (process.env.STODEX_DESKTOP_UNSIGNED === "1") return
+  if (unsigned) return
+  if (process.platform !== "win32") throw new Error("Windows release signing requires a Windows host.")
+  requireWindowsSigner(process.env)
 
   await execFileAsync(
     "pwsh",
@@ -56,9 +56,33 @@ const getBase = (appId: string): Configuration => ({
   // https://www.electron.build/docs/linux/
   extraMetadata: {
     desktopName: `${appId}.desktop`,
+    ...(process.env.STODEX_VERSION ? { version: process.env.STODEX_VERSION } : {}),
   },
   files: ["out/**/*", "!out/**/*.map"],
   extraResources: [
+    {
+      from: "../schema/node_modules/chinese-conv",
+      to: "licenses/chinese-conv",
+      filter: ["LICENSE", "LICENSE-tongwen-dict"],
+    },
+    ...(process.platform === "win32" && process.arch === "x64" && process.env.STODEX_DESKTOP_TRANSCRIPTION
+      ? [{
+          from: process.env.STODEX_DESKTOP_TRANSCRIPTION,
+          to: "transcription",
+          filter: ["whisper-cli.exe", "whisper.dll", "ggml.dll", "ggml-cpu.dll", "ggml-base.dll", "ggml-base.bin",
+            "whisper-LICENSE", "whisper.cpp-LICENSE", "ggml-LICENSE"],
+        }]
+      : []),
+    {
+      from: "../stodex/node_modules/@hyzyla/pdfium",
+      to: "licenses/pdfium",
+      filter: ["LICENSE.md", "THIRD_PARTY_NOTICES.md"],
+    },
+    {
+      from: "../stodex/node_modules/music-metadata",
+      to: "licenses/music-metadata",
+      filter: ["LICENSE.txt"],
+    },
     {
       from: `resources/stodex-cli${process.platform === "win32" ? ".exe" : ""}`,
       to: `stodex-cli${process.platform === "win32" ? ".exe" : ""}`,
@@ -91,13 +115,17 @@ const getBase = (appId: string): Configuration => ({
     icon: `resources/icons/icon.png`,
     signtoolOptions: {
       sign: signWindows,
+      ...(!unsigned && process.env.STODEX_WINDOWS_PUBLISHER
+        ? { publisherName: [process.env.STODEX_WINDOWS_PUBLISHER] }
+        : {}),
     },
     target: ["nsis"],
-    verifyUpdateCodeSignature: false,
+    verifyUpdateCodeSignature: !unsigned,
   },
   nsis: {
     oneClick: true,
     perMachine: false,
+    deleteAppDataOnUninstall: false,
   },
   linux: {
     icon: `resources/icons`,
@@ -115,6 +143,7 @@ const getBase = (appId: string): Configuration => ({
 })
 
 function getConfig() {
+  if (process.platform === "win32" && !unsigned) requireWindowsSigner(process.env)
   const appId = APP_IDS[channel]
   const base = getBase(appId)
 
@@ -133,7 +162,7 @@ function getConfig() {
         appId,
         productName: "Stodex Beta",
         protocols: { name: "Stodex Beta", schemes: ["stodex"] },
-        publish: { provider: "github", owner: "tsttkx", repo: "stodex", channel: "beta" },
+        publish: releaseSource(channel),
         rpm: { packageName: "stodex-beta" },
       }
     }
@@ -143,7 +172,7 @@ function getConfig() {
         appId,
         productName: "Stodex",
         protocols: { name: "Stodex", schemes: ["stodex"] },
-        publish: { provider: "github", owner: "tsttkx", repo: "stodex", channel: "latest" },
+        publish: releaseSource(channel),
         deb: { fpm: [legacyDesktopEntryFpm] },
         rpm: { packageName: "stodex", fpm: [legacyDesktopEntryFpm] },
       }

@@ -1,5 +1,7 @@
 import Store from "electron-store"
 import electron from "electron"
+import log from "electron-log/main.js"
+import { openProfileStore } from "./store-recovery"
 import { rmSync } from "node:fs"
 import { join } from "node:path"
 
@@ -16,12 +18,13 @@ export function getStore(name = SETTINGS_STORE) {
   if (!isStoreName(name)) throw new Error("Invalid store name")
   const cached = cache.get(name)
   if (cached) return cached
-  const next = new Store({
+  const cwd = electron.app.getPath("userData")
+  const next = openProfileStore(
+    cwd,
     name,
-    cwd: electron.app.getPath("userData"),
-    fileExtension: "",
-    accessPropertiesByDotNotation: false,
-  })
+    () => new Store({ name, cwd, fileExtension: "", accessPropertiesByDotNotation: false, clearInvalidConfig: false }),
+    (backup) => log.warn("Malformed profile store preserved", { backup }),
+  )
   cache.set(name, next)
   return next
 }

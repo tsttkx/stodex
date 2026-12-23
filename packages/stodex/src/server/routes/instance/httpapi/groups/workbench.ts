@@ -38,6 +38,8 @@ export const WorkbenchApi = HttpApi.make("workbench").add(
           ...WorkspaceRoutingQueryFields,
           cursor: optional(Workbench.ID),
           kind: optional(Workbench.Kind),
+          parentID: optional(Workbench.ID),
+          fileType: optional(Workbench.LibraryFileType),
           trash: optional(Schema.Literal("true")),
           query: optional(Schema.String.check(Schema.isMaxLength(200))),
         }),

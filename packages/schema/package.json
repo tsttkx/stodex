@@ -12,6 +12,7 @@
     "typecheck": "tsgo --noEmit"
   },
   "dependencies": {
+    "chinese-conv": "4.1.1",
     "effect": "catalog:",
     "@stodex-ai/omp": "workspace:*"
   },

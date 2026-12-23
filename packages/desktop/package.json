@@ -4,12 +4,15 @@
   "version": "1.17.15",
   "type": "module",
   "license": "MIT",
-  "homepage": "https://github.com/tsttkx/stodex",
+  "homepage": "https://github.com/tsttkx/tech",
   "author": {
     "name": "Stodex"
   },
   "scripts": {
+    "review:windows": "bun scripts/verify-windows-review.ts",
     "delivery:verify": "bun scripts/local-delivery.ts verify dist/film-release/win-unpacked",
+    "artifacts:preview": "bun scripts/clean-test-artifacts.ts",
+    "artifacts:clean": "bun scripts/clean-test-artifacts.ts --apply",
     "typecheck": "tsgo -b && tsgo -p e2e/tsconfig.json",
     "predev": "bun ./scripts/predev.ts",
     "dev": "electron-vite dev",

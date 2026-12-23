@@ -25,7 +25,7 @@ export const WorkspaceReadTool = Tool.define(
             always: [path.join(WorkbenchTools.itemDirectory(target.directory), "*")],
             metadata: {},
           })
-          const result = yield* Effect.promise(() => WorkbenchTools.read(target, input))
+          const result = yield* Effect.promise(() => WorkbenchTools.read(target, input, global.cache))
           return { title: "Workspace", metadata: {}, output: JSON.stringify(result) }
         }),
     }

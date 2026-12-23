@@ -50,9 +50,16 @@ export const generateSessionTitle = Effect.fn("SessionRunner.generateSessionTitl
   // requests so repairing an old opening title does not name that steering word.
   const prompts = [...history.slice(0, 10), input.text.trim()]
     .filter((text, index, texts) => texts.indexOf(text) === index)
+  const model = yield* input.models.resolveHook(session)
+  // A Responses route may inherit the main turn's effort even with thinking disabled.
+  // Request only an inexpensive level explicitly supported by this model.
+  const effort = model.route.protocol === "openai-responses"
+    ? (["minimal", "low"] as const).find(level => model.compatibility?.thinking?.efforts.includes(level))
+    : undefined
   const response = yield* input.llm.generate(
     LLM.request({
-      model: yield* input.models.resolveHook(session),
+      model,
+      effort,
       querySource: "generate_session_title",
       thinking: { type: "disabled" },
       system: SESSION_TITLE_PROMPT,

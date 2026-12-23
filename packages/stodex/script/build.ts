@@ -21,6 +21,7 @@ const skipInstall = process.argv.includes("--skip-install")
 const sourcemapsFlag = process.argv.includes("--sourcemaps")
 const skipEmbedWebUi = process.argv.includes("--skip-embed-web-ui")
 const desktopFlag = process.argv.includes("--desktop")
+const targetArch = desktopFlag && process.env.STODEX_DESKTOP_ARCH === "arm64" ? "arm64" : process.arch
 
 const createEmbeddedWebUIBundle = async () => {
   console.log(`Building Web UI to embed in the binary`)
@@ -113,7 +114,7 @@ const allTargets: {
 
 const targets = singleFlag
   ? allTargets.filter((item) => {
-      if (item.os !== process.platform || item.arch !== process.arch) {
+      if (item.os !== process.platform || item.arch !== targetArch) {
         return false
       }
 
@@ -192,6 +193,7 @@ for (const item of targets) {
     entrypoints: [
       desktopFlag ? "./src/desktop/entry.ts" : "./src/index.ts",
       ...(desktopFlag ? [] : [workerPath]),
+      "./src/workbench/search-worker.ts",
       "../workflow-engine/src/engine/script-worker.ts",
       "../workflow-engine/src/engine/python-worker.ts",
       "../codemode/src/interpreter/program-worker.ts",
@@ -206,6 +208,7 @@ for (const item of targets) {
       STODEX_MODELS_DEV: generated.modelsData,
       STODEX_WORKER_PATH: JSON.stringify("./worker.ts"),
       STODEX_SCRIPT_WORKER_PATH: JSON.stringify("./script-worker.ts"),
+      STODEX_SEARCH_WORKER_PATH: JSON.stringify("./search-worker.ts"),
       STODEX_PYTHON_WORKER_PATH: JSON.stringify("./python-worker.ts"),
       STODEX_CODEMODE_WORKER_PATH: JSON.stringify("./program-worker.ts"),
       STODEX_CHANNEL: `'${Script.channel}'`,

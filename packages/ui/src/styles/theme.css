@@ -1,7 +1,7 @@
 :root {
   --menu-surface-radius: 14px;
   --menu-item-radius: 8px;
-  --font-family-sans: "Noto Sans SC", "Noto Sans SC Variable", "Noto Sans CJK SC", "Inter", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-family-sans: "Inter", "Noto Sans SC", "Noto Sans SC Variable", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
   --font-family-sans--font-feature-settings: normal;
   --font-family-mono:
     ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;

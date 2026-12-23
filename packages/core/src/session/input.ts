@@ -1,6 +1,6 @@
 export * as SessionInput from "./input"
 
-import { and, asc, desc, eq, isNotNull, isNull, lte, sql } from "drizzle-orm"
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, sql } from "drizzle-orm"
 import { DateTime, Effect, Schema } from "effect"
 import { Admitted, Delivery } from "@stodex-ai/schema/session-input"
 import type { Database } from "../database/database"
@@ -44,6 +44,40 @@ const fromRow = (row: typeof SessionInputTable.$inferSelect): Admitted =>
     ...(row.cancelled_seq === null ? {} : { cancelledSeq: row.cancelled_seq }),
     ...(row.held ? { held: true } : {}),
   })
+
+// Resolve the indexed receipts without reading historical prompt content or
+// replaying the text and tool events between admission and promotion.
+export const receiptSequences = Effect.fn("SessionInput.receiptSequences")(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  ids: readonly SessionMessage.ID[],
+) {
+  const rows = yield* db
+    .select({
+      id: SessionInputTable.id,
+      admitted: SessionInputTable.admitted_seq,
+      promoted: SessionInputTable.promoted_seq,
+      cancelled: SessionInputTable.cancelled_seq,
+    })
+    .from(SessionInputTable)
+    .where(and(eq(SessionInputTable.session_id, sessionID), inArray(SessionInputTable.id, [...ids])))
+    .all()
+    .pipe(Effect.orDie)
+  const sequences = new Set(rows.flatMap(row => [row.admitted, row.promoted, row.cancelled].filter(seq => seq !== null)))
+  // Stop may arrive before the input, leaving only its cancellation event.
+  const remaining = new Set<string>(ids)
+  for (const row of rows) remaining.delete(row.id)
+  if (remaining.size) {
+    const cancellations = yield* db.select({ seq: EventTable.seq }).from(EventTable).where(and(
+      eq(EventTable.aggregate_id, sessionID),
+      eq(EventTable.type, `${SessionEvent.PromptDecided.type}.${SessionEvent.PromptDecided.durable?.version}`),
+      sql`json_extract(${EventTable.data}, '$.decision') = 'cancel'`,
+      inArray(sql<string>`json_extract(${EventTable.data}, '$.messageID')`, [...remaining]),
+    )).all().pipe(Effect.orDie)
+    for (const event of cancellations) sequences.add(event.seq)
+  }
+  return [...sequences]
+})
 
 export const find = Effect.fn("SessionInput.find")(function* (db: DatabaseService, id: SessionMessage.ID) {
   const row = yield* db.select().from(SessionInputTable).where(eq(SessionInputTable.id, id)).get().pipe(Effect.orDie)

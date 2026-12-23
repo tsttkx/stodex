@@ -6,14 +6,14 @@ import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { getCACertificates, setDefaultCACertificates } from "node:tls"
 import type { Event, WebContents } from "electron"
-import { app } from "electron"
+import { app, dialog } from "electron"
 
 import { Cause, Deferred, Effect, Fiber } from "effect"
 import contextMenu from "electron-context-menu"
 
 import type { ServerReadyData } from "../preload/types"
 import { checkAppExists, resolveAppPath } from "./apps"
-import { BACKGROUND_TEST_WINDOW, CHANNEL } from "./constants"
+import { BACKGROUND_TEST_WINDOW, CHANNEL, UPDATER_ENABLED } from "./constants"
 import { registerIpcHandlers, sendDeepLinks, sendMenuCommand } from "./ipc"
 import { forwardInitializationFailure } from "./initialization"
 import { exportDebugLogs, initCrashReporter, initLogging, startNetLog, write as writeLog } from "./logging"
@@ -27,8 +27,10 @@ import {
   spawnLocalServer,
   type SidecarListener,
 } from "./server"
+import { createShutdown } from "./shutdown"
 import { setupAutoUpdater, showUpdaterDialog } from "./updater"
 import {
+  approveSavedWindowClose,
   flushLibraryWindows,
   getLastFocusedWindow,
   registerRendererProtocol,
@@ -42,7 +44,7 @@ import { createWslServersController } from "./wsl/servers"
 import { registerWslIpcHandlers } from "./wsl/ipc"
 import { spawnWslSidecar } from "./wsl/sidecar"
 import { migrate } from "./migrate"
-import { cancelMaterialsMove, localData, moveMaterials, pendingMaterialsMove } from "./material-storage"
+import { localData, materialMoveAtStartup } from "./material-storage"
 import { materialBackupAtStartup } from "./material-backup"
 import { getStore } from "./store"
 import { cleanupStoreFiles } from "./store-cleanup"
@@ -171,13 +173,18 @@ const main = Effect.gen(function* () {
     await killSidecar()
     wslServers.stopAll()
   }
-  const relaunch = () => {
-    setAppQuitting()
-    void stopSidecars().finally(() => {
-      app.relaunch()
-      app.exit(0)
-    })
-  }
+  const shutdown = createShutdown({
+    save: flushLibraryWindows,
+    stop: stopSidecars,
+    quitting: setAppQuitting,
+    complete: (relaunch) => {
+      approveSavedWindowClose()
+      if (relaunch) app.relaunch()
+      app.quit()
+    },
+    failed: (error) => logger.error("desktop shutdown interrupted", error),
+  })
+  const relaunch = () => void shutdown.request(true)
 
   try {
     setDefaultCACertificates([...new Set([...getCACertificates("default"), ...getCACertificates("system")])])
@@ -207,7 +214,7 @@ const main = Effect.gen(function* () {
   app.on("second-instance", (_event: Event, argv: string[]) => {
     const urls = argv.filter((arg: string) => arg.startsWith("stodex://"))
     if (urls.length) {
-      logger.log("deep link received via second-instance", { urls })
+      logger.log("deep link received via second-instance", { count: urls.length })
       emitDeepLinks(urls)
     }
     const win = getLastFocusedWindow()
@@ -219,27 +226,14 @@ const main = Effect.gen(function* () {
 
   app.on("open-url", (event: Event, url: string) => {
     event.preventDefault()
-    logger.log("deep link received via open-url", { url })
+    logger.log("deep link received via open-url")
     emitDeepLinks([url])
   })
 
-  let shutdown: Promise<void> | undefined
-  let shutdownComplete = false
   app.on("before-quit", (event) => {
-    setAppQuitting()
-    if (shutdownComplete) return
+    if (shutdown.complete()) return
     event.preventDefault()
-    shutdown ??= flushLibraryWindows().then(async (saved) => {
-      if (!saved) {
-        shutdown = undefined
-        setAppQuitting(false)
-        return
-      }
-      await stopSidecars().finally(() => {
-        shutdownComplete = true
-        app.quit()
-      })
-    })
+    void shutdown.request()
   })
 
   app.on("will-quit", () => {
@@ -260,10 +254,7 @@ const main = Effect.gen(function* () {
   })
 
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
-    process.on(signal, () => {
-      setAppQuitting()
-      void stopSidecars().finally(() => app.exit(0))
-    })
+    process.on(signal, () => app.quit())
   }
 
   const serverReady = Deferred.makeUnsafe<ServerReadyData, unknown>()
@@ -278,18 +269,17 @@ const main = Effect.gen(function* () {
         logger.log("cleaned scoped store files", { count: result.deleted.length, scanned: result.scanned })
       }),
     ),
-    Effect.catch((error) =>
+    Effect.catchCause((error) =>
       Effect.sync(() => {
-        logger.warn("failed to clean scoped store files", error)
+        logger.warn("failed to clean scoped store files", Cause.pretty(error))
       }),
     ),
   )
   if (!TEST_ONBOARDING) app.setAsDefaultProtocolClient("stodex")
   registerRendererProtocol()
   setDockIcon()
-  const updater = setupAutoUpdater(stopSidecars)
+  const updater = setupAutoUpdater()
   registerIpcHandlers({
-    killSidecar: () => killSidecar(),
     relaunch,
     awaitInitialization: Effect.fnUntraced(
       function* () {
@@ -320,14 +310,20 @@ const main = Effect.gen(function* () {
     recordFatalRendererError: (error) => writeLog("renderer", "fatal renderer error", { ...error }, "error"),
   })
   registerWslIpcHandlers(wslServers)
-  void updater.start()
-  const updateTimer = setInterval(() => void updater.check(), 10 * 60 * 1000)
-  updateTimer.unref()
-  app.once("will-quit", () => clearInterval(updateTimer))
+  if (UPDATER_ENABLED) {
+    const initial = setTimeout(() => void updater.start(), 15_000)
+    const periodic = setInterval(() => void updater.check(), 10 * 60 * 1000)
+    initial.unref()
+    periodic.unref()
+    app.once("will-quit", () => {
+      clearTimeout(initial)
+      clearInterval(periodic)
+    })
+  }
   yield* Effect.promise(() => startNetLog()).pipe(
-    Effect.catch((error) =>
+    Effect.catchCause((error) =>
       Effect.sync(() => {
-        logger.warn("failed to start net log", error)
+        logger.warn("failed to start net log", Cause.pretty(error))
       }),
     ),
   )
@@ -364,17 +360,15 @@ const main = Effect.gen(function* () {
     yield* Effect.promise(() => preferAppEnv(app.getPath("userData")))
 
     yield* Effect.promise(async () => {
-      const data = localData()
-      const move = await pendingMaterialsMove(data)
-      if (!move) return
-      await moveMaterials(data, move)
-      await cancelMaterialsMove(data)
-      getStore().delete("materialsMoveError")
-    }).pipe(Effect.catchCause(cause => Effect.sync(() => {
-      const message = Cause.pretty(cause)
-      getStore().set("materialsMoveError", message)
-      logger.error("personal materials migration failed", message)
-    })))
+      const result = await materialMoveAtStartup(localData())
+      if (!result) return
+      if (!result.error) {
+        getStore().delete("materialsMoveError")
+        return
+      }
+      getStore().set("materialsMoveError", result.error)
+      logger.error("personal materials migration failed", result.error)
+    })
 
     yield* Effect.promise(() => materialBackupAtStartup(localData()))
     ensureLoopbackNoProxy()
@@ -424,4 +418,19 @@ const main = Effect.gen(function* () {
   yield* Fiber.await(loadingTask)
 })
 
-Effect.runFork(main)
+Effect.runFork(
+  main.pipe(
+    Effect.catchCause((cause) => Effect.sync(() => {
+      logger?.error("desktop startup failed", Cause.pretty(cause))
+      if (!TEST_ONBOARDING) {
+        dialog.showErrorBox(
+          "Stodex",
+          app.isReady() && app.getLocale().startsWith("zh")
+            ? "启动失败。请检查磁盘剩余空间和应用数据目录的读写权限，详情请查看启动日志。"
+            : "Startup failed. Check available disk space and access to the app data folder. See the startup log for details.",
+        )
+      }
+      app.quit()
+    })),
+  ),
+)

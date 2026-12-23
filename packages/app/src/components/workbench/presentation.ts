@@ -23,6 +23,27 @@ export function libraryEntryPending(input: {
     !input.selected && !input.folder && !input.preview && !input.error
 }
 
+type LibrarySourceEntry = {
+  id: string
+  kind: string
+  title: string
+  parentID?: string
+  parentTitle?: string
+}
+
+export function librarySourceTitles(loaded: readonly LibrarySourceEntry[], visible: readonly LibrarySourceEntry[]) {
+  const titles = new Map<string, string>()
+  // A search can return children without their parent. Keep names from the
+  // current listing ahead of cached names, and reuse them for local drafts.
+  for (const entries of [loaded, visible]) {
+    for (const entry of entries) {
+      if (entry.parentID && entry.parentTitle) titles.set(entry.parentID, entry.parentTitle)
+      if (entry.kind === "space" || entry.kind === "folder" || entry.kind === "page") titles.set(entry.id, entry.title)
+    }
+  }
+  return titles
+}
+
 export const WorkbenchPresentation = createContext<{
   activity: Accessor<string | undefined>
   mount: (page: WorkbenchPage) => void

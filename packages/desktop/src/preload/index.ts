@@ -15,10 +15,10 @@ const updaterHandler = (_: unknown, state: UpdaterState) => {
 }
 
 const api: ElectronAPI = {
+  appVersion: process.argv.find(arg => arg.startsWith("--stodex-app-version="))?.slice("--stodex-app-version=".length),
   materialsStorage: (action, title) => ipcRenderer.invoke("materials-storage", action, title),
   storageManagement: action => ipcRenderer.invoke("storage-management", action),
   downloadLibraryMedia: url => ipcRenderer.invoke("download-library-media", url),
-  killSidecar: () => ipcRenderer.invoke("kill-sidecar"),
   installCli: () => ipcRenderer.invoke("install-cli"),
   awaitInitialization: () => ipcRenderer.invoke("await-initialization"),
   wslServers: {

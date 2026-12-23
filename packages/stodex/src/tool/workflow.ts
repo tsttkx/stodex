@@ -11,7 +11,7 @@ import { InstanceState } from "@/effect/instance-state"
 import { Session } from "@/session/session"
 import { SessionID } from "@/session/schema"
 import type { DynamicWorkflowHost } from "@/dynamic-workflow/runtime"
-import { TaskTool, type TaskPromptOps } from "./task"
+import type { TaskPromptOps } from "./task"
 import { Tool } from "./tool"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { Permission } from "@/permission"
@@ -24,6 +24,8 @@ import {
 export const WorkflowTool = Tool.define(
   "workflow",
   Effect.gen(function* () {
+    // The HTTP host only needs workflowDefinition. TaskTool loads the coordinator state.
+    const { TaskTool } = yield* Effect.promise(() => import("./task"))
     const taskInfo = yield* TaskTool
     const task = yield* Tool.init(taskInfo)
     const sessions = yield* Session.Service

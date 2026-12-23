@@ -1,7 +1,8 @@
 export * as SessionMemoryMaintenance from "./session-memory-maintenance"
 
 import { dirname, join } from "node:path"
-import { Deferred, Effect, Option, Semaphore } from "effect"
+import { Deferred, Effect, Option, Schedule, Semaphore } from "effect"
+import type { PlatformError } from "effect/PlatformError"
 import { RequestAdmission } from "@stodex-ai/llm/route"
 import { AgentV2 } from "../../agent"
 import { Config } from "../../config"
@@ -159,6 +160,7 @@ export function make(input: {
               }),
             )
             if (generation !== state.generation) return
+            const draftEdits = SessionMemoryPrompt.draftEdits(currentMemory)
             let invalid = false
             const result = yield* SessionFork.run(
               {
@@ -168,7 +170,7 @@ export function make(input: {
                 canUseTool: (tool, value) =>
                   Effect.succeed(
                     tool.name === "edit" && toolPath(value) === path
-                      ? { behavior: "allow" as const, updatedInput: value }
+                      ? { behavior: "allow" as const, updatedInput: draftEdits.prepare(value) }
                       : { behavior: "deny" as const, message: `only edit on ${path} is allowed` },
                   ),
                 permissions: [
@@ -226,19 +228,30 @@ export function make(input: {
               return yield* new SummaryFailedError({
                 message: "Session memory update did not complete all edits; preserving conversation history",
               })
-            const memory = yield* input.fs.readFileString(path).pipe(Effect.orDie)
+            const draft = yield* input.fs.readFileString(path).pipe(Effect.orDie)
+            const memory = draftEdits.finish(draft)
+            if (memory === undefined)
+              return yield* new SummaryFailedError({ message: "Session memory template edit is ambiguous" })
             if (!memory.trim() || (yield* Effect.promise(() => SessionMemoryPrompt.empty(memory, input.global.config))))
               return yield* new SummaryFailedError({ message: "Session memory update produced no summary" })
-            yield* state.publication.withPermit(
-              Effect.gen(function* () {
-                if (generation !== state.generation) return
-                yield* input.fs.rename(path, destination).pipe(Effect.orDie)
-                state.memory = memory
-                state.tokensAtLastExtraction = tokens
-                state.lastMemoryMessageID = current.messages.at(-1)?.id
-                state.lastSummarizedMessageID = current.messages.at(-1)?.id
-              }).pipe(Effect.uninterruptible),
-            )
+            if (memory !== draft) yield* input.fs.writeFileString(path, memory).pipe(Effect.orDie)
+            yield* state.publication
+              .withPermit(
+                Effect.gen(function* () {
+                  if (generation !== state.generation) return
+                  yield* input.fs.rename(path, destination)
+                  state.memory = memory
+                  state.tokensAtLastExtraction = tokens
+                  state.lastMemoryMessageID = current.messages.at(-1)?.id
+                  state.lastSummarizedMessageID = current.messages.at(-1)?.id
+                }).pipe(Effect.uninterruptible),
+              )
+              .pipe(
+                // Windows readers can block replacement briefly. Release the permit while
+                // waiting so a reset can invalidate this draft before the next attempt.
+                Effect.retry({ times: 5, schedule: Schedule.exponential("20 millis"), while: lockedSummary }),
+                Effect.orDie,
+              )
           }),
         () => input.fs.remove(path, { force: true }).pipe(Effect.ignore),
       )
@@ -351,6 +364,17 @@ export function make(input: {
         )
       }),
   }
+}
+
+function lockedSummary(error: PlatformError) {
+  const cause = error.reason.cause
+  return (
+    process.platform === "win32" &&
+    typeof cause === "object" &&
+    cause !== null &&
+    "code" in cause &&
+    ["EPERM", "EACCES", "EBUSY"].includes(String(cause.code))
+  )
 }
 
 function toolPath(input: unknown) {

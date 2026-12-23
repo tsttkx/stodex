@@ -18,6 +18,7 @@ export function spawnServerProcess(input: {
     stdio: ["pipe", "pipe", "pipe"],
   })
   const exit = Promise.withResolvers<number>()
+  const startup = new AbortController()
   let exited = false
   let healthy = false
   let failure: Error | undefined
@@ -25,6 +26,7 @@ export function spawnServerProcess(input: {
   const finish = (code: number) => {
     if (exited) return
     exited = true
+    startup.abort()
     input.onExit?.(code)
     exit.resolve(code)
   }
@@ -40,6 +42,7 @@ export function spawnServerProcess(input: {
   const stop = () => {
     if (stopping) return stopping
     if (exited) return Promise.resolve()
+    startup.abort()
     child.stdin.end()
     stopping = new Promise<void>((resolve) => {
       const timeout = setTimeout(() => {
@@ -66,16 +69,16 @@ export function spawnServerProcess(input: {
   })
   const ready = async () => {
     const deadline = Date.now() + 60000
-    while (!exited && Date.now() < deadline) {
-      const available = await checkHealth(input.url, input.password)
-      if (exited) return gone
+    while (!exited && !startup.signal.aborted && Date.now() < deadline) {
+      const available = await checkHealth(input.url, input.password, startup.signal)
+      if (exited || startup.signal.aborted) return gone
       if (available) {
         healthy = true
         return
       }
       await new Promise((resolve) => setTimeout(resolve, 100))
     }
-    if (exited) return gone
+    if (exited || startup.signal.aborted) return gone
     throw new Error("Sidecar did not become healthy within 60000ms")
   }
   const wait = Promise.race([ready(), gone]).catch((error) => {
@@ -85,11 +88,24 @@ export function spawnServerProcess(input: {
   return { pid: child.pid, listener: { stop }, health: { wait } }
 }
 
-export async function checkHealth(url: string, password?: string | null): Promise<boolean> {
-  if (!URL.canParse(url)) return false
+export async function checkHealth(url: string, password?: string | null, cancel?: AbortSignal): Promise<boolean> {
+  if (!URL.canParse("/global/health", url)) return false
+  const target = new URL("/global/health", url)
+  if (target.protocol !== "http:" || target.hostname !== "127.0.0.1" || target.username || target.password) return false
   const headers = new Headers()
   if (password) headers.set("authorization", `Basic ${Buffer.from(`stodex:${password}`).toString("base64")}`)
-  return fetch(new URL("/global/health", url), { headers, signal: AbortSignal.timeout(3000) })
-    .then((response) => response.ok)
+  // A busy port can return a successful HTML page or a redirect while the
+  // owned service is still starting. Neither is the authenticated health API.
+  const timeout = AbortSignal.timeout(3000)
+  const signal = cancel ? AbortSignal.any([cancel, timeout]) : timeout
+  return fetch(target, { headers, signal, redirect: "error" })
+    .then(async (response) => {
+      if (!response.ok || !response.headers.get("content-type")?.toLowerCase().includes("application/json")) {
+        await response.body?.cancel()
+        return false
+      }
+      const data: unknown = await response.json()
+      return !!data && typeof data === "object" && "healthy" in data && data.healthy === true
+    })
     .catch(() => false)
 }

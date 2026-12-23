@@ -44,10 +44,10 @@ export type FatalRendererError = {
 }
 
 export type ElectronAPI = {
+  readonly appVersion?: string
   storageManagement: StorageManagement
   downloadLibraryMedia: (url: string) => Promise<void>
   materialsStorage: (action: "status" | "choose" | "cancel", title?: string) => Promise<{ directory: string; pending?: string; error?: string }>
-  killSidecar: () => Promise<void>
   installCli: () => Promise<string>
   awaitInitialization: () => Promise<ServerReadyData>
   wslServers: WslServersAPI

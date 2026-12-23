@@ -16,6 +16,7 @@ import { getStore, removeStoreFileIfEmpty } from "./store"
 import { personalMaterialsRoot } from "@stodex-ai/core/personal-materials"
 import { cancelMaterialsMove, localData, pendingMaterialsMove, scheduleMaterialsMove } from "./material-storage"
 import { getPinchZoomEnabled, getWindowID, isTrustedRendererEvent, setPinchZoomEnabled, setTitlebar } from "./windows"
+import { requestUpdateInstall } from "./updater"
 import type { UpdaterController } from "./updater-controller"
 import { createUpdaterSubscriptions } from "./updater-subscriptions"
 
@@ -27,7 +28,6 @@ const pickerFilters = (ext?: string[]) => {
 const pickedFiles = createPickedFileAuthorizations()
 
 type Deps = {
-  killSidecar: () => Promise<void> | void
   relaunch: () => void
   awaitInitialization: () => Promise<ServerReadyData>
   consumeInitialDeepLinks: (sender: WebContents) => Promise<string[]> | string[]
@@ -47,11 +47,23 @@ type Deps = {
   recordFatalRendererError: (error: FatalRendererError) => Promise<void> | void
 }
 
+export function handleRenderer<A extends unknown[]>(channel: string, run: (event: IpcMainInvokeEvent, ...args: A) => unknown) {
+  ipcMain.handle(channel, (event, ...args: A) => {
+    if (!isTrustedRendererEvent(event)) throw new Error("This operation requires the Stodex main window")
+    return run(event, ...args)
+  })
+}
+
+function listen<A extends unknown[]>(channel: string, run: (event: IpcMainEvent, ...args: A) => void) {
+  ipcMain.on(channel, (event, ...args: A) => {
+    if (isTrustedRendererEvent(event)) run(event, ...args)
+  })
+}
+
 export function registerIpcHandlers(deps: Deps) {
   const updaterSubscriptions = createUpdaterSubscriptions()
   app.once("will-quit", updaterSubscriptions.clear)
-  ipcMain.handle("download-library-media", async (event, input: string) => {
-    if (!isTrustedRendererEvent(event)) throw new Error("Untrusted download request")
+  handleRenderer("download-library-media", async (event, input: string) => {
     const server = await deps.awaitInitialization()
     const configured = await deps.getDefaultServerUrl()
     const origins = [new URL(server.url).origin, ...(configured && /^https?:\/\//.test(configured) ? [new URL(configured).origin] : [])]
@@ -62,8 +74,7 @@ export function registerIpcHandlers(deps: Deps) {
     event.sender.downloadURL(url.href)
   })
 
-  ipcMain.handle("storage-management", async (event, action: string) => {
-    if (!isTrustedRendererEvent(event)) throw new Error("Untrusted settings window")
+  handleRenderer("storage-management", async (event, action: string) => {
     if (!["scan", "clean-logs", "backup", "restore", "cancel-backup"].includes(action)) throw new Error("Unknown storage operation")
     await deps.awaitInitialization()
     const owner = BrowserWindow.fromWebContents(event.sender)
@@ -95,8 +106,7 @@ export function registerIpcHandlers(deps: Deps) {
     return { ...(await inspectStorage(data, profile)).report, deletedBytes, backup: await pendingMaterialBackup(data), message: result?.message }
   })
 
-  ipcMain.handle("materials-storage", async (event, action: "status" | "choose" | "cancel", title?: string) => {
-    if (!isTrustedRendererEvent(event)) throw new Error("Untrusted settings window")
+  handleRenderer("materials-storage", async (event, action: "status" | "choose" | "cancel", title?: string) => {
     await deps.awaitInitialization()
     const data = localData()
     if (action === "choose") {
@@ -117,25 +127,24 @@ export function registerIpcHandlers(deps: Deps) {
       error: getStore().get("materialsMoveError") }
   })
 
-  ipcMain.handle("kill-sidecar", () => deps.killSidecar())
-  ipcMain.handle("await-initialization", () => deps.awaitInitialization())
-  ipcMain.handle("consume-initial-deep-links", (event) => isTrustedRendererEvent(event) ? deps.consumeInitialDeepLinks(event.sender) : [])
-  ipcMain.handle("get-default-server-url", () => deps.getDefaultServerUrl())
-  ipcMain.handle("set-default-server-url", (_event: IpcMainInvokeEvent, url: string | null) =>
+  handleRenderer("await-initialization", () => deps.awaitInitialization())
+  handleRenderer("consume-initial-deep-links", (event) => deps.consumeInitialDeepLinks(event.sender))
+  handleRenderer("get-default-server-url", () => deps.getDefaultServerUrl())
+  handleRenderer("set-default-server-url", (_event: IpcMainInvokeEvent, url: string | null) =>
     deps.setDefaultServerUrl(url),
   )
-  ipcMain.handle("is-first-launch-onboarding-pending", () => deps.isFirstLaunchOnboardingPending())
-  ipcMain.handle("finish-first-launch-onboarding", (_event: IpcMainInvokeEvent, createDefaultProject: boolean) =>
+  handleRenderer("is-first-launch-onboarding-pending", () => deps.isFirstLaunchOnboardingPending())
+  handleRenderer("finish-first-launch-onboarding", (_event: IpcMainInvokeEvent, createDefaultProject: boolean) =>
     deps.finishFirstLaunchOnboarding(createDefaultProject),
   )
-  ipcMain.handle("get-display-backend", () => deps.getDisplayBackend())
-  ipcMain.handle("set-display-backend", (_event: IpcMainInvokeEvent, backend: string | null) =>
+  handleRenderer("get-display-backend", () => deps.getDisplayBackend())
+  handleRenderer("set-display-backend", (_event: IpcMainInvokeEvent, backend: string | null) =>
     deps.setDisplayBackend(backend),
   )
-  ipcMain.handle("parse-markdown", (_event: IpcMainInvokeEvent, markdown: string) => deps.parseMarkdown(markdown))
-  ipcMain.handle("check-app-exists", (_event: IpcMainInvokeEvent, appName: string) => deps.checkAppExists(appName))
-  ipcMain.handle("resolve-app-path", (_event: IpcMainInvokeEvent, appName: string) => deps.resolveAppPath(appName))
-  ipcMain.handle("updater-subscribe", (event) => {
+  handleRenderer("parse-markdown", (_event: IpcMainInvokeEvent, markdown: string) => deps.parseMarkdown(markdown))
+  handleRenderer("check-app-exists", (_event: IpcMainInvokeEvent, appName: string) => deps.checkAppExists(appName))
+  handleRenderer("resolve-app-path", (_event: IpcMainInvokeEvent, appName: string) => deps.resolveAppPath(appName))
+  handleRenderer("updater-subscribe", (event) => {
     const id = event.sender.id
     updaterSubscriptions.set(
       id,
@@ -146,15 +155,15 @@ export function registerIpcHandlers(deps: Deps) {
     )
     event.sender.once("destroyed", () => updaterSubscriptions.delete(id))
   })
-  ipcMain.handle("updater-unsubscribe", (event) => updaterSubscriptions.delete(event.sender.id))
-  ipcMain.handle("updater-check", () => deps.updater.check())
-  ipcMain.handle("updater-install", () => deps.updater.install())
-  ipcMain.handle("set-background-color", (_event: IpcMainInvokeEvent, color: string) => deps.setBackgroundColor(color))
-  ipcMain.handle("export-debug-logs", () => deps.exportDebugLogs())
-  ipcMain.handle("record-fatal-renderer-error", (_event: IpcMainInvokeEvent, error: FatalRendererError) =>
+  handleRenderer("updater-unsubscribe", (event) => updaterSubscriptions.delete(event.sender.id))
+  handleRenderer("updater-check", () => deps.updater.check())
+  handleRenderer("updater-install", () => requestUpdateInstall(deps.updater))
+  handleRenderer("set-background-color", (_event: IpcMainInvokeEvent, color: string) => deps.setBackgroundColor(color))
+  handleRenderer("export-debug-logs", () => deps.exportDebugLogs())
+  handleRenderer("record-fatal-renderer-error", (_event: IpcMainInvokeEvent, error: FatalRendererError) =>
     deps.recordFatalRendererError(error),
   )
-  ipcMain.handle("store-get", (_event: IpcMainInvokeEvent, name: string, key: string) => {
+  handleRenderer("store-get", (_event: IpcMainInvokeEvent, name: string, key: string) => {
     try {
       const store = getStore(name)
       const value = store.get(key)
@@ -164,27 +173,27 @@ export function registerIpcHandlers(deps: Deps) {
       return null
     }
   })
-  ipcMain.handle("store-set", (_event: IpcMainInvokeEvent, name: string, key: string, value: string) => {
+  handleRenderer("store-set", (_event: IpcMainInvokeEvent, name: string, key: string, value: string) => {
     getStore(name).set(key, value)
   })
-  ipcMain.handle("store-delete", (_event: IpcMainInvokeEvent, name: string, key: string) => {
+  handleRenderer("store-delete", (_event: IpcMainInvokeEvent, name: string, key: string) => {
     getStore(name).delete(key)
     removeStoreFileIfEmpty(name)
   })
-  ipcMain.handle("store-clear", (_event: IpcMainInvokeEvent, name: string) => {
+  handleRenderer("store-clear", (_event: IpcMainInvokeEvent, name: string) => {
     getStore(name).clear()
     removeStoreFileIfEmpty(name)
   })
-  ipcMain.handle("store-keys", (_event: IpcMainInvokeEvent, name: string) => {
+  handleRenderer("store-keys", (_event: IpcMainInvokeEvent, name: string) => {
     const store = getStore(name)
     return Object.keys(store.store)
   })
-  ipcMain.handle("store-length", (_event: IpcMainInvokeEvent, name: string) => {
+  handleRenderer("store-length", (_event: IpcMainInvokeEvent, name: string) => {
     const store = getStore(name)
     return Object.keys(store.store).length
   })
 
-  ipcMain.handle(
+  handleRenderer(
     "open-directory-picker",
     async (_event: IpcMainInvokeEvent, opts?: { multiple?: boolean; title?: string; defaultPath?: string }) => {
       const result = await dialog.showOpenDialog({
@@ -197,7 +206,7 @@ export function registerIpcHandlers(deps: Deps) {
     },
   )
 
-  ipcMain.handle(
+  handleRenderer(
     "open-file-picker",
     async (
       event: IpcMainInvokeEvent,
@@ -223,15 +232,15 @@ export function registerIpcHandlers(deps: Deps) {
     },
   )
 
-  ipcMain.handle("read-picked-file", async (event: IpcMainInvokeEvent, token: string, filePath: string) => {
+  handleRenderer("read-picked-file", async (event: IpcMainInvokeEvent, token: string, filePath: string) => {
     return pickedFiles.read(event.sender.id, token, filePath)
   })
 
-  ipcMain.handle("release-picked-files", (event: IpcMainInvokeEvent, token: string) => {
+  handleRenderer("release-picked-files", (event: IpcMainInvokeEvent, token: string) => {
     pickedFiles.release(event.sender.id, token)
   })
 
-  ipcMain.handle(
+  handleRenderer(
     "save-file-picker",
     async (_event: IpcMainInvokeEvent, opts?: { title?: string; defaultPath?: string }) => {
       const result = await dialog.showSaveDialog({
@@ -243,11 +252,14 @@ export function registerIpcHandlers(deps: Deps) {
     },
   )
 
-  ipcMain.on("open-link", (_event: IpcMainEvent, url: string) => {
-    void shell.openExternal(url)
+  listen("open-link", (_event: IpcMainEvent, url: string) => {
+    if (!URL.canParse(url)) return
+    const target = new URL(url)
+    if (!["https:", "http:", "mailto:"].includes(target.protocol) || target.username || target.password) return
+    void shell.openExternal(target.href).catch(() => undefined)
   })
 
-  ipcMain.handle("open-path", async (_event: IpcMainInvokeEvent, path: string, app?: string) => {
+  handleRenderer("open-path", async (_event: IpcMainInvokeEvent, path: string, app?: string) => {
     if (!app) return shell.openPath(path)
     await new Promise<void>((resolve, reject) => {
       const [cmd, args] =
@@ -256,7 +268,7 @@ export function registerIpcHandlers(deps: Deps) {
     })
   })
 
-  ipcMain.handle("read-clipboard-image", () => {
+  handleRenderer("read-clipboard-image", () => {
     const image = clipboard.readImage()
     if (image.isEmpty()) return null
     const buffer = Uint8Array.from(image.toPNG()).buffer
@@ -264,20 +276,19 @@ export function registerIpcHandlers(deps: Deps) {
     return { buffer, width: size.width, height: size.height }
   })
 
-  ipcMain.handle("write-clipboard-text", (event, text: unknown) => {
-    if (!isTrustedRendererEvent(event)) throw new Error("Clipboard access requires the Stodex main window")
+  handleRenderer("write-clipboard-text", (event, text: unknown) => {
     if (typeof text !== "string") throw new TypeError("Clipboard text must be a string")
     clipboard.writeText(text)
     if (clipboard.readText() !== text) throw new Error("The system clipboard did not accept the text")
   })
 
-  ipcMain.on("show-notification", (_event: IpcMainEvent, title: string, body?: string) => {
+  listen("show-notification", (_event: IpcMainEvent, title: string, body?: string) => {
     new Notification({ title, body }).show()
   })
 
-  ipcMain.handle("get-window-count", () => BrowserWindow.getAllWindows().length)
+  handleRenderer("get-window-count", () => BrowserWindow.getAllWindows().length)
 
-  ipcMain.handle("get-window-id", (event: IpcMainInvokeEvent) => {
+  handleRenderer("get-window-id", (event: IpcMainInvokeEvent) => {
     const win = BrowserWindow.fromWebContents(event.sender)
     if (!win) throw new Error("Window not found")
     const id = getWindowID(win)
@@ -285,43 +296,43 @@ export function registerIpcHandlers(deps: Deps) {
     return id
   })
 
-  ipcMain.handle("get-window-focused", (event: IpcMainInvokeEvent) => {
+  handleRenderer("get-window-focused", (event: IpcMainInvokeEvent) => {
     const win = BrowserWindow.fromWebContents(event.sender)
     return win?.isFocused() ?? false
   })
 
-  ipcMain.handle("get-window-fullscreen", (event: IpcMainInvokeEvent) =>
+  handleRenderer("get-window-fullscreen", (event: IpcMainInvokeEvent) =>
     BrowserWindow.fromWebContents(event.sender)?.isFullScreen() ?? false,
   )
 
-  ipcMain.handle("set-window-focus", (event: IpcMainInvokeEvent) => {
+  handleRenderer("set-window-focus", (event: IpcMainInvokeEvent) => {
     const win = BrowserWindow.fromWebContents(event.sender)
     win?.focus()
   })
 
-  ipcMain.handle("show-window", (event: IpcMainInvokeEvent) => {
+  handleRenderer("show-window", (event: IpcMainInvokeEvent) => {
     const win = BrowserWindow.fromWebContents(event.sender)
     win?.show()
   })
 
-  ipcMain.on("relaunch", () => {
+  listen("relaunch", () => {
     deps.relaunch()
   })
 
-  ipcMain.handle("get-zoom-factor", (event: IpcMainInvokeEvent) => event.sender.getZoomFactor())
-  ipcMain.handle("set-zoom-factor", (event: IpcMainInvokeEvent, factor: number) => {
+  handleRenderer("get-zoom-factor", (event: IpcMainInvokeEvent) => event.sender.getZoomFactor())
+  handleRenderer("set-zoom-factor", (event: IpcMainInvokeEvent, factor: number) => {
     event.sender.setZoomFactor(factor)
   })
-  ipcMain.handle("get-pinch-zoom-enabled", () => getPinchZoomEnabled())
-  ipcMain.handle("set-pinch-zoom-enabled", (_event: IpcMainInvokeEvent, enabled: boolean) => {
+  handleRenderer("get-pinch-zoom-enabled", () => getPinchZoomEnabled())
+  handleRenderer("set-pinch-zoom-enabled", (_event: IpcMainInvokeEvent, enabled: boolean) => {
     setPinchZoomEnabled(enabled)
   })
-  ipcMain.handle("set-titlebar", (event: IpcMainInvokeEvent, theme: TitlebarTheme) => {
+  handleRenderer("set-titlebar", (event: IpcMainInvokeEvent, theme: TitlebarTheme) => {
     const win = BrowserWindow.fromWebContents(event.sender)
     if (!win) return
     setTitlebar(win, theme)
   })
-  ipcMain.handle("run-desktop-menu-action", (event: IpcMainInvokeEvent, action: DesktopMenuAction) => {
+  handleRenderer("run-desktop-menu-action", (event: IpcMainInvokeEvent, action: DesktopMenuAction) => {
     runDesktopMenuAction(BrowserWindow.fromWebContents(event.sender), action, {
       checkForUpdates: () => void deps.showUpdater(),
       relaunch: deps.relaunch,

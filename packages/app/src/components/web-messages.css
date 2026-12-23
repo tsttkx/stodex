@@ -9,11 +9,11 @@ body[data-web-layout],
 }
 
 [data-component="web-layout"] :is([data-component="session-timeline"], .web-subagent-detail) {
-  --font-family-mono: Menlo, Monaco, Consolas, "Courier New", monospace;
+  --font-family-mono: var(--web-code-font, "JetBrainsMono Nerd Font Mono", Menlo, Consolas, var(--font-family-sans));
   --web-chat-body: light-dark(#292a2d, #e4e4e7);
   --web-chat-muted: light-dark(#70747a, #a1a1aa);
   --web-chat-subtle: light-dark(#8e949f, #8e8e93);
-  --web-output-code-size: calc(var(--web-message-font-size, 14px) - 2px);
+  --web-output-code-size: calc(var(--web-message-font-size, 15px) - 2px);
   --web-output-label-size: calc(var(--web-message-font-size, 14px) - 1px);
   --web-output-background: light-dark(#f3f4f4, #242426);
   --web-output-radius: 9px;
@@ -58,6 +58,14 @@ body[data-web-layout],
   .web-assistant-row[data-timeline-row="Process"] {
     padding-top: 12px;
   }
+  /* The first reply can be a tool, text or the waiting row. Keep the same
+     minimum only next to the user bubble, never between successive tools. */
+  [data-timeline-key^="user-message:"] + [data-timeline-key] .web-assistant-row[data-timeline-row="Thinking"] {
+    display: flow-root;
+  }
+  [data-timeline-key^="user-message:"] + [data-timeline-key] .web-assistant-row:is([data-timeline-row="Thinking"], [data-timeline-row="Process"]) {
+    min-height: calc(12px + var(--web-message-font-size, 15px) * 1.65 + 40px);
+  }
   [data-slot="session-turn-thinking"] {
     margin-top: 8px;
     /* Match the completed action row so finishing a reply keeps its position. */
@@ -82,7 +90,7 @@ body[data-web-layout],
   }
 
   [data-component="user-message"] {
-    font-size: var(--web-message-font-size, 14px);
+    font-size: var(--web-message-font-size, 15px);
     line-height: 1.65;
     [data-slot="user-message-body"] {
       max-width: 70%;
@@ -194,7 +202,7 @@ body[data-web-layout],
   [data-component="markdown"] {
     color: var(--web-chat-body);
     font-family: var(--font-family-sans);
-    font-size: var(--web-message-font-size, 14px);
+    font-size: var(--web-message-font-size, 15px);
     font-weight: 400;
     line-height: 1.65;
     letter-spacing: 0;
@@ -236,7 +244,7 @@ body[data-web-layout],
     h6 {
       color: var(--web-chat-body);
       font-family: inherit;
-      font-size: calc(var(--web-message-font-size, 14px) + 2px);
+      font-size: calc(var(--web-message-font-size, 15px) + 2px);
       letter-spacing: 0;
       margin: 24px 0 8px;
       font-weight: 600;
@@ -268,6 +276,10 @@ body[data-web-layout],
     pre {
       font-family: var(--font-family-mono);
       line-height: 1.6;
+    }
+    /* Keep source operators like != and == distinct from mathematical symbols. */
+    code {
+      font-variant-ligatures: none;
     }
     a {
       color: light-dark(#245bc4, #8ab4f8);
@@ -304,7 +316,7 @@ body[data-web-layout],
       display: table;
       width: 100%;
       margin: 0;
-      font-size: calc(var(--web-message-font-size, 14px) - 1px);
+      font-size: calc(var(--web-message-font-size, 15px) - 1px);
       line-height: 1.65;
       /* Preserve the columns' intrinsic word widths so wide tables scroll
          inside their existing viewport instead of breaking every character. */
@@ -978,6 +990,30 @@ body[data-web-layout],
       grid-template-rows: 1fr;
     }
   }
+  &[data-component="session-timeline"] {
+    .assistant-process-steps-outer,
+    :is([data-component="web-tool-step"], .web-tool-step, .web-context-group, .assistant-process-thinking, .web-image-activity)
+      > [data-component="disclosure-panel"] {
+      /* A bare 0fr track still has an automatic minimum. The max-content
+         scroller would keep the whole group open until unmount. */
+      grid-template-rows: minmax(0, 0fr);
+      overflow: clip;
+      opacity: 0;
+      &.expanded,
+      &[data-expanded="true"] {
+        grid-template-rows: minmax(0, 1fr);
+        opacity: 1;
+      }
+      /* Clip only the outer grid. Stretching the inner clip into the
+         fractional track cuts the visible detail twice during collapse. */
+      > [data-slot="disclosure-clip"] {
+        align-self: start;
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        transition: grid-template-rows 180ms cubic-bezier(.4, 0, .35, 1), opacity 180ms ease-in-out;
+      }
+    }
+  }
   .assistant-process-steps {
     display: flex;
     align-self: start;
@@ -995,6 +1031,12 @@ body[data-web-layout],
     scrollbar-gutter: stable;
     overscroll-behavior: contain auto;
     padding-inline-end: 12px;
+    /* Chromium anchors each scroll box independently. Moving the timeline
+       over fractional pixels must not scroll the list or a nested result. */
+    &,
+    [data-scrollable] {
+      overflow-anchor: none;
+    }
   }
   :is(.assistant-process-steps, .web-shell-detail [data-slot="bash-scroll"],
       .web-tool-detail [data-component="tool-output"], .web-tool-detail pre,
@@ -1192,16 +1234,18 @@ body[data-web-layout],
     }
   }
   .web-edit-diff-scroll {
+    --web-edit-line-height: max(24px, calc(var(--web-output-code-size) * 1.6667));
     --web-diff-mix-light: 88%;
     --web-diff-mix-dark: 80%;
     --web-diff-gutter-mix-light: 91%;
     --web-diff-gutter-mix-dark: 85%;
+    min-height: min(240px, calc(var(--web-edit-rows, 0) * var(--web-edit-line-height)));
     max-height: 240px;
     overflow: auto;
     overscroll-behavior: contain auto;
     diffs-container {
       --diffs-font-size: var(--web-output-code-size);
-      --diffs-line-height: max(24px, calc(var(--web-output-code-size) * 1.6667));
+      --diffs-line-height: var(--web-edit-line-height);
     }
   }
   .web-shell-detail {

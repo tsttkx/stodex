@@ -1,10 +1,12 @@
 export * as MediaModels from "./media-models"
 
 import { randomUUID } from "node:crypto"
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { Schema } from "effect"
 import { Flock } from "@stodex-ai/core/util/flock"
+import type { Global } from "@stodex-ai/core/global"
+import { personalPluginId } from "@stodex-ai/core/plugin/marketplace"
 
 export const Task = Schema.Literals(["video", "transcription", "speech"])
 const fields = {
@@ -32,6 +34,60 @@ const Document = Schema.Struct({ video: Schema.optional(Stored), transcription: 
 const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Document))
 const initial = { mode: "local" as const, baseURL: "", model: "", voice: "" }
 export const file = (data: string) => path.join(data, "media-models.json")
+
+// Installed versions of Video Agent Kit read an absolute model path from a
+// profile and resolve whisper-cli on PATH. Keep that fallback local to this
+// child process. Do not install into the user's PATH or overwrite preferences.
+export async function localTranscription(
+  paths: Pick<Global.Interface, "home" | "data" | "cache">,
+  script: string,
+  executable = process.execPath,
+) {
+  if (path.basename(executable).toLowerCase() !== "stodex-cli.exe" || !path.isAbsolute(script)) return
+  const folder = path.resolve(path.dirname(script), "../..")
+  const id = personalPluginId(paths.data, folder)
+  if (!id || !/^stodex-video-agent-kit-[a-f0-9]{16}$/.test(id)) return
+  if (!/^source\/mcp\/(video_edit|runtime)\.py$/.test(path.relative(folder, script).replaceAll("\\", "/"))) return
+  const runtime = path.join(path.dirname(executable), "transcription")
+  const model = path.join(runtime, "ggml-base.bin")
+  const missing = (error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error
+  }
+  if (await lstat(file(paths.data)).catch(missing)) return
+  if (!(await lstat(runtime).catch(missing))?.isDirectory()) return
+  for (const name of ["whisper-cli.exe", "whisper.dll", "ggml.dll", "ggml-base.dll", "ggml-cpu.dll", "ggml-base.bin"]) {
+    const info = await lstat(path.join(runtime, name)).catch(missing)
+    if (!info?.isFile() || !info.size) return
+  }
+  const local = await readFile(path.join(paths.home, ".stodex/video-agent-kit.json"), "utf8").catch(missing)
+  if (local !== undefined) {
+    const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+      whisper_cli: Schema.optional(Schema.String),
+      whisper_models: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+    })))
+    const settings = decode(local)
+    if (settings.whisper_cli || settings.whisper_models?.small) return
+  }
+  const profile = path.join(paths.cache, "transcription-" + Bun.hash(model) + ".json")
+  const content = JSON.stringify({ transcription: { ...initial, model }, speech: initial })
+  // Only the bundled defaults go here. Never copy a user's API credentials.
+  await mkdir(paths.cache, { recursive: true, mode: 0o700 })
+  const temporary = profile + "." + randomUUID() + ".tmp"
+  await writeFile(temporary, content, { flag: "wx", mode: 0o600 })
+  await rename(temporary, profile).finally(() => rm(temporary, { force: true }))
+  return { runtime, profile }
+}
+
+export function configureTranscription(env: Record<string, string>, speech: { runtime: string; profile: string }) {
+  // The MCP stdio transport adds its own uppercase PATH before merging this
+  // environment. Windows may pick that value over a separately supplied Path.
+  const keys = Object.keys(env).filter(key => key.toUpperCase() === "PATH")
+  const search = keys.map(key => env[key]).at(-1)
+  for (const key of keys) delete env[key]
+  env.PATH = search ? speech.runtime + path.delimiter + search : speech.runtime
+  env.STODEX_MEDIA_MODELS = speech.profile
+  env.NoDefaultCurrentDirectoryInExePath = "1"
+}
 
 async function read(data: string): Promise<typeof Document.Type> {
   const raw = await readFile(file(data), "utf8").catch((e: NodeJS.ErrnoException) => {

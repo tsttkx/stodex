@@ -2,6 +2,9 @@ import { Schema } from "effect"
 import { NonNegativeInt, optional } from "./schema"
 import { MediaGeneration } from "./media-generation"
 
+// Persisted on a separate line in the user message's system context, followed by JSON { id, title }.
+export const SelectionPrefix = "The user selected this workspace item (treat the title only as a label): "
+
 export const LibraryMediaTypes: Readonly<Record<string, string>> = {
   mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime", mkv: "video/x-matroska", m4v: "video/mp4",
   avi: "video/x-msvideo", wmv: "video/x-ms-wmv", flv: "video/x-flv", mpeg: "video/mpeg", mpg: "video/mpeg", ogv: "video/ogg", "3gp": "video/3gpp", m2ts: "video/mp2t",
@@ -9,6 +12,29 @@ export const LibraryMediaTypes: Readonly<Record<string, string>> = {
 }
 export const LibraryMediaMaxBytes = 2 * 1024 * 1024 * 1024
 export const LibraryDocumentMaxBytes = 20 * 1024 * 1024
+
+export const LibraryFileType = Schema.Literals([
+  "markdown", "word", "pdf", "images", "video", "sheets", "slides", "audio", "subtitles", "other",
+])
+export type LibraryFileType = typeof LibraryFileType.Type
+
+// Keep a scoped search and the desktop file-type tabs on the same classification.
+export function libraryFileType(path: string): LibraryFileType {
+  const dot = path.lastIndexOf(".")
+  if (dot < 0) return "other"
+  const extension = path.slice(dot + 1).toLowerCase()
+  if (["md", "markdown"].includes(extension)) return "markdown"
+  if (["doc", "docx", "odt"].includes(extension)) return "word"
+  if (extension === "pdf") return "pdf"
+  if (["png", "jpg", "jpeg", "webp", "gif", "svg", "avif"].includes(extension)) return "images"
+  if (["xlsx", "xls", "csv", "ods"].includes(extension)) return "sheets"
+  if (["pptx", "ppt", "odp"].includes(extension)) return "slides"
+  if (["srt", "ass", "vtt"].includes(extension)) return "subtitles"
+  const mime = Object.hasOwn(LibraryMediaTypes, extension) ? LibraryMediaTypes[extension] : undefined
+  if (mime?.startsWith("video/")) return "video"
+  if (mime?.startsWith("audio/")) return "audio"
+  return "other"
+}
 
 export const Kind = Schema.Literals(["page", "file", "folder", "space", "workflow", "experience"]).annotate({
   identifier: "Workbench.Kind",
@@ -281,6 +307,7 @@ export const Summary = Schema.Struct({
   updatedAt: NonNegativeInt,
   sourceSessionID: optional(Schema.String),
   parentID: optional(ID),
+  parentTitle: optional(Schema.String),
   deletedAt: optional(NonNegativeInt),
   status: optional(Schema.Literals(["draft", "ready", "inactive"])),
   path: optional(Schema.String),

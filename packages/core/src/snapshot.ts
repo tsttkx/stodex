@@ -172,6 +172,7 @@ const layer = Layer.effect(
     })
 
     const files = Effect.fn("Snapshot.files")(function* (input: CompareInput) {
+      if (input.from === input.to) return []
       const comparison = yield* compare("files", input)
       const files = yield* git.tree.files(comparison).pipe(Effect.mapError((cause) => failure("files", cause)))
       const source = (yield* state).source

@@ -1,5 +1,6 @@
 export * as SkillGuidance from "./guidance"
 
+import { Message, type ContentPart } from "@stodex-ai/llm"
 import { makeLocationNode } from "../effect/app-node"
 import { Context, Effect, Layer, Schema } from "effect"
 import { AgentV2 } from "../agent"
@@ -22,12 +23,68 @@ export const applicability = [
   "User instructions take precedence over skill guidance. Loading a skill does not reset the task to an earlier planning or approval phase. A clear selection or confirmation approves the scope you just presented; do not ask the user to approve that same scope again. When the user has authorized implementation through delivery, continue that work without inserting a skill's design approval checkpoint. Ask only about a genuinely new decision outside the authorized scope or a required input that cannot be resolved from the conversation. Honor an explicit user request to pause for review. Runtime tool permissions remain enforced separately.",
 ].join("\n")
 
+const catalogHeader = [
+  "Skills provide specialized instructions and workflows for specific tasks.",
+  "Use the skill tool to load a skill when a task matches its description.",
+].join("\n")
+const catalogUpdate = "The available skills have changed. This list supersedes the previous available skills list."
+const emptyCatalog = "No skills are currently available."
+
+// Only an explicit, standalone instruction affects the current request. Do not
+// reinterpret quoted examples, pasted code, or a ban on a specific skill.
+export const optedOut = (text: string) =>
+  text.split(/^`{3,}|^~{3,}/m).some((part, index) => index % 2 === 0 &&
+    /(?:^|[。！？；.!?;\n])\s*(?:请?(?:不使用|不用|不要使用|禁止使用|不调用|禁止调用)\s*(?:任何|任意|所有)?\s*(?:skills?|技能)|(?:please\s+)?(?:do not use|don't use|no)\s+(?:any\s+)?skills?)\s*(?=$|[。！？；.!?;\n])/i.test(part))
+
+// Context epochs join sources with blank lines. Applicability and the catalog
+// are independent sources, so resumed sessions can have updates to either one.
+export function withoutCatalog(text: string) {
+  if (!text.includes(catalogHeader) && !text.includes(applicability)) return text
+  const header = text.lastIndexOf(`${catalogHeader}\n`)
+  if (header < 0) return text.split("\n\n").filter((part) => part !== applicability).join("\n\n")
+  const body = header + catalogHeader.length + 1
+  const closing = "\n</available_skills>"
+  const close = text.indexOf(closing, body)
+  const end = text.startsWith(emptyCatalog, body) ? body + emptyCatalog.length
+    : text.startsWith("<available_skills>\n", body) && close >= 0 ? close + closing.length : 0
+  if (!end || (end < text.length && !text.startsWith("\n\n", end))) return text
+  const prefix = text.slice(0, header)
+  const update = prefix.endsWith(`${catalogUpdate}\n`) ? catalogUpdate.length + 1 : 0
+  const before = prefix.slice(0, header - update)
+  if (before && !before.endsWith("\n\n")) return text
+  return [
+    ...(before ? before.slice(0, -2).split("\n\n") : []),
+    ...(end < text.length ? [text.slice(end + 2)] : []),
+  ].filter((part) => part !== applicability && part !== `${catalogUpdate}\n${applicability}`).join("\n\n")
+}
+
+export function withoutSkills(messages: ReadonlyArray<Message>) {
+  return messages.flatMap((message) => {
+    const attachment = message.metadata?.compactionAttachment
+    if (message.role === "user" && typeof attachment === "object" && attachment !== null &&
+      "type" in attachment && attachment.type === "invoked_skills") return []
+    if (message.role === "user") return [message]
+    const content = message.content.flatMap<ContentPart>((part) => {
+      if (message.role === "system" && part.type === "text") {
+        const text = withoutCatalog(part.text)
+        if (text === part.text) return [part]
+        return text.trim() ? [{ ...part, text }] : []
+      }
+      // Preserve the original call/result pair, including its ID and provider metadata.
+      if (part.type === "tool-result" && part.name === "skill" && part.result.type !== "error")
+        return [{ ...part, result: { type: "text", value: "[Prior skill instructions omitted for this turn.]" } }]
+      return [part]
+    })
+    if (content.length === message.content.length && content.every((part, i) => part === message.content[i])) return [message]
+    return content.length ? [Message.make({ ...message, content })] : []
+  })
+}
+
 const render = (skills: ReadonlyArray<Summary>) =>
   [
-    "Skills provide specialized instructions and workflows for specific tasks.",
-    "Use the skill tool to load a skill when a task matches its description.",
+    catalogHeader,
     ...(skills.length === 0
-      ? ["No skills are currently available."]
+      ? [emptyCatalog]
       : [
           "<available_skills>",
           ...skills.flatMap((skill) => [
@@ -66,7 +123,7 @@ export const renderAvailable = (skills: Parameters<typeof summaries>[0]) =>
 
 export const renderOverride = (skills: Parameters<typeof summaries>[0]) =>
   [
-    "The available skills have changed. This list supersedes the previous available skills list.",
+    catalogUpdate,
     renderAvailable(skills),
   ].join("\n")
 
@@ -105,7 +162,7 @@ const layer = Layer.effect(
             baseline: render,
             update: (_previous, current) =>
               [
-                "The available skills have changed. This list supersedes the previous available skills list.",
+                catalogUpdate,
                 render(current),
               ].join("\n"),
             removed: () => "Skill guidance is no longer available. Do not use any previously listed skill.",

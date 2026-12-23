@@ -10,6 +10,7 @@ import { FSUtil } from "../fs-util"
 import { LocationMutation } from "../location-mutation"
 import { Patch } from "../patch"
 import { PermissionV2 } from "../permission"
+import { truncatedHtmlHeader } from "./html-document"
 import { ToolRegistry } from "./registry"
 import { Tool } from "./tool"
 import { Tools } from "./tools"
@@ -124,17 +125,18 @@ const layer = Layer.effectDiscard(
 
                 const prepared: Prepared[] = []
                 for (const { hunk, target } of targets) {
+                  if (hunk.type === "add") {
+                    const failure = truncatedHtmlHeader(hunk.path, hunk.contents)
+                    if (failure) return yield* failure
+                    prepared.push({
+                      ...hunk,
+                      target,
+                      before: "",
+                      after: hunk.contents.endsWith("\n") || hunk.contents === "" ? hunk.contents : `${hunk.contents}\n`,
+                    })
+                    continue
+                  }
                   yield* Effect.gen(function* () {
-                    if (hunk.type === "add") {
-                      prepared.push({
-                        ...hunk,
-                        target,
-                        before: "",
-                        after:
-                          hunk.contents.endsWith("\n") || hunk.contents === "" ? hunk.contents : `${hunk.contents}\n`,
-                      })
-                      return
-                    }
                     if ((yield* fs.stat(target.canonical)).type !== "File") yield* fail(hunk.path)
                     const source = yield* fs.readFile(target.canonical)
                     const original = new TextDecoder("utf-8", { ignoreBOM: true }).decode(source)

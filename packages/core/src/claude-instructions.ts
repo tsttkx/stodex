@@ -318,15 +318,20 @@ export const discoverAdditional: (
   Effect.catchDefect(() => Effect.succeed<SystemContext.Unavailable>(SystemContext.unavailable)),
 )
 
+type NestedScan = {
+  readonly emptyRules?: Set<string>
+  readonly missingFiles?: Set<string>
+}
+
+type NestedInput = Input & { readonly target: string } & (
+  | { readonly loaded: ReadonlySet<string> }
+  | (NestedScan & { readonly resolvedLoaded: ReadonlySet<string> })
+)
+
 export const discoverNested: (
-  input: Input & { readonly target: string; readonly loaded: ReadonlySet<string> },
+  input: NestedInput,
 ) => Effect.Effect<ReadonlyArray<File> | SystemContext.Unavailable> = Effect.fn("ClaudeInstructions.discoverNested")(
-  function* (
-    input: Input & {
-      readonly target: string
-      readonly loaded: ReadonlySet<string>
-    },
-  ): Effect.fn.Return<ReadonlyArray<File>, FSUtil.Error> {
+  function* (input: NestedInput): Effect.fn.Return<ReadonlyArray<File>, FSUtil.Error> {
     if (
       truthy("CLAUDE_CODE_DISABLE_CLAUDE_MDS") ||
       truthy("STODEX_DISABLE_CLAUDE_CODE") ||
@@ -339,7 +344,12 @@ export const discoverNested: (
     if (!FSUtil.contains(root, cwd) || !FSUtil.contains(cwd, target)) return []
     const entries = input.entries ?? (yield* input.config.entries())
     const settings = settingsFrom(entries)
-    const processed = new Set(yield* Effect.forEach(input.loaded, input.fs.resolve, { concurrency: "unbounded" }))
+    // Each target must match its own globs, but the runner has already resolved the batch's read history.
+    const processed = new Set(
+      "resolvedLoaded" in input
+        ? input.resolvedLoaded
+        : yield* Effect.forEach(input.loaded, input.fs.resolve, { concurrency: "unbounded" }),
+    )
     const files: File[] = []
     const addConditionalRules = Effect.fnUntraced(function* (
       path: string,
@@ -468,7 +478,7 @@ function directories(start: string, stop: string) {
 }
 
 const processFile = Effect.fn("ClaudeInstructions.processFile")(function* (
-  input: Input & {
+  input: Input & NestedScan & {
     readonly settings: Settings
     readonly processed: Set<string>
     readonly path: string
@@ -478,7 +488,7 @@ const processFile = Effect.fn("ClaudeInstructions.processFile")(function* (
     readonly parent?: string
   },
 ): Effect.fn.Return<ReadonlyArray<File>, FSUtil.Error> {
-  if ((input.depth ?? 0) >= MAX_INCLUDE_DEPTH) return []
+  if ((input.depth ?? 0) >= MAX_INCLUDE_DEPTH || input.missingFiles?.has(input.path)) return []
   const canonical = yield* input.fs.resolve(input.path)
   if (
     input.processed.has(canonical) ||
@@ -487,7 +497,10 @@ const processFile = Effect.fn("ClaudeInstructions.processFile")(function* (
     return []
   input.processed.add(canonical)
   const raw = yield* input.fs.readFileStringSafe(input.path).pipe(Effect.catch(() => Effect.succeed(undefined)))
-  if (raw === undefined) return []
+  if (raw === undefined) {
+    input.missingFiles?.add(input.path)
+    return []
+  }
   const parsed = parseContent(raw, input.path, canonical, input.global.home)
   if (!parsed || !parsed.content.trim()) return []
   const file = new File({
@@ -514,7 +527,7 @@ const processFile = Effect.fn("ClaudeInstructions.processFile")(function* (
 })
 
 const processRules = Effect.fn("ClaudeInstructions.processRules")(function* (
-  input: Input & {
+  input: Input & NestedScan & {
     readonly settings: Settings
     readonly processed: Set<string>
     readonly path: string
@@ -526,6 +539,7 @@ const processRules = Effect.fn("ClaudeInstructions.processRules")(function* (
     readonly visited?: Set<string>
   },
 ): Effect.fn.Return<ReadonlyArray<File>, FSUtil.Error> {
+  if (input.emptyRules?.has(input.path)) return []
   const canonical = yield* input.fs.resolve(input.path)
   const visited = input.visited ?? new Set<string>()
   if (visited.has(input.path) || visited.has(canonical)) return []
@@ -534,6 +548,7 @@ const processRules = Effect.fn("ClaudeInstructions.processRules")(function* (
   const entries = yield* input.fs
     .readDirectoryEntries(canonical)
     .pipe(Effect.catch(() => Effect.succeed([] as FSUtil.DirEntry[])))
+  if (!entries.length) input.emptyRules?.add(input.path)
   const files: File[] = []
   for (const entry of entries) {
     const path = join(input.path, entry.name)

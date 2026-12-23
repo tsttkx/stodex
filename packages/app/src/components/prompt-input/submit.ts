@@ -64,7 +64,11 @@ export type FollowupDraft = {
   variant?: string
 }
 
-export type FollowupSent = FollowupDraft & { id: string; sentAfter: number }
+export type StageSteer = (item: FollowupDraft & { id: string }) => {
+  onAdmitted: (receipt: WebPromptReceipt) => void
+  onCursor: (seq: number) => void
+  done: VoidFunction
+}
 
 type FollowupSendInput = {
   client: DirectorySDK["client"]
@@ -81,11 +85,35 @@ type FollowupSendInput = {
   }
   before?: () => Promise<boolean> | boolean
   onAdmitted?: (receipt: WebPromptReceipt) => void
+  onCursor?: (seq: number) => void
 }
 
 const draftText = (prompt: Prompt) => prompt.map((part) => ("content" in part ? part.content : "")).join("")
 
 const draftImages = (prompt: Prompt) => prompt.filter((part): part is ImageAttachmentPart => part.type === "image")
+
+export function prepareFollowup(draft: FollowupDraft, messageID: string) {
+  const message = {
+    id: messageID,
+    sessionID: draft.sessionID,
+    role: "user",
+    time: { created: Date.now() },
+    agent: draft.agent,
+    model: { ...draft.model, variant: draft.variant },
+  } satisfies Message
+  return {
+    message,
+    ...buildRequestParts({
+      prompt: draft.prompt,
+      context: draft.context,
+      images: draftImages(draft.prompt),
+      text: draftText(draft.prompt),
+      sessionID: draft.sessionID,
+      messageID,
+      sessionDirectory: draft.sessionDirectory,
+    }),
+  }
+}
 
 export class WebPromptSavedError extends Error {
   constructor(cause: unknown) {
@@ -103,7 +131,6 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
   const text = draftText(input.draft.prompt)
   const subtask = input.web ? text.trim().match(/^\/subtask(?:\s+([\s\S]*))?$/i) : undefined
   if (subtask && !subtask[1]?.trim()) throw new Error("Usage: /subtask <task>")
-  const images = draftImages(input.draft.prompt)
   const setBusy = () => {
     if (!input.optimisticBusy) return
     destination.serverSync.session.set("session_status", input.draft.sessionID, { type: "busy" })
@@ -137,7 +164,7 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
         agent: input.draft.agent,
         model: input.draft.model,
         variant: input.draft.variant,
-        parts: images.map((attachment) => ({
+        parts: draftImages(input.draft.prompt).map((attachment) => ({
           id: Identifier.ascending("part"),
           type: "file" as const,
           mime: attachment.mime,
@@ -169,28 +196,11 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
   }
 
   const messageID = input.messageID ?? Identifier.ascending("message")
-  const { requestParts, optimisticParts } = buildRequestParts({
-    prompt: input.draft.prompt,
-    context: input.draft.context,
-    images,
-    text,
-    sessionID: input.draft.sessionID,
-    messageID,
-    sessionDirectory: input.draft.sessionDirectory,
-  })
-
-  const message: Message = {
-    id: messageID,
-    sessionID: input.draft.sessionID,
-    role: "user",
-    time: { created: Date.now() },
-    agent: input.draft.agent,
-    model: { ...input.draft.model, variant: input.draft.variant },
-  }
+  const { message, requestParts, optimisticParts } = prepareFollowup(input.draft, messageID)
 
   const add = () => {
-    // Admission does not start another turn. Busy-session input becomes visible
-    // only when the runner promotes it after the current provider/tool boundary.
+    // A live steer is already visible in the timeline, without taking ownership
+    // of the running reply or its file changes.
     if (input.web && !input.optimisticBusy) return
     destination.optimistic.add({
       directory: input.draft.sessionDirectory,
@@ -244,7 +254,9 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
           return subtask ? { ...prompt, ...webSubtaskPrompt(subtask[1]!.trim()) } : prompt
         },
         delivery: input.web.delivery,
+        steerActive: !input.optimisticBusy && !input.web.connect && input.web.delivery !== "queue",
         onAdmitted: input.onAdmitted,
+        onCursor: input.onCursor,
       }
       const saved = input.web.connect ? await sourceRuntime.submit(submission) : undefined
       if (saved === false) {
@@ -320,7 +332,7 @@ type PromptSubmitInput = {
   onNewSessionWorktreeReset?: () => void
   shouldQueue?: Accessor<boolean>
   onQueue?: (draft: FollowupDraft) => void
-  onSteer?: (draft: FollowupSent) => void
+  stageSteer?: StageSteer
   onAbort?: () => void
   onSubmit?: () => void
 }
@@ -507,7 +519,8 @@ export function createPromptSubmit(input: PromptSubmitInput) {
         },
       )
       // A delayed mode save must not submit into a different conversation or erase a newer draft.
-      if (!saved || disposed || !submission.current(prompt.capture()) || target.current() !== currentPrompt) return
+      if (!saved || disposed || interruption !== submittedBeforeInterruption ||
+          !submission.current(prompt.capture()) || target.current() !== currentPrompt) return
     }
     const system = isWebInterface(platform)
       ? permissionModeSystemPrompt(permission.mode(initialSession?.id, projectDirectory))
@@ -881,7 +894,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
           currentSync.set("session_status", session.id, { type: "idle" })
         }
         removeOptimisticMessage()
-        if (restoreInput()) submittedContext.forEach(submission.target().context.add)
+        if (!steer && restoreInput()) submittedContext.forEach(submission.target().context.add)
       }
 
       const key = ScopedKey.from(currentSDK.scope, session.id)
@@ -927,6 +940,9 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       return true
     }
 
+    const steer = !optimisticBusy && isWebInterface(platform) && initialSession
+      ? input.stageSteer?.({ ...draft, id: messageID })
+      : undefined
     void sendFollowupDraft({
       client,
       sync: currentSync,
@@ -935,10 +951,8 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       messageID,
       optimisticBusy,
       before: waitForWorktree,
-      onAdmitted: !optimisticBusy && isWebInterface(platform) ? receipt => {
-        if (receipt.cancelledSeq !== undefined) return
-        input.onSteer?.({ ...draft, id: messageID, sentAfter: receipt.admittedSeq ?? 0 })
-      } : undefined,
+      onAdmitted: steer?.onAdmitted,
+      onCursor: steer?.onCursor,
       web: isWebInterface(platform)
         ? {
             scope: currentSDK.scope,
@@ -984,8 +998,10 @@ export function createPromptSubmit(input: PromptSubmitInput) {
         description: errorMessage(err),
       })
       removeOptimisticMessage()
-      if (restoreInput()) submittedContext.forEach(submission.target().context.add)
-    })
+      // A staged steer is retryable in the dock with its original message ID.
+      // Restoring a second copy to the editor would allocate a new ID on Enter.
+      if (!steer && restoreInput()) submittedContext.forEach(submission.target().context.add)
+    }).finally(steer?.done)
   }
 
   return {

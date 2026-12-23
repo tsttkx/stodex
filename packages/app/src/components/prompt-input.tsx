@@ -76,7 +76,7 @@ import {
   type PromptHistoryStoredEntry,
   promptLength,
 } from "./prompt-input/history"
-import { createPromptSubmit, type FollowupDraft } from "./prompt-input/submit"
+import { createPromptSubmit, type FollowupDraft, type StageSteer } from "./prompt-input/submit"
 import { PromptPopover, type AtOption, type SlashCommand } from "./prompt-input/slash-popover"
 import { PromptContextItems } from "./prompt-input/context-items"
 import { PromptImageAttachments } from "./prompt-input/image-attachments"
@@ -192,7 +192,7 @@ export interface PromptInputProps {
   onEditLoaded?: () => void
   shouldQueue?: () => boolean
   onQueue?: (draft: FollowupDraft) => void
-  onSteer?: (draft: FollowupDraft & { id: string; sentAfter: number }) => void
+  stageSteer?: StageSteer
   onAbort?: () => void
   onSubmit?: () => void
   toolbar?: JSX.Element
@@ -576,7 +576,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
           workbenchLibraryUpload: { filename: file.name, base64, sourceSessionID: sourceSessionID || undefined },
         }, { throwOnError: true })
         void queryClient.invalidateQueries({ queryKey: [server.scope, directory, "web-workbench"] })
-        if (library.has(file)) target.context.add({ type: "workspace", id: data.id, title: data.title })
+        if (library.has(file)) target.context.add({ type: "workspace", id: data.id, title: data.title, kind: "file" })
       } catch (error) {
         showToast({
           variant: "error",
@@ -595,7 +595,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     dialog.show(() => <PersonalLibraryPicker server={server} title={language.t("prompt.menu.addFromLibrary")}
       onSelect={(item) => {
         if (item.kind === "chat") return
-        context.context.add({ type: "workspace", id: item.id, title: item.title })
+        context.context.add({ type: "workspace", id: item.id, title: item.title, kind: item.kind })
         dialog.close()
         editorRef?.focus()
       }} />)
@@ -1484,7 +1484,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       onNewSessionWorktreeReset: props.onNewSessionWorktreeReset,
       shouldQueue: props.shouldQueue,
       onQueue: props.onQueue,
-      onSteer: props.onSteer,
+      stageSteer: props.stageSteer,
       onAbort: props.onAbort,
       onSubmit: props.onSubmit,
     })

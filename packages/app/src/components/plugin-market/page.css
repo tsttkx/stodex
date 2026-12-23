@@ -21,7 +21,7 @@
   :is(button, input, textarea) { font: inherit; color: inherit; }
   button { cursor: pointer; border: 0; padding: 0; background: transparent; }
   button:disabled { cursor: default; opacity: .55; }
-  :is(button, input, textarea):focus-visible { outline: 2px solid #6493d8; outline-offset: 3px; }
+  :is(button, input[type="radio"], input[type="checkbox"]):focus-visible { outline: 2px solid #6493d8; outline-offset: 3px; }
   :is(h1, h2, p, fieldset) { margin: 0; }
   header, footer, .market-actions { display: flex; align-items: center; gap: 8px; }
   header { justify-content: space-between; }
@@ -261,6 +261,11 @@
 .market-source-warning { border-radius: 12px; padding: 14px; color: light-dark(#845212,#f0c885); background: light-dark(#fbefdf,#403425); }
 .market-drop-hint { color: var(--market-muted); }
 .market-dialog .market-add-source > input { width: 100%; min-height: 38px; padding: 7px 10px; border: 1px solid var(--market-line); border-radius: 9px; background: var(--market-paper); }
+.market-dialog :is(input:not([type="radio"], [type="checkbox"]), textarea):focus {
+  border-color: var(--editor-focus-line);
+  outline: var(--editor-focus-outline);
+  outline-offset: 1px;
+}
 .market-dialog .market-ack { display: flex; align-items: center; gap: 9px; }
 .market-dialog .market-ack input { width: 16px; height: 16px; accent-color: var(--market-ink); }
 .market-submission { display: grid; gap: 14px; min-width: 0; }

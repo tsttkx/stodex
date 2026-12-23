@@ -1345,6 +1345,7 @@ export type GlobalEvent = {
           assistantMessageID: string
           textID: string
           text: string
+          phase?: SessionMessageAssistantTextPhase
         }
       }
     | {
@@ -4370,10 +4371,13 @@ export type SessionMessageShell = {
   persisted?: boolean
 }
 
+export type SessionMessageAssistantTextPhase = "commentary" | "final_answer"
+
 export type SessionMessageAssistantText = {
   type: "text"
   id: string
   text: string
+  phase?: SessionMessageAssistantTextPhase
 }
 
 export type LlmProviderMetadata = {
@@ -5362,6 +5366,7 @@ export type SyncEventSessionNextTextEnded = {
       assistantMessageID: string
       textID: string
       text: string
+      phase?: SessionMessageAssistantTextPhase
     }
   }
 }
@@ -5984,6 +5989,7 @@ export type WorkbenchSummary = {
   updatedAt: number
   sourceSessionID?: string
   parentID?: WorkbenchId
+  parentTitle?: string
   deletedAt?: number
   status?: "draft" | "ready" | "inactive"
   path?: string
@@ -7431,6 +7437,7 @@ export type SessionNextTextEnded = {
     assistantMessageID: string
     textID: string
     text: string
+    phase?: SessionMessageAssistantTextPhase
   }
 }
 
@@ -10001,6 +10008,7 @@ export type EventSessionNextTextEnded = {
     assistantMessageID: string
     textID: string
     text: string
+    phase?: SessionMessageAssistantTextPhase
   }
 }
 
@@ -17604,6 +17612,8 @@ export type WorkbenchListData = {
     workspace?: string
     cursor?: WorkbenchId
     kind?: WorkbenchKind
+    parentID?: WorkbenchId
+    fileType?: "markdown" | "word" | "pdf" | "images" | "video" | "sheets" | "slides" | "audio" | "subtitles" | "other"
     trash?: "true"
     query?: string
   }
@@ -19888,6 +19898,7 @@ export type V2SessionHistoryData = {
   query?: {
     limit?: number
     after?: number
+    inputIDs?: Array<string> | string
   }
   url: "/api/session/{sessionID}/history"
 }

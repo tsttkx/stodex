@@ -41,8 +41,8 @@ function migrateFile(datPath: string, filename: string) {
   let data: unknown
   try {
     data = JSON.parse(readFileSync(datPath, "utf-8"))
-  } catch (err) {
-    log.warn("tauri migration: failed to parse", filename, err)
+  } catch {
+    log.warn("tauri migration: failed to parse", filename)
     return
   }
 
@@ -70,7 +70,7 @@ function migrateFile(datPath: string, filename: string) {
     migrated.push(key)
   }
 
-  log.log("tauri migration: migrated", filename, "→", storeName, { migrated, skipped })
+  log.log("tauri migration: migrated", filename, "→", storeName, { migrated: migrated.length, skipped: skipped.length })
 }
 
 export function migrate() {

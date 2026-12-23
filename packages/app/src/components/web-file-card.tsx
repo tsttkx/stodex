@@ -130,16 +130,18 @@ function WebCodeFileLink(props: {
 function WebLibraryCard(props: { input: FileLinkInput }) {
   const language = useLanguage()
   const [, setSearchParams] = useSearchParams()
+  const location = createMemo(() => personalLibraryLocation(props.input.href))
+  const experience = () => location()?.activity === "experience"
   const open = () => {
-    const query = personalLibraryLocation(props.input.href)
+    const query = location()
     if (query) setSearchParams(query, { scroll: false })
   }
   return <span class="web-file-card" data-component="web-library-card">
     <button type="button" class="web-file-card-main" onClick={open} title={props.input.title}>
-      <span class="web-file-card-icon" aria-hidden="true"><InterfaceIcon name="folder-open" size={22} /></span>
+      <span class="web-file-card-icon" aria-hidden="true"><InterfaceIcon name={experience() ? "book-open" : "folder-open"} size={22} /></span>
       <span class="web-file-card-label">
         <span class="web-file-card-name">{props.input.title}</span>
-        <span class="web-file-card-type">{language.t("web.workspace.library")}</span>
+        <span class="web-file-card-type">{language.t(experience() ? "web.workspace.experience" : "web.workspace.library")}</span>
       </span>
     </button>
   </span>

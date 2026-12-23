@@ -1,45 +1,71 @@
-import { app, dialog } from "electron"
+import { app, dialog, Notification, shell } from "electron"
 import pkg from "electron-updater"
-import { UPDATER_ENABLED } from "./constants"
+import { releaseSource } from "../../release-source"
+import { CHANNEL, UPDATER_ENABLED, UPDATER_NOTIFY_ONLY, WINDOWS_PUBLISHER } from "./constants"
 import { createUpdaterController, type UpdaterReadyRecord } from "./updater-controller"
 import { getLogger } from "./logging"
 import { getStore } from "./store"
-import { setAppQuitting } from "./windows"
+import { flushLibraryWindows, setAppQuitting } from "./windows"
+import { verifyUpdateBytes, verifyWindowsInstaller, windowsUpdateFile } from "./windows-update"
 
-const { autoUpdater } = pkg
 const key = "ready"
 
-export function setupAutoUpdater(stop: () => Promise<void>) {
+export function setupAutoUpdater() {
   const logger = getLogger()
+  const { autoUpdater } = pkg
+  const source = releaseSource(CHANNEL)
+  const url = `https://github.com/${source.owner}/${source.repo}/releases/latest`
   autoUpdater.logger = logger
-  autoUpdater.channel = "latest"
+  autoUpdater.channel = source.channel
   autoUpdater.allowPrerelease = false
-  autoUpdater.allowDowngrade = true
+  autoUpdater.allowDowngrade = false
   autoUpdater.autoDownload = false
   autoUpdater.autoInstallOnAppQuit = false
+  autoUpdater.disableWebInstaller = true
+  if (UPDATER_ENABLED) autoUpdater.setFeedURL(source)
   logger.log("auto updater configured", {
+    enabled: UPDATER_ENABLED,
+    notifyOnly: UPDATER_NOTIFY_ONLY,
     channel: autoUpdater.channel,
-    allowPrerelease: autoUpdater.allowPrerelease,
-    allowDowngrade: autoUpdater.allowDowngrade,
+    repository: source.repo,
     currentVersion: app.getVersion(),
   })
 
-  const store = getStore("stodex.updater")
-  return createUpdaterController({
+  const store = () => getStore("stodex.updater")
+  let expected: ReturnType<typeof windowsUpdateFile> | undefined
+  let installer: string | undefined
+  const controller = createUpdaterController({
     enabled: UPDATER_ENABLED,
     currentVersion: app.getVersion(),
+    reviewUrl: UPDATER_NOTIFY_ONLY ? url : undefined,
     backend: {
-      checkForUpdates: () => autoUpdater.checkForUpdates(),
-      downloadUpdate: () => autoUpdater.downloadUpdate(),
-      quitAndInstall: () => {
-        // quitAndInstall closes all windows before emitting before-quit, so
-        // flag the quit first to keep window ids persisted for restore.
+      async checkForUpdates() {
+        expected = undefined
+        installer = undefined
+        const result = await autoUpdater.checkForUpdates()
+        if (process.platform === "win32" && result?.isUpdateAvailable)
+          expected = windowsUpdateFile(result.updateInfo.files)
+        return result
+      },
+      async downloadUpdate() {
+        if (process.platform === "win32" && !WINDOWS_PUBLISHER) throw new Error("未配置 Windows 发布者，无法安全下载更新。")
+        const files = await autoUpdater.downloadUpdate()
+        if (!files.length) throw new Error("更新下载未完成。")
+        installer = files[0]
+      },
+      async verifyDownload(version) {
+        if (process.platform !== "win32") return
+        if (!installer || !expected) throw new Error("找不到已下载的更新文件。")
+        await verifyUpdateBytes(installer, expected)
+        await verifyWindowsInstaller(installer, WINDOWS_PUBLISHER, app.getName(), version)
+      },
+      quitAndInstall() {
+        // Keep the server alive until the actual before-quit event. A failed
+        // installer must leave the running application fully usable.
         setAppQuitting()
         try {
           autoUpdater.quitAndInstall()
         } catch (error) {
-          // The install failed and the app keeps running; clear the flag so
-          // deliberate window closes prune ids again.
           setAppQuitting(false)
           throw error
         }
@@ -47,15 +73,50 @@ export function setupAutoUpdater(stop: () => Promise<void>) {
     },
     persistence: {
       get() {
-        const value = store.get(key)
+        const value = store().get(key)
         if (!value || typeof value !== "object" || !("version" in value) || typeof value.version !== "string") return
         return { version: value.version } satisfies UpdaterReadyRecord
       },
-      set: (value) => store.set(key, value),
-      clear: () => store.delete(key),
+      set: (value) => store().set(key, value),
+      clear: () => {
+        const target = store()
+        if (target.has(key)) target.delete(key)
+      },
     },
-    stop,
+    prepare: async () => {
+      if (!await flushLibraryWindows()) throw new Error("仍有资料未保存，请先保存后再更新。")
+    },
     log: (message, data) => logger.log(message, data),
+  })
+  if (UPDATER_ENABLED) {
+    autoUpdater.on("download-progress", ({ percent }) => controller.progress(percent))
+    autoUpdater.on("error", (error) => {
+      if (controller.getState().status !== "installing") return
+      setAppQuitting(false)
+      controller.installationFailed(error)
+      void dialog.showMessageBox({ type: "error", title: "更新失败", message: "无法启动安装程序，请重新检查更新。" })
+    })
+    let notified: string | undefined
+    controller.subscribe((state) => {
+      if (state.status !== "available" || notified === state.version || !Notification.isSupported()) return
+      notified = state.version
+      const notification = new Notification({ title: `Stodex ${state.version} 已发布`, body: "此版本仅提供更新提醒。点击查看 GitHub 发布页。" })
+      notification.once("click", () => void shell.openExternal(url).catch(() => undefined))
+      notification.show()
+    })
+  }
+  return controller
+}
+
+export async function requestUpdateInstall(controller: ReturnType<typeof setupAutoUpdater>) {
+  await controller.install().catch(async (error) => {
+    getLogger().warn("update installation cancelled", error)
+    await dialog.showMessageBox({
+      type: "error",
+      title: "未能安装更新",
+      message: error instanceof Error && error.message.startsWith("仍有资料未保存")
+        ? error.message : "安装包无法验证或启动，已停止更新。当前版本可继续使用。",
+    })
   })
 }
 
@@ -63,23 +124,25 @@ export async function showUpdaterDialog(controller: ReturnType<typeof setupAutoU
   const state = await controller.check()
   if (state.status === "error") {
     if (!alertOnFail) return
-    await dialog.showMessageBox({ type: "error", message: "Update check failed.", title: "Update Error" })
+    await dialog.showMessageBox({ type: "error", message: state.message, title: "检查更新失败" })
     return
   }
-  if (state.status === "up-to-date") {
+  if (state.status === "up-to-date" || state.status === "disabled") {
     if (!alertOnFail) return
-    await dialog.showMessageBox({ type: "info", message: "You're up to date.", title: "No Updates" })
+    await dialog.showMessageBox({ type: "info", message: state.status === "disabled" ? "当前版本未启用更新。" : "已是最新版本。", title: "检查更新" })
     return
   }
-  if (state.status !== "ready") return
-
+  if (state.status !== "ready" && state.status !== "available") return
+  const review = state.status === "available"
   const response = await dialog.showMessageBox({
     type: "info",
-    message: `Update ${state.version} downloaded. Restart now?`,
-    title: "Update Ready",
-    buttons: ["Restart", "Later"],
+    message: review ? `Stodex ${state.version} 已发布。当前验收包仅提供更新提醒。` : `已下载 Stodex ${state.version}。现在保存资料并重启安装吗？`,
+    title: "有可用更新",
+    buttons: [review ? "查看发布页" : "安装并重启", "稍后"],
     defaultId: 0,
     cancelId: 1,
   })
-  if (response.response === 0) await controller.install()
+  if (response.response !== 0) return
+  if (state.status === "available") return shell.openExternal(state.url)
+  await requestUpdateInstall(controller)
 }

@@ -3,7 +3,10 @@ import { lstat, readdir, realpath, unlink } from "node:fs/promises"
 import type { StorageReport } from "@stodex-ai/app/storage-management"
 import { personalMaterialsRoot } from "@stodex-ai/core/personal-materials"
 
-type Entry = { path: string; bytes: number; modified: number }
+type Entry = { path: string; bytes: number; modified: number; changed: number; inode: number; device: number }
+const logName = /\.log(?:\.\d+)?$/i
+const retention = 7 * 86400_000
+
 export async function inspectStorage(data: string, profile: string, now = Date.now()) {
   const materials = await realpath(personalMaterialsRoot(data))
   const definitions: { id: string; path: string; shallow?: boolean; clean?: boolean }[] = [
@@ -33,44 +36,65 @@ export async function inspectStorage(data: string, profile: string, now = Date.n
   const areas: StorageReport["areas"] = []
   for (const definition of definitions) {
     const area = { id: definition.id, path: definition.path, bytes: 0, files: 0, cleanableBytes: 0 }
-    const visit = async (folder: string, depth = 0): Promise<void> => {
-      const info = await lstat(folder).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error })
-      if (!info || info.isSymbolicLink()) return
+    const queue = [{ folder: definition.path, depth: 0 }]
+    const visit = async ({ folder, depth }: (typeof queue)[number]) => {
+      const info = await lstat(folder)
+      if (info.isSymbolicLink()) return
       if (info.isDirectory()) {
         if (depth > 64 || (definition.shallow && depth)) return
-        for (const entry of await readdir(folder)) await visit(path.join(folder, entry), depth + 1)
+        const entries = await readdir(folder, { withFileTypes: true })
+        for (const entry of entries) {
+          if (entry.isSymbolicLink() || (definition.shallow && !entry.isFile())) continue
+          queue.push({ folder: path.join(folder, entry.name), depth: depth + 1 })
+        }
         return
       }
       if (!info.isFile()) return
       area.files++
       area.bytes += info.size
-      largest.push({ path: folder, bytes: info.size })
-      largest.sort((a, b) => b.bytes - a.bytes)
-      if (largest.length > 30) largest.length = 30
-      if (definition.clean && info.nlink === 1 && /\.(?:log|txt)(?:\.\d+)?$/i.test(folder) && info.mtimeMs < now - 7 * 86400_000) {
+      const last = largest[29]
+      if (!last || info.size > last.bytes || (info.size === last.bytes && folder < last.path)) {
+        largest.push({ path: folder, bytes: info.size })
+        largest.sort((a, b) => b.bytes - a.bytes || (a.path < b.path ? -1 : 1))
+        if (largest.length > 30) largest.pop()
+      }
+      if (definition.clean && info.nlink === 1 && logName.test(folder) && info.mtimeMs < now - retention) {
         area.cleanableBytes += info.size
-        candidates.push({ path: folder, bytes: info.size, modified: info.mtimeMs })
+        candidates.push({ path: folder, bytes: info.size, modified: info.mtimeMs, changed: info.ctimeMs, inode: info.ino, device: info.dev })
       }
     }
-    await visit(definition.path).catch(error => errors.push(`${definition.path}: ${String(error)}`))
+    // Cap outstanding filesystem operations even for deep directories with high fan-out.
+    while (queue.length) {
+      await Promise.all(queue.splice(-16).map(entry => visit(entry).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") errors.push(`${entry.folder}: ${String(error)}`)
+      })))
+    }
     areas.push(area)
   }
   return { report: { areas, largest, errors } satisfies StorageReport, candidates }
 }
 
-/** Only unchanged files from a fresh, trusted scan of known log roots can be removed. */
+/** Candidates never come from the renderer. Recheck the identity and location of each approved log. */
 export async function cleanStorageLogs(data: string, profile: string, candidates: Entry[]) {
-  const fresh = await inspectStorage(data, profile)
-  const allowed = new Map(fresh.candidates.map(file => [file.path, file]))
+  const roots = [path.join(data, "log"), path.join(profile, "logs")]
+  const cutoff = Date.now() - retention
   let deletedBytes = 0
   for (const file of candidates) {
-    const current = allowed.get(file.path)
-    if (!current || current.bytes !== file.bytes || current.modified !== file.modified) continue
-    if (path.relative(await realpath(file.path), file.path)) continue
-    const info = await lstat(file.path)
-    if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || info.size !== file.bytes || info.mtimeMs !== file.modified) continue
-    await unlink(file.path)
-    deletedBytes += file.bytes
+    if (!logName.test(file.path) || file.modified >= cutoff || path.resolve(file.path) !== file.path) continue
+    if (!roots.some(root => {
+      const relative = path.relative(root, file.path)
+      return relative && !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep)
+    })) continue
+    const canonical = await realpath(file.path).catch(() => undefined)
+    if (!canonical || path.relative(canonical, file.path)) continue
+    const info = await lstat(file.path).catch(() => undefined)
+    if (!info?.isFile() || info.nlink !== 1 || info.size !== file.bytes || info.mtimeMs !== file.modified ||
+      info.ctimeMs !== file.changed || info.ino !== file.inode || info.dev !== file.device) continue
+    await unlink(file.path).then(() => {
+      deletedBytes += file.bytes
+    }, (error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error
+    })
   }
   return deletedBytes
 }

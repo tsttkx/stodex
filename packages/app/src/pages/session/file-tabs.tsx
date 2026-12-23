@@ -179,9 +179,9 @@ function createScrollSync(input: { tab: () => string; view: ReturnType<typeof us
   }
 }
 
-export function FileTabContent(props: { tab: string }) {
+export function FileTabContent(props: { tab: string; tabID: string }) {
   return (
-    <Tabs.Content value={props.tab}>
+    <Tabs.Content value={props.tab} id={`panel-${props.tabID}`} aria-labelledby={props.tabID}>
       <SessionFileView tab={props.tab} />
     </Tabs.Content>
   )

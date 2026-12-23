@@ -15,6 +15,7 @@ import { FSUtil } from "../fs-util"
 import { LocationMutation } from "../location-mutation"
 import { PermissionV2 } from "../permission"
 import { FilePresentation } from "./file-presentation"
+import { truncatedHtmlHeader } from "./html-document"
 import { ReadState } from "./read-state"
 import { ToolRegistry } from "./registry"
 import { Tool } from "./tool"
@@ -102,6 +103,8 @@ const layer = Layer.effectDiscard(
                   .readFile(target.canonical)
                   .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(undefined)))
                 if (!current) {
+                  const failure = truncatedHtmlHeader(input.path, input.content)
+                  if (failure) return yield* failure
                   const result = yield* files.create({ target, content: input.content.replace(/^\uFEFF+/, "\uFEFF") })
                   const createdInfo = yield* fs
                     .stat(target.canonical)

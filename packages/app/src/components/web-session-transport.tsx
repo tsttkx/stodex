@@ -1,4 +1,4 @@
-import { createContext, createEffect, createMemo, on, onCleanup, Show, useContext, type ParentProps } from "solid-js"
+import { createContext, createEffect, createMemo, createRenderEffect, on, onCleanup, Show, useContext, type ParentProps } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useParams } from "@solidjs/router"
 import { ServerSDKProvider, useServerSDK } from "@/context/server-sdk"
@@ -68,7 +68,9 @@ export function WebSessionTransport(props: ParentProps) {
     owner: undefined as ServerConnection.Any | undefined,
   })
   const server = () => (state.key === key() && state.owner) || sdk().server
-  createEffect(
+  // Connection is a prerequisite for the session UI. A lazy activity opened
+  // during startup can suspend user effects past the directory becoming ready.
+  createRenderEffect(
     on([key, () => state.retry, availability, admittedOwner], ([current]) => {
       if (!current) return
       // Reading saved history must not launch a host for a missing directory.

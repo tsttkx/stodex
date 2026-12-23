@@ -119,10 +119,15 @@
   opacity: 0.45;
   cursor: default;
 }
-.resource-library :is(button, input, textarea):focus-visible,
-.resource-search:focus-within {
+.resource-library :is(button, input[type="file"]):focus-visible {
   outline: 2px solid var(--border-focus);
   outline-offset: 2px;
+}
+.resource-search:focus-within,
+.resource-form :is(input:not([type="file"]), textarea):focus {
+  border-color: var(--editor-focus-line);
+  outline: var(--editor-focus-outline);
+  outline-offset: -1px;
 }
 .resource-search input:focus-visible {
   outline: 0;

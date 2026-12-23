@@ -838,7 +838,13 @@ export function WebEditDiff(props: { file: ReturnType<typeof webToolFiles>[numbe
         <Show when={changes()}>{(changes) => <DiffChanges changes={changes()} />}</Show>
         <WebToolActions output={props.file.patch ?? props.file.after ?? ""} />
       </div>
-      <div class="web-edit-diff-scroll" data-scrollable tabIndex={0}>
+      <div
+        class="web-edit-diff-scroll"
+        data-scrollable
+        tabIndex={0}
+        // The renderer mounts asynchronously. Count only visible hunks, not the folded lines between them.
+        style={{ "--web-edit-rows": diff()?.hunks.reduce((rows, hunk) => rows + hunk.unifiedLineCount, 0) }}
+      >
         <Dynamic
           component={component}
           mode="diff"

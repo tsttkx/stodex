@@ -6,7 +6,8 @@ import { webToolFiles } from "./web-tool-files"
 
 export function webReplyFinished(reply: AssistantMessage | undefined) {
   return !!reply && (!!reply.error || (reply.time.completed !== undefined &&
-    (reply.finish === "stop" || reply.finish === "error" || reply.finish === "content-filter" || reply.finish === "length")))
+    (reply.finish === "stop" || reply.finish === "steered" || reply.finish === "error" ||
+      reply.finish === "content-filter" || reply.finish === "length")))
 }
 
 // Restored files and skills are provider context, not another answer.

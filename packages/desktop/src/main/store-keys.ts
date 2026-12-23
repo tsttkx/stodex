@@ -6,5 +6,6 @@ export const PINCH_ZOOM_ENABLED_KEY = "pinchZoomEnabled"
 export const WINDOW_IDS_KEY = "windowIds"
 
 export function isStoreName(name: string) {
-  return typeof name === "string" && name.length > 0 && name !== "." && name !== ".." && !/[\\/:\0]/.test(name)
+  return typeof name === "string" && name.length > 0 && !/[\\/:\0]|[. ]$/.test(name) &&
+    !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)
 }

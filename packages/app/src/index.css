@@ -4,6 +4,14 @@
 @import "tw-animate-css";
 @import "./scrollports.css";
 
+:root {
+  --editor-focus-line: light-dark(#888, #aaa);
+  --editor-focus-outline: none;
+}
+@media (forced-colors: active) {
+  :root { --editor-focus-outline: 1px solid Highlight; }
+}
+
 /* Use the same popup in the application shell, editors and portalled dialogs. */
 @supports (appearance: base-select) {
   select:not([multiple]):is(:not([size]), [size="1"]),
@@ -71,6 +79,8 @@
 @font-face {
   font-family: "Inter";
   src: url("/assets/Inter.ttf") format("truetype");
+  /* Let the CJK face supply quotation marks and the middle dot in Chinese text. */
+  unicode-range: U+0020-007E, U+00A0-00B6, U+00B8-024F, U+1E00-1EFF;
   font-weight: 100 900;
   font-style: normal;
 }

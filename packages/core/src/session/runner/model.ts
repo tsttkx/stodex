@@ -562,19 +562,15 @@ export const locationLayer = Layer.effect(
       }),
       resolveHook: Effect.fn("SessionRunnerModel.resolveHook")(function* (session, configured) {
         const current = yield* selected(session)
-        const ref = configured
-          ? configured.includes("/")
-            ? ModelV2.parse(configured)
-            : { providerID: current.providerID, modelID: ModelV2.ID.make(configured) }
-          : undefined
-        const hookModel = ref
-          ? (yield* catalog.model.available()).find(
-              (model) => model.providerID === ref.providerID && model.id === ref.modelID,
-            )
-          : ((yield* catalog.model.small(current.providerID)) ?? current)
-        if (!hookModel && ref)
+        if (!configured) return yield* resolveSelected(session, current, session.model?.variant)
+        const ref = configured.includes("/")
+          ? ModelV2.parse(configured)
+          : { providerID: current.providerID, modelID: ModelV2.ID.make(configured) }
+        const hookModel = (yield* catalog.model.available()).find(
+          (model) => model.providerID === ref.providerID && model.id === ref.modelID,
+        )
+        if (!hookModel)
           return yield* new ModelUnavailableError({ providerID: ref.providerID, modelID: ref.modelID })
-        if (!hookModel) return yield* new ModelNotSelectedError({ sessionID: session.id })
         return yield* resolveSelected(session, hookModel)
       }),
     })

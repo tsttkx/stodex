@@ -2,6 +2,7 @@ import { useInfiniteQuery, useQuery } from "@tanstack/solid-query"
 import { For, Show, createEffect, createMemo, on, onCleanup, onMount } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Dialog } from "@stodex-ai/ui/dialog"
+import { normalizeSearch } from "@stodex-ai/schema/library-search"
 import { Icon } from "@stodex-ai/ui/icon"
 import type { ServerSDK } from "@/context/server-sdk"
 import { useLanguage } from "@/context/language"
@@ -14,6 +15,7 @@ import { libraryDuplicateLocations, personalLibraryQuery } from "./personal-libr
 import { useWorkbenchText } from "./copy"
 import { libraryInlineMenuStyle, type LibraryInlineMenuPosition } from "./library-inline-menu"
 import "../prompt-input/mention-popover.css"
+import "./personal-library-picker.css"
 
 export type LibraryReference = { id: string; kind: "page" | "file" | "space" | "folder"; title: string; path?: string }
 export type LibraryPageReference = LibraryReference | { id: string; kind: "chat"; title: string }
@@ -63,6 +65,23 @@ export function PersonalLibraryPicker(props: {
     staleTime: 30_000,
     retry: false,
   }))
+  const term = () => input().trim().slice(0, 200)
+  const settled = () => !!term() && term() === search.text.slice(0, 200)
+  const matches = useInfiniteQuery(() => {
+    const query = search.text.slice(0, 200)
+    const kind = props.kind === "chat" ? undefined : props.kind
+    return {
+      queryKey: [props.server.scope, directory(), "web-workbench", "search", { query, kind }],
+      enabled: showItems() && !!directory() && settled(),
+      initialPageParam: undefined as string | undefined,
+      queryFn: async ({ pageParam, signal }) => (await props.server.createClient({ directory: directory()! }).workbench.list(
+        { cursor: pageParam, query, kind }, { signal, throwOnError: true },
+      )).data,
+      getNextPageParam: (page) => page.cursor,
+      retry: false,
+    }
+  })
+  const current = () => term() ? matches : listing
   const chats = useInfiniteQuery(() => ({
     queryKey: ["library-chat-picker", props.server.scope, search.text],
     enabled: showChats(),
@@ -72,16 +91,20 @@ export function PersonalLibraryPicker(props: {
     retry: false,
   }))
   const entries = createMemo(() => showItems() && listing.isSuccess ? listing.data.pages.flatMap((page) => page.items) : [])
+  const hits = createMemo(() => showItems() && settled() && matches.isSuccess
+    ? matches.data.pages.flatMap((page) => page.items) : undefined)
   const items = createMemo(() => {
-    const query = input().trim().normalize("NFKC").toLowerCase()
-    return entries().flatMap((item): (LibraryReference & { updatedAt: number })[] => {
+    // Show already loaded titles during typing, then use the full scoped result,
+    // including matches found in descriptions and document bodies.
+    const query = normalizeSearch(term())
+    return (hits() ?? entries()).flatMap((item): (LibraryReference & { updatedAt: number })[] => {
       if (item.kind === "workflow" || item.kind === "experience" || item.id === props.exclude || (props.kind && item.kind !== props.kind)) return []
       if (props.kinds && !props.kinds.includes(item.kind)) return []
-      if (query && !item.title.normalize("NFKC").toLowerCase().includes(query)) return []
+      if (query && !item.searchMatch && !normalizeSearch(item.title).includes(query)) return []
       return [{ id: item.id, kind: item.kind, title: item.title, path: item.path, updatedAt: item.updatedAt }]
     })
   })
-  const locations = createMemo(() => libraryDuplicateLocations(entries(), items(), t("library")))
+  const locations = createMemo(() => libraryDuplicateLocations([...entries(), ...(hits() ?? [])], items(), t("library")))
   const results = createMemo(() => {
     const matchingChats = showChats() && chats.isSuccess && search.text === input().trim()
       ? chats.data?.pages.flatMap((page) => page.sessions.map((chat) => ({
@@ -90,14 +113,16 @@ export function PersonalLibraryPicker(props: {
     return [...new Map([...items(), ...matchingChats].map((item) => [item.id, item])).values()]
       .toSorted((left, right) => right.updatedAt - left.updatedAt)
   })
-  const error = () => (showItems() ? root.error ?? listing.error : undefined) ?? (showChats() ? chats.error : undefined)
-  const pending = () => (showItems() && (root.isPending || listing.isPending || listing.isFetchingNextPage)) ||
+  const error = () => (showItems() ? root.error ?? current().error : undefined) ?? (showChats() ? chats.error : undefined)
+  const pending = () => (showItems() && (root.isPending || (!!term() && !settled()) || current().isPending || current().isFetchingNextPage)) ||
     (showChats() && (search.text !== input().trim() || chats.isPending || chats.isFetchingNextPage))
-  const more = () => (showItems() && listing.hasNextPage) || (showChats() && chats.hasNextPage)
+  const more = () => (showItems() && current().hasNextPage) || (showChats() && chats.hasNextPage)
   createEffect(() => {
-    if (!showItems() || !listing.hasNextPage || listing.isFetching || listing.isFetchNextPageError) return
-    if (!locations().incomplete && (!search.text || search.text !== input().trim() || items().length >= 40)) return
-    void listing.fetchNextPage()
+    if (!showItems()) return
+    if (locations().incomplete && listing.hasNextPage && !listing.isFetching && !listing.isFetchNextPageError)
+      void listing.fetchNextPage()
+    if (settled() && items().length < 40 && matches.hasNextPage && !matches.isFetching && !matches.isFetchNextPageError)
+      void matches.fetchNextPage()
   })
   let rows: HTMLDivElement | undefined
   let field: HTMLInputElement | undefined
@@ -175,14 +200,14 @@ export function PersonalLibraryPicker(props: {
           <p class="wb-picker-status" role="alert">{formatServerError(error(), language.t)}</p>
           <button type="button" class="prompt-mention-option" onClick={() => {
             if (showItems() && root.isError) void root.refetch()
-            if (showItems() && listing.isError) void listing.refetch()
+            if (showItems() && current().isError) void current().refetch()
             if (showChats() && chats.isError) void chats.refetch()
           }}>{t("retry")}</button>
         </Show>
         <Show when={!error() && pending()}><div class="wb-picker-status"><WebLoading /></div></Show>
         <Show when={more() && !pending()}>
           <button type="button" class="prompt-mention-option" onClick={() => {
-            if (showItems() && listing.hasNextPage) void listing.fetchNextPage()
+            if (showItems() && current().hasNextPage) void current().fetchNextPage()
             if (showChats() && chats.hasNextPage) void chats.fetchNextPage()
           }}>{t("more")}</button>
         </Show>

@@ -7,7 +7,8 @@ export function personalLibraryLocation(url: string) {
   const id = libraryItemID(url)
   if (!id) return
   return {
-    activity: "library", workbenchItem: id, workbenchTable: undefined,
+    activity: url.startsWith("stodex://open-experience?") ? "experience" : "library",
+    workbenchItem: id, workbenchTable: undefined,
     workbenchDirectory: undefined, workbenchCreate: undefined, libraryLocal: undefined,
   }
 }

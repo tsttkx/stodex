@@ -1,16 +1,18 @@
 import { MainLogger } from "electron-log"
 import log from "electron-log/main.js"
 import { app, crashReporter, netLog, shell } from "electron"
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync } from "node:fs"
+import { open, writeFile } from "node:fs/promises"
 import { ZipWriter, BlobWriter, BlobReader } from "@zip.js/zip.js"
-import { dirname, join } from "node:path"
+import { join } from "node:path"
 import { homedir } from "node:os"
+import { collectLogFiles, expireDesktopLogs, redactLogData, redactText, type LogFile } from "./log-privacy"
 import { initConsoleTransport } from "./logging-console"
 
 const MAX_LOG_AGE_DAYS = 7
 const TAIL_LINES = 1000
 const EXPORT_WINDOW = 24 * 60 * 60 * 1000
-const MAX_EXPORT_FILE_SIZE = 50 * 1024 * 1024
+const MAX_EXPORT_BYTES = 32 * 1024 * 1024
 const NET_LOG_SIZE = 20 * 1024 * 1024
 
 let root = ""
@@ -28,9 +30,10 @@ export function initLogging() {
       run,
       `${safeLogName(message?.scope ?? (message?.variables?.processType === "renderer" ? "renderer" : "main"))}.log`,
     )
+  log.hooks.push(message => ({ ...message, data: message.data.map(value => redactLogData(value)) }))
   log.initialize({ preload: false, spyRendererConsole: true })
   initConsoleTransport(log.transports.console)
-  cleanup()
+  void expireDesktopLogs(root, Date.now() - MAX_LOG_AGE_DAYS * 86400_000).catch(() => undefined)
   return (logger = log)
 }
 
@@ -43,34 +46,22 @@ export function initCrashReporter() {
 }
 
 export async function startNetLog() {
-  if (netLog.currentlyLogging) return
+  if (process.env.STODEX_DESKTOP_NET_LOG !== "1" || netLog.currentlyLogging) return
   netLogPath = join(run, "network.netlog")
   await netLog.startLogging(netLogPath, { captureMode: "default", maxFileSize: NET_LOG_SIZE })
   write("network", "net log started", { path: netLogPath })
 }
 
 export async function exportDebugLogs() {
-  const restartNetLog = netLog.currentlyLogging
-  if (restartNetLog) {
-    await netLog.stopLogging().catch((error) => write("network", "failed to stop net log", { error }))
-  }
-
   const output = join(app.getPath("downloads"), `stodex-debug-${stamp()}.zip`)
-  try {
-    write("main", "exporting debug logs", { output })
-    await writeZip(output, [
-      { name: "manifest.json", data: Buffer.from(JSON.stringify(manifest(), null, 2)) },
-      ...collect(root, "desktop"),
-      ...serverLogRoots().flatMap((dir, i) => collect(dir, `server-${i + 1}`)),
-      ...collect(app.getPath("crashDumps"), "crashpad"),
-    ])
-    shell.showItemInFolder(output)
-    return output
-  } finally {
-    if (restartNetLog) {
-      await startNetLog().catch((error) => write("network", "failed to restart net log", { error }))
-    }
-  }
+  const since = Date.now() - EXPORT_WINDOW
+  const files = await Promise.all([
+    collectLogFiles(root, "desktop", since),
+    ...serverLogRoots().map((dir, i) => collectLogFiles(dir, "server-" + (i + 1), since)),
+  ])
+  await writeZip(output, files.flat().sort((a, b) => b.modified - a.modified))
+  shell.showItemInFolder(output)
+  return output
 }
 
 export function write(
@@ -116,21 +107,6 @@ function safeLogName(name: string) {
   return name.replace(/[^a-z0-9_.-]/gi, "_") || "main"
 }
 
-function cleanup() {
-  const dir = root || dirname(log.transports.file.getFile().path)
-  const cutoff = Date.now() - MAX_LOG_AGE_DAYS * 24 * 60 * 60 * 1000
-
-  for (const entry of readdirSync(dir)) {
-    const file = join(dir, entry)
-    try {
-      const info = statSync(file)
-      if (info.mtimeMs < cutoff) rmSync(file, { recursive: true, force: true })
-    } catch {
-      continue
-    }
-  }
-}
-
 function manifest() {
   return {
     generated: new Date().toISOString(),
@@ -141,12 +117,6 @@ function manifest() {
     arch: process.arch,
     versions: process.versions,
     uptime: process.uptime(),
-    userData: app.getPath("userData"),
-    logs: root,
-    currentRun: run,
-    crashDumps: app.getPath("crashDumps"),
-    serverLogs: serverLogRoots(),
-    netLog: netLogPath,
   }
 }
 
@@ -155,36 +125,30 @@ function serverLogRoots() {
   return [...new Set([join(xdgData, "stodex", "log"), join(app.getPath("userData"), "stodex", "log")])]
 }
 
-type Entry = { name: string; path?: string; data?: Buffer }
-
-function collect(dir: string, prefix: string): Entry[] {
-  if (!existsSync(dir)) return []
-  const cutoff = Date.now() - EXPORT_WINDOW
-  const result: Entry[] = []
-  const walk = (current: string) => {
-    for (const entry of readdirSync(current)) {
-      const file = join(current, entry)
-      const info = statSync(file)
-      if (info.isDirectory()) {
-        walk(file)
-        continue
-      }
-      if (info.mtimeMs < cutoff) continue
-      if (info.size > MAX_EXPORT_FILE_SIZE) continue
-      if (file.endsWith(".heapsnapshot")) continue
-      result.push({ name: join(prefix, file.slice(dir.length + 1)).replace(/\\/g, "/"), path: file })
+// Network captures and memory dumps can contain private data. Only export
+// recent, bounded text logs, including redaction for logs from earlier versions.
+async function writeZip(output: string, entries: LogFile[]) {
+  const writer = new ZipWriter(new BlobWriter("application/zip"))
+  const add = (name: string, content: string) => writer.add(name, new BlobReader(new Blob([content])))
+  await add("manifest.json", JSON.stringify(manifest(), null, 2))
+  let remaining = MAX_EXPORT_BYTES
+  for (const entry of entries) {
+    if (entry.size > remaining) continue
+    const file = await open(entry.path, "r").catch(() => undefined)
+    if (!file) continue
+    try {
+      const info = await file.stat()
+      if (!info.isFile() || info.nlink !== 1 || info.size !== entry.size || info.mtimeMs !== entry.modified ||
+        info.dev !== entry.device || info.ino !== entry.inode || info.ctimeMs !== entry.changed) continue
+      const bytes = Buffer.alloc(info.size)
+      const { bytesRead } = await file.read(bytes, 0, bytes.length, 0)
+      if (bytesRead !== bytes.length) continue
+      await add(entry.name, redactText(bytes.toString("utf8")))
+      remaining -= bytesRead
+    } finally {
+      await file.close()
     }
   }
-  walk(dir)
-  return result
-}
-
-async function writeZip(output: string, entries: Entry[]) {
-  const writer = new ZipWriter(new BlobWriter("application/zip"))
-  for (const entry of entries) {
-    const data = entry.data ?? readFileSync(entry.path!)
-    await writer.add(entry.name, new BlobReader(new Blob([new Uint8Array(data)])))
-  }
   const zip = await writer.close()
-  writeFileSync(output, Buffer.from(await zip.arrayBuffer()))
+  await writeFile(output, Buffer.from(await zip.arrayBuffer()), { flag: "wx", mode: 0o600 })
 }

@@ -304,11 +304,20 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
   const openedShared = createMemo<ServerConnection.Any | undefined>((previous) =>
     query.activity === "workflows" || query.activity === "experience" ? managementServer() : previous,
   )
-  // Resolve the personal directory in parallel with loading the editor bundle.
+  const prepareLibrary = (connection: ServerConnection.Any) =>
+    queryClient.prefetchQuery(personalLibraryQuery(global.ensureServerCtx(connection).sdk))
+  // The first click used to wait behind all of the session's startup requests.
+  // Warm only the local directory. Lists and project imports still require an open library.
+  createEffect(() => {
+    if (platform.platform !== "desktop" || !server.ready()) return
+    const connection = libraryServer()
+    if (!connection || !ServerConnection.builtin(connection)) return
+    void prepareLibrary(connection)
+    const idle = window.requestIdleCallback(() => void Library.preload())
+    onCleanup(() => window.cancelIdleCallback(idle))
+  })
   createEffect(on(openedLibrary, (connection) => {
-    if (!connection) return
-    const context = global.ensureServerCtx(connection)
-    void queryClient.prefetchQuery(personalLibraryQuery(context.sdk))
+    if (connection) void prepareLibrary(connection)
   }))
   const [tableLink, setTableLink] = createSignal<ReturnType<typeof parseLibraryTableDeepLink>>()
   onMount(() => {

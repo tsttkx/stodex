@@ -4,7 +4,7 @@ import type { DesktopTheme } from "@stodex-ai/ui/theme/types"
 import oc2ThemeJson from "../../../ui/src/theme/themes/oc-2.json"
 import { randomUUID } from "node:crypto"
 import { rmSync } from "node:fs"
-import { app, BrowserWindow, dialog, net, nativeImage, nativeTheme, protocol } from "electron"
+import { app, BrowserWindow, dialog, net, nativeImage, nativeTheme, protocol, screen } from "electron"
 import type { IpcMainInvokeEvent, WebContents } from "electron"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
@@ -14,8 +14,8 @@ import { exportDebugLogs, write as writeLog } from "./logging"
 import { getStore, removeStoreFile } from "./store"
 import { PINCH_ZOOM_ENABLED_KEY, WINDOW_IDS_KEY } from "./store-keys"
 import { createUnresponsiveSampler } from "./unresponsive"
-import { createWindowRegistry } from "./window-registry"
-import { isTrustedRendererFrame, registerRendererPermissions } from "./renderer-permissions"
+import { createWindowRegistry, restoredWindowBounds } from "./window-registry"
+import { isMainDocument, isTrustedRendererFrame, registerRendererPermissions } from "./renderer-permissions"
 import { registerRendererNavigation } from "./renderer-navigation"
 
 const root = dirname(fileURLToPath(import.meta.url))
@@ -42,10 +42,11 @@ protocol.registerSchemesAsPrivileged([
 ])
 
 let backgroundColor: string | undefined
-let relaunchHandler = () => {
-  setAppQuitting()
-  app.relaunch()
-  app.exit(0)
+let relaunchHandler = () => app.quit()
+let savedForQuit = false
+
+export function approveSavedWindowClose() {
+  savedForQuit = true
 }
 const pinchZoomEnabled = new WeakMap<BrowserWindow, boolean>()
 const windowIDs = new WeakMap<BrowserWindow, string>()
@@ -150,12 +151,14 @@ export function createMainWindow(id: string = randomUUID()) {
     defaultHeight: 800,
   })
 
+  const bounds = { x: state.x, y: state.y, width: state.width, height: state.height }
+  const display = Number.isFinite(bounds.x) && Number.isFinite(bounds.y)
+    ? screen.getDisplayMatching(bounds)
+    : screen.getPrimaryDisplay()
   const win = new BrowserWindow({
-    x: state.x,
-    y: state.y,
-    minWidth: 800,
-    width: Math.max(800, state.width),
-    height: state.height,
+    ...(process.platform === "win32"
+      ? restoredWindowBounds(bounds, display.workArea)
+      : { ...bounds, minWidth: 800, width: Math.max(800, state.width) }),
     show: false,
     autoHideMenuBar: true,
     title: "Stodex",
@@ -175,6 +178,7 @@ export function createMainWindow(id: string = randomUUID()) {
         : {}),
     webPreferences: {
       preload: join(root, "../preload/index.js"),
+      additionalArguments: ["--stodex-app-version=" + app.getVersion()],
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -199,21 +203,11 @@ export function createMainWindow(id: string = randomUUID()) {
     event.preventDefault()
     win.setFullScreen(!win.isFullScreen())
   })
-  registerRendererNavigation(win.webContents, isTrustedRendererUrl)
+  registerRendererNavigation(win.webContents, trustedDocument)
   wireWindowRecovery(win, id)
 
-  win.webContents.session.webRequest.onBeforeSendHeaders((details, callback) => {
-    const { requestHeaders } = details
-    upsertKeyValue(requestHeaders, "Access-Control-Allow-Origin", ["*"])
-    callback({ requestHeaders })
-  })
-
-  win.webContents.session.webRequest.onHeadersReceived((details, callback) => {
-    const { responseHeaders = {} } = details
-    addRendererHeaders(details.url, responseHeaders)
-    callback({ responseHeaders })
-  })
-
+  // The desktop server accepts oc://renderer. Keep the original CORS policy for
+  // every other origin, including documents opened in the preview sandbox.
   state.manage(win)
   registerWindow(win, id)
   loadWindow(win, "index.html")
@@ -245,7 +239,7 @@ function registerWindow(win: BrowserWindow, id: string) {
   let checking = false
   let approved = false
   win.on("close", (event) => {
-    if (approved || win.webContents.isCrashed()) return
+    if (savedForQuit || approved || win.webContents.isCrashed()) return
     event.preventDefault()
     if (checking) return
     checking = true
@@ -320,7 +314,7 @@ export function registerRendererProtocol() {
 }
 
 function rendererUrl(html: string) {
-  const devUrl = process.env.ELECTRON_RENDERER_URL
+  const devUrl = app.isPackaged ? undefined : process.env.ELECTRON_RENDERER_URL
   return devUrl ? new URL(html, devUrl).href : `${rendererProtocol}://${rendererHost}/${html}`
 }
 
@@ -479,26 +473,19 @@ function isRegisteredRendererWindow(contents: WebContents | null) {
   return !!window && windowIDs.has(window) && !window.isDestroyed()
 }
 
-export function isTrustedRendererEvent(event: IpcMainInvokeEvent) {
-  return isTrustedRendererFrame(event, isTrustedRendererUrl, isRegisteredRendererWindow)
+export function isTrustedRendererEvent(event: Pick<IpcMainInvokeEvent, "sender" | "senderFrame">) {
+  return isTrustedRendererFrame(event, trustedDocument, isRegisteredRendererWindow)
+}
+
+function trustedDocument(value?: string) {
+  return isMainDocument(value, rendererUrl("index.html"))
 }
 
 function isTrustedRendererUrl(value?: string) {
-  return isRendererUrl(value)
-}
-
-function addRendererHeaders(value: string, headers: Record<string, any>) {
-  upsertKeyValue(headers, "Access-Control-Allow-Origin", ["*"])
-  upsertKeyValue(headers, "Access-Control-Allow-Headers", ["*"])
-  if (isRendererUrl(value, true)) upsertKeyValue(headers, documentPolicyHeader, [jsCallStacksDocumentPolicy])
-}
-
-function isRendererUrl(value?: string, html = false) {
   if (!value || !URL.canParse(value)) return false
   const url = new URL(value)
-  if (html && !url.pathname.endsWith(".html")) return false
   if (url.protocol === `${rendererProtocol}:` && url.host === rendererHost) return true
-  const devUrl = process.env.ELECTRON_RENDERER_URL
+  const devUrl = app.isPackaged ? undefined : process.env.ELECTRON_RENDERER_URL
   if (!devUrl || !URL.canParse(devUrl)) return false
   return url.origin === new URL(devUrl).origin
 }
@@ -524,18 +511,4 @@ function clampZoom(value: number) {
 
 function updateZoom(win: BrowserWindow) {
   win.webContents.send("zoom-factor-changed", win.webContents.getZoomFactor())
-}
-
-function upsertKeyValue(obj: Record<string, any>, keyToChange: string, value: any) {
-  const keyToChangeLower = keyToChange.toLowerCase()
-  for (const key of Object.keys(obj)) {
-    if (key.toLowerCase() === keyToChangeLower) {
-      // Reassign old key
-      obj[key] = value
-      // Done
-      return
-    }
-  }
-  // Insert at end instead
-  obj[keyToChange] = value
 }

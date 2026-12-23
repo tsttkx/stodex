@@ -301,6 +301,11 @@
   outline: 2px solid var(--border-focused-base, var(--text-weak));
   outline-offset: 1px;
 }
+:is(.model-settings, .model-dialog) :is(input:not([type="checkbox"], [type="radio"], [type="file"], [type="range"]), select, textarea):focus {
+  border-color: var(--editor-focus-line);
+  outline: var(--editor-focus-outline);
+  outline-offset: -1px;
+}
 .model-settings .model-api-format::picker(select) {
   position-area: block-end span-inline-end;
   position-try-fallbacks: none;

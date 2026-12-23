@@ -65,6 +65,7 @@ export const readAggregate = Effect.fn("EventV2.readAggregate")(function* <A>(
   input: {
     readonly aggregateID: string
     readonly after?: number
+    readonly sequences?: readonly number[]
     readonly limit: number
     readonly manifest: {
       readonly definitions: ReadonlyMap<string, Definition>
@@ -80,6 +81,7 @@ export const readAggregate = Effect.fn("EventV2.readAggregate")(function* <A>(
       and(
         eq(EventTable.aggregate_id, input.aggregateID),
         gt(EventTable.seq, after),
+        input.sequences && inArray(EventTable.seq, [...input.sequences]),
         inArray(EventTable.type, Array.from(input.manifest.definitions.keys())),
       ),
     )

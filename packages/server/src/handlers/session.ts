@@ -546,6 +546,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
             .history({
               sessionID: ctx.params.sessionID,
               after: ctx.query.after,
+                inputIDs: ctx.query.inputIDs,
               limit: ctx.query.limit ?? DefaultSessionHistoryLimit,
             })
             .pipe(

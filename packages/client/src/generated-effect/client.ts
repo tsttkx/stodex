@@ -509,11 +509,12 @@ type Endpoint5_28Input = {
   readonly sessionID: Endpoint5_28Request["params"]["sessionID"]
   readonly limit?: Endpoint5_28Request["query"]["limit"]
   readonly after?: Endpoint5_28Request["query"]["after"]
+  readonly inputIDs?: Endpoint5_28Request["query"]["inputIDs"]
 }
 const Endpoint5_28 = (raw: RawClient["server.session"]) => (input: Endpoint5_28Input) =>
   raw["session.history"]({
     params: { sessionID: input["sessionID"] },
-    query: { limit: input["limit"], after: input["after"] },
+    query: { limit: input["limit"], after: input["after"], inputIDs: input["inputIDs"] },
   }).pipe(Effect.mapError(mapClientError))
 
 type Endpoint5_29Request = Parameters<RawClient["server.session"]["session.events"]>[0]

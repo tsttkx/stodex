@@ -1,5 +1,5 @@
 import { WebLoading } from "@/components/web-loading"
-import { For, Match, Show, Switch, createEffect, createMemo, onCleanup, type JSX } from "solid-js"
+import { For, Match, Show, Switch, createEffect, createMemo, createUniqueId, onCleanup, type JSX } from "solid-js"
 import { Portal } from "solid-js/web"
 import { createStore } from "solid-js/store"
 import { createMediaQuery } from "@solid-primitives/media"
@@ -181,6 +181,9 @@ export function SessionSidePanel(props: {
   const openedTabs = tabState.openedTabs
   const activeTab = tabState.activeTab
   const activeFileTab = tabState.activeFileTab
+  // The title bar and active panel mount independently. Link them before either registers with Tabs.
+  const fileTabsID = createUniqueId()
+  const fileTabID = (tab: string) => `${fileTabsID}-file-${encodeURIComponent(tab)}`
 
   createEffect(() => {
     if (!props.workbenchTerminals || !terminal.ready()) return
@@ -410,6 +413,7 @@ export function SessionSidePanel(props: {
                     fallback={
                       <SortableTab
                         tab={tab}
+                        tabID={fileTabID(tab)}
                         temporary={temporaryTab() === tab}
                         onTabClose={tabs().close}
                         onTabDoubleClick={temporaryTab() === tab ? openTab : undefined}
@@ -491,6 +495,8 @@ export function SessionSidePanel(props: {
               >
                 <Tabs.Trigger
                   value={SESSION_OPEN_FILE_TAB}
+                  id={fileTabID(tab)}
+                  aria-controls={`panel-${fileTabID(tab)}`}
                   closeButton={
                     <TooltipKeybind
                       title={language.t("common.closeTab")}
@@ -691,6 +697,7 @@ export function SessionSidePanel(props: {
                       <Show when={browserTab()}>
                         <SessionFileBrowserTab
                           tab={browserTab()!}
+                          tabID={fileTabID(browserTab()!)}
                           placeholder={browserTab() === SESSION_OPEN_FILE_TAB}
                           active={file.pathFromTab(browserTab()!)}
                           kinds={browserKinds()}
@@ -702,7 +709,7 @@ export function SessionSidePanel(props: {
                       </Show>
 
                       <Show when={!props.fileBrowserState && activeFileTab()} keyed>
-                        {(tab) => <FileTabContent tab={tab} />}
+                        {(tab) => <FileTabContent tab={tab} tabID={fileTabID(tab)} />}
                       </Show>
                     </Tabs>
                     <DragOverlay>

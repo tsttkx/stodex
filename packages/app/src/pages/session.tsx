@@ -81,7 +81,7 @@ import { useSync } from "@/context/sync"
 import { useTabs } from "@/context/tabs"
 import { TerminalProvider, useTerminal } from "@/context/terminal"
 import { PromptInput } from "@/components/prompt-input"
-import { type FollowupDraft, sendFollowupDraft } from "@/components/prompt-input/submit"
+import { type FollowupDraft, prepareFollowup, sendFollowupDraft, type StageSteer } from "@/components/prompt-input/submit"
 import {
   createPromptInputController,
   createSessionComposerController,
@@ -137,11 +137,11 @@ import {
 import { useUsageExceededDialogs } from "./session/usage-exceeded-dialogs"
 import { createSessionOwnership } from "./session/session-ownership"
 import { createSessionLineage } from "./session/session-lineage"
-import { webSessionRuntime } from "@/utils/web-session-runtime"
+import { observeWebSessionInput, webSessionRuntime } from "@/utils/web-session-runtime"
 import { permissionModeSystemPrompt } from "@/utils/web-permission-prompts"
 import { nextRevertedUser, revertedMessageIDs } from "@/utils/session-revert"
 
-type FollowupItem = FollowupDraft & { id: string; sentAfter?: number }
+type FollowupItem = FollowupDraft & { id: string; sentAfter?: number; steerRequested?: boolean }
 type FollowupEdit = Pick<FollowupItem, "id" | "prompt" | "context">
 const emptyFollowups: FollowupItem[] = []
 
@@ -1351,34 +1351,31 @@ export default function Page() {
     on(
       () => {
         const id = params.id
-        return [
-          sdk().directory,
-          id,
-          id ? (sync().data.session_status[id]?.type ?? "idle") : "idle",
-          id ? composer.blocked() : false,
-        ] as const
+        const active = !!id && (sync().data.session_working(id) || composer.blocked())
+        return { scope: sdk().scope, dir: sdk().directory, id, active }
       },
-      ([dir, id, status, blocked]) => {
+      ({ scope, dir, id, active }, previous) => {
+        // The first render may already be busy. A retry within that same turn
+        // must not schedule another read or cancel the pending first one.
+        if (active && previous?.active && previous.scope === scope && previous.dir === dir && previous.id === id) return
         if (todoFrame !== undefined) cancelAnimationFrame(todoFrame)
         if (todoTimer !== undefined) window.clearTimeout(todoTimer)
         todoFrame = undefined
         todoTimer = undefined
-        if (!id) return
-        if (status === "idle" && !blocked) return
+        if (!id || !active) return
         const cached = untrack(() => sync().data.todo[id] !== undefined)
 
         todoFrame = requestAnimationFrame(() => {
           todoFrame = undefined
           todoTimer = window.setTimeout(() => {
             todoTimer = undefined
-            if (sdk().directory !== dir || params.id !== id) return
+            if (sdk().scope !== scope || sdk().directory !== dir || params.id !== id) return
             untrack(() => {
               void sync().session.todo(id, cached ? { force: true } : undefined)
             })
           }, 0)
         })
       },
-      { defer: true },
     ),
   )
 
@@ -2303,6 +2300,54 @@ export default function Page() {
     return followup.items[id] ?? emptyFollowups
   })
 
+  const [sendingRows, setSendingRows] = createStore<Record<string, string[] | undefined>>({})
+  const followupBusy = (sessionID: string, id?: string) =>
+    id ? !!sendingRows[sessionID]?.includes(id) : !!sendingRows[sessionID]?.length
+  const reserveFollowup = (sessionID: string, id: string) => {
+    setSendingRows(sessionID, rows => [...(rows ?? []), id])
+    return () => setSendingRows(sessionID, rows => rows && rows.length > 1 ? rows.filter(row => row !== id) : undefined)
+  }
+  // Both Enter and the dock persist the original ID before posting. Store
+  // click order here, never reorder bubbles when receipts arrive out of order.
+  const stageSteer: StageSteer = item => {
+    const done = batch(() => {
+      const release = reserveFollowup(item.sessionID, item.id)
+      setFollowup("items", item.sessionID, items => [
+        ...(items ?? []).filter(entry => entry.id !== item.id),
+        { ...item, steerRequested: true },
+      ])
+      if (params.id === item.sessionID && !autoScroll.userScrolled()) resumeScroll()
+      return release
+    })
+    const onCursor = (seq: number) => setFollowup("items", item.sessionID, items =>
+      items?.map(entry => entry.id === item.id && !entry.sentAfter ? { ...entry, sentAfter: seq } : entry),
+    )
+    return {
+      done,
+      onCursor,
+      onAdmitted: receipt => {
+        if (receipt.cancelledSeq === undefined) return onCursor(receipt.admittedSeq ?? 0)
+        setFollowup("items", item.sessionID, items => items?.filter(entry => entry.id !== item.id))
+      },
+    }
+  }
+  const [recoveringSteers, setRecoveringSteers] = createSignal<string[]>([])
+  const pendingSteers = createMemo(() => queuedFollowups().filter(item =>
+    item.sentAfter !== undefined || recoveringSteers().includes(item.id) ||
+    (item.steerRequested && followupBusy(item.sessionID, item.id)),
+  ))
+  // Admission replaces the store object. Keep the same parts (including
+  // attachment IDs) and creation time until the matching history event.
+  const steerRows = createMemo<{ message: UserMessage; parts: Part[]; sent: boolean }[]>((previous) =>
+    pendingSteers().map(item => {
+      const sent = item.sentAfter !== undefined
+      const row = previous?.find(row => row.message.id === item.id && row.message.sessionID === item.sessionID)
+      if (row) return row.sent === sent ? row : { ...row, sent }
+      const draft = prepareFollowup(item, item.id)
+      return { message: draft.message, parts: draft.optimisticParts, sent }
+    }),
+  )
+
   const editingFollowup = createMemo(() => {
     const id = params.id
     if (!id) return
@@ -2310,7 +2355,7 @@ export default function Page() {
   })
 
   const followupMutation = useMutation(() => ({
-    mutationFn: async (input: { sessionID: string; id: string; manual?: boolean }) => {
+    mutationFn: async (input: { sessionID: string; id: string; manual?: boolean; stops?: number; steer?: ReturnType<StageSteer> }) => {
       if (!chatReady()) return
       const owner = sessionOwnership.capture()
       const item = (followup.items[input.sessionID] ?? []).find((entry) => entry.id === input.id)
@@ -2326,6 +2371,7 @@ export default function Page() {
           },
         )
         if (!saved || !owner.current() || !chatReady()) return
+        if (input.stops !== undefined && webSessionRuntime(sdk().client, sdk().scope).stopped(input.sessionID) !== input.stops) return
       }
 
       setFollowup("failed", input.sessionID, undefined)
@@ -2344,13 +2390,8 @@ export default function Page() {
             }
           : undefined,
         optimisticBusy: item.sessionDirectory === sdk().directory && !busy(input.sessionID),
-        onAdmitted: input.manual && isWebInterface(platform) ? receipt => {
-          setFollowup("items", input.sessionID, items => items?.flatMap(entry => {
-            if (entry.id !== input.id) return [entry]
-            if (receipt.cancelledSeq !== undefined) return []
-            return [{ ...entry, sentAfter: receipt.admittedSeq ?? 0 }]
-          }))
-        } : undefined,
+        onAdmitted: input.steer?.onAdmitted,
+        onCursor: input.steer?.onCursor,
       }).catch((err) => {
         setFollowup("failed", input.sessionID, input.id)
         fail(err)
@@ -2358,8 +2399,7 @@ export default function Page() {
       })
       if (!ok) return
 
-      // Keep a visible receipt until promotion, rather than making a steer
-      // disappear during a long provider/tool step. This is not a new turn.
+      // Keep the same message ID until the authoritative user event arrives.
       setFollowup("items", input.sessionID, items => (items ?? []).flatMap(entry => {
         if (entry.id !== input.id) return [entry]
         if (input.manual && isWebInterface(platform)) return [{ ...entry, sentAfter: entry.sentAfter ?? 0 }]
@@ -2368,10 +2408,6 @@ export default function Page() {
       if (input.manual) setFollowup("paused", input.sessionID, undefined)
     },
   }))
-
-  // Reserve a row before the mutation dispatches, including across session switches.
-  const [sendingRows, setSendingRow] = createStore<Record<string, string | undefined>>({})
-  const followupBusy = (sessionID: string) => !!sendingRows[sessionID]
 
   const sendingFollowup = createMemo(() => {
     const id = params.id
@@ -2411,14 +2447,14 @@ export default function Page() {
     setFollowup("paused", draft.sessionID, undefined)
   }
 
+  const dockItems = createMemo(() => queuedFollowups().filter(item => !pendingSteers().some(entry => entry.id === item.id)))
   const followupDock = createMemo(
-    mapArray(queuedFollowups, (item) => {
+    mapArray(dockItems, (item) => {
       const image = item.prompt.find((part) => part.type === "image")
       return {
         id: item.id,
         text: followupText(item),
         thumbnail: image?.dataUrl.startsWith("data:image/") ? image.dataUrl : undefined,
-        get sent() { return item.sentAfter !== undefined },
       }
     }),
   )
@@ -2427,18 +2463,22 @@ export default function Page() {
     if (sync().session.get(sessionID)?.parentID) return Promise.resolve()
     const item = (followup.items[sessionID] ?? []).find((entry) => entry.id === id)
     if (!item || item.sentAfter !== undefined) return Promise.resolve()
-    if (followupBusy(sessionID)) return Promise.resolve()
+    if (followupBusy(sessionID, opts?.manual ? id : undefined)) return Promise.resolve()
 
-    setSendingRow(sessionID, id)
+    const stops = opts?.manual && isWebInterface(platform)
+      ? webSessionRuntime(sdk().client, sdk().scope).stopped(sessionID)
+      : undefined
+    const steer = stops !== undefined ? stageSteer(item) : undefined
+    const release = steer?.done ?? reserveFollowup(sessionID, id)
     return followupMutation
-      .mutateAsync({ sessionID, id, manual: opts?.manual })
-      .finally(() => setSendingRow(sessionID, undefined))
+      .mutateAsync({ sessionID, id, manual: opts?.manual, stops, steer })
+      .finally(release)
   }
 
   const editFollowup = (id: string) => {
     const sessionID = params.id
     if (!sessionID) return
-    if (followupBusy(sessionID)) return
+    if (followupBusy(sessionID, id)) return
 
     const item = queuedFollowups().find((entry) => entry.id === id)
     if (!item || item.sentAfter !== undefined) return
@@ -2568,7 +2608,7 @@ export default function Page() {
     const sessionID = params.id
     if (!sessionID) return
 
-    const item = queuedFollowups().find(entry => entry.sentAfter === undefined)
+    const item = queuedFollowups().find(entry => entry.sentAfter === undefined && !entry.steerRequested)
     if (!item) return
     if (followupBusy(sessionID)) return
     if (followup.failed[sessionID] === item.id) return
@@ -2586,13 +2626,25 @@ export default function Page() {
     const visible = new Set(userMessages()
       .filter(message => !serverSync().session.optimistic.has(sessionID, message.id))
       .map(message => message.id))
-    if (!queuedFollowups().some(item => item.sentAfter !== undefined && visible.has(item.id))) return
+    if (!queuedFollowups().some(item => visible.has(item.id))) return
     setFollowup("items", sessionID, items => items?.filter(item => !visible.has(item.id)))
   })
 
   createEffect(() => {
     const context = sdk()
     const stop = context.event.listen(({ details: event }) => {
+      // Both HTTP attempts may have lost their replies. An admission which
+      // arrives after the retry row was restored still owns that exact ID.
+      if (event.type === "session.next.prompt.admitted") {
+        const props = event.properties
+        if (followupBusy(props.sessionID, props.messageID)) return
+        const item = followup.items[props.sessionID]?.find(entry => entry.id === props.messageID)
+        if (!item?.steerRequested || item.sentAfter !== undefined) return
+        setFollowup("items", props.sessionID, rows => rows?.map(entry =>
+          entry.id === props.messageID ? { ...entry, sentAfter: 0 } : entry,
+        ))
+        return
+      }
       if (event.type !== "session.next.prompt.decided" || event.properties.decision !== "cancel") return
       setFollowup("items", event.properties.sessionID, items => items?.filter(item => item.id !== event.properties.messageID))
     })
@@ -2604,31 +2656,61 @@ export default function Page() {
   createEffect(on([sessionKey, () => transport.ready(), followupReady, messagesReady], () => {
     const sessionID = params.id
     if (!sessionID || !transport.ready() || !followupReady() || !messagesReady()) return
-    const receipts = untrack(() => queuedFollowups().filter(item => item.sentAfter !== undefined))
+    const receipts = untrack(() => queuedFollowups().filter(item => item.sentAfter !== undefined || item.steerRequested))
     if (!receipts.length) return
     const context = sdk()
     const target = serverSync().session
-    let active = true
-    onCleanup(() => { active = false })
-    void (async () => {
-      let after = Math.min(...receipts.map(item => item.sentAfter!))
-      const pending = new Set(receipts.map(item => item.id))
-      while (active && pending.size) {
+    const runtime = webSessionRuntime(context.client, context.scope)
+    // Stop can run while the lookup is pending. Register every submitted ID
+    // first, including those whose receipts were lost, but never queued drafts.
+    for (const item of receipts) runtime.recoverInput(sessionID, item.id)
+    setRecoveringSteers(receipts.filter(item => item.sentAfter === undefined).map(item => item.id))
+    const replay = new AbortController()
+    onCleanup(() => {
+      replay.abort()
+      setRecoveringSteers([])
+    })
+    const reconcile = async (batch: typeof receipts) => {
+      let after = Math.min(...batch.map(item => item.sentAfter ?? 0))
+      const inputIDs = batch.map(item => item.id)
+      const pending = new Set(inputIDs)
+      const readPage = (after: number) => context.client.v2.session.history(
+        { sessionID, after, limit: 100, inputIDs },
+        { throwOnError: true, signal: replay.signal },
+      )
+      while (!replay.signal.aborted && pending.size) {
         const previous = after
-        const result = await context.client.v2.session.history({ sessionID, after, limit: 200 }, { throwOnError: true })
-        if (!active) return
+        const result = await readPage(after)
+        if (replay.signal.aborted) return
         for (const event of result.data.data) {
           after = Math.max(after, event.durable?.seq ?? after)
+          if (event.data.sessionID !== sessionID) continue
+          if (event.type === "session.next.prompt.admitted" && pending.has(event.data.messageID)) {
+            setFollowup("items", sessionID, items => items?.map(item =>
+              item.id === event.data.messageID && !item.sentAfter
+                ? { ...item, sentAfter: event.durable?.seq ?? 0 }
+                : item,
+            ))
+          }
           if (event.type !== "session.next.prompted" &&
               !(event.type === "session.next.prompt.decided" && event.data.decision === "cancel")) continue
           if (!pending.delete(event.data.messageID)) continue
+          observeWebSessionInput(context.scope, sessionID, event.data.messageID, true)
           if (event.type === "session.next.prompted") target.apply({ id: event.id, type: event.type, properties: event.data })
           if (event.type === "session.next.prompt.decided")
             setFollowup("items", sessionID, items => items?.filter(item => item.id !== event.data.messageID))
         }
         if (!result.data.hasMore || after <= previous) return
       }
-    })().catch(error => { if (active) fail(error) })
+    }
+    void (async () => {
+      // The query accepts up to 32 IDs. Keep paging for older servers which
+      // return all intervening events instead of filtering by input.
+      for (let i = 0; i < receipts.length && !replay.signal.aborted; i += 32)
+        await reconcile(receipts.slice(i, i + 32))
+    })().catch(error => { if (!replay.signal.aborted) fail(error) }).finally(() => {
+      if (!replay.signal.aborted) setRecoveringSteers([])
+    })
   }))
 
   createResizeObserver(
@@ -2708,7 +2790,7 @@ export default function Page() {
   useUsageExceededDialogs()
 
   const showComposerChanges = createMemo(
-    () => isWebInterface(platform) && newSessionDesign() && !!params.id && turnDiffs().length > 0,
+    () => isWebInterface(platform) && newSessionDesign() && !!params.id && !pendingSteers().length && turnDiffs().length > 0,
   )
   const floatingComposerChanges = createMemo(
     () =>
@@ -2743,7 +2825,7 @@ export default function Page() {
               onEdit: editFollowup,
               onRemove: (id) => {
                 const sessionID = params.id
-                if (!sessionID || followupBusy(sessionID)) return
+                if (!sessionID || followupBusy(sessionID, id)) return
                 setFollowup("items", sessionID, (items) => items?.filter((entry) => entry.id !== id || entry.sentAfter !== undefined))
                 setFollowup("failed", sessionID, (failed) => (failed === id ? undefined : failed))
               },
@@ -2839,9 +2921,7 @@ export default function Page() {
                 onEditLoaded={clearFollowupEdit}
                 shouldQueue={queueEnabled}
                 onQueue={queueFollowup}
-                onSteer={draft => setFollowup("items", draft.sessionID, items => [
-                  ...(items ?? []).filter(item => item.id !== draft.id), draft,
-                ])}
+                stageSteer={stageSteer}
                 onAbort={() => {
                   const id = params.id
                   if (!id) return
@@ -2973,6 +3053,7 @@ export default function Page() {
               {(id) => (
                 <MessageTimeline
                   sessionID={id}
+                  steers={steerRows()}
                   hasMessageTarget={() => !!(location.hash || ui.pendingMessage)}
                   canvasItems={canvasItems}
                   renderCanvas={(id, open, change) => (

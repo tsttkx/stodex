@@ -252,7 +252,10 @@ export namespace Timeline {
     const title = reasoningHeading(text)
     if (title) return title
     const first = text.match(/[^\s][^\r\n]*/)?.[0]
-    return first ? cleanHeading(first) || undefined : undefined
+    // A plain heading can contain file names and versions. Once a sentence
+    // ends, keep the prose in the transcript instead of streaming it as a title.
+    if (!first || /[。！？!?]|\.(?:\s|$)/.test(first)) return
+    return cleanHeading(first) || undefined
   }
 
   export function reasoningHeading(text: string) {

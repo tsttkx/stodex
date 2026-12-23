@@ -111,6 +111,7 @@ import { ToolResultBudget } from "./tool-result-budget"
 import { EventTable } from "../../event/sql"
 import { Microcompact } from "./microcompact"
 import { ComputerScreenshots } from "./computer-screenshots"
+import { WorkspaceReads } from "./workspace-reads"
 import { PairToolResults } from "./pair-tool-results"
 import { DeferredTools } from "./deferred-tools"
 import { AgentListing } from "./agent-listing"
@@ -969,6 +970,11 @@ const layer = Layer.effect(
       if (ordinaryTask && !toolMaterialization.definitions.length)
         return yield* new TaskExecutionError({ message: "Agent would be spawned with zero tools after applying its tool restrictions." })
       const runtimeOptions = SessionRunnerModel.runtimeOptions(model)
+      // Task dispatch records the resolved thinking mode even with fresh
+      // history. Only canvas, team and context forks also inherit effort.
+      const inheritOptions = !session.model?.variant ||
+        (session.model.variant === "default" && (canvas || ordinaryTask || forkTranscript?.contextMode === "fork"))
+      const inheritedOptions = inheritOptions ? forkTranscript?.runtimeOptions : undefined
       const messages = toLLMMessages(
         entries.map((entry) => entry.message),
         model,
@@ -1042,7 +1048,7 @@ const layer = Layer.effect(
       ]
       const roster = forkTranscript?.querySource.startsWith("agent:") &&
         toolMaterialization.definitions.some((definition) => definition.name === "SendMessage") &&
-        (yield* SessionAgentTask.latest(db, session.id))
+        ordinaryTask
         ? latestCacheSafeParams.get(session.id)?.userContext["agent-roster"] ??
           (yield* AgentMessage.roster(db, session.id).pipe(Effect.map((names) =>
             names ? `Agents in this conversation (SendMessage recipients):\n${names}` : "")))
@@ -1061,15 +1067,8 @@ const layer = Layer.effect(
           model,
           toolMaterialization,
           subagentPolicy: ordinary ? subagentPolicy : undefined,
-          thinking: forkTranscript?.runtimeOptions && (!session.model?.variant || (canvas && session.model.variant === "default"))
-            ? forkTranscript.runtimeOptions.thinking
-            : runtimeOptions.thinking,
-          effort:
-            session.model?.variant && (!canvas || session.model.variant !== "default")
-              ? runtimeOptions.effort
-              : (teamMember || canvas) && forkTranscript?.runtimeOptions
-                ? forkTranscript.runtimeOptions.effort
-                : inherited?.runtimeOptions ? inherited.runtimeOptions.effort : runtimeOptions.effort,
+          thinking: inheritedOptions ? inheritedOptions.thinking : runtimeOptions.thinking,
+          effort: inheritedOptions && (canvas || teamMember || inherited) ? inheritedOptions.effort : runtimeOptions.effort,
           promptCacheKey:
             inherited?.promptCacheKey ??
             (/^ses_[0-9a-f]{64}$/.test(session.id) ? session.id.slice(4) : session.id),
@@ -1162,6 +1161,9 @@ const layer = Layer.effect(
       const awaitingTools = promotion && (store.awaitingToolResults
         ? yield* store.awaitingToolResults(sessionID)
         : (yield* getContext(sessionID)).findLast((message) => message.type === "assistant")?.finish === "tool-calls")
+      const steering = querySource === "repl_main_thread" && !observedSession.parentID && !manualCompact
+        ? yield* SessionLiveMessage.watchSteers(sessionID)
+        : undefined
       const cutoff = promotion ? yield* EventV2.latestSequence(db, sessionID) : 0
       const queuedInput =
         promotion === "queue" ? yield* SessionInput.promoteNextQueuedInput(db, events, sessionID) : undefined
@@ -1668,7 +1670,13 @@ const layer = Layer.effect(
       const pendingSubtask = subtask && !entries.slice(lastUserIndex + 1).some((entry) =>
         entry.message.type === "assistant" && entry.message.content.some((part) => part.type === "tool" && part.id === commandCallID))
         ? subtask : undefined
-      const toolOverrides = lastUser?.type === "user" ? lastUser.tools : undefined
+      const interactive = querySource === "repl_main_thread" && !session.parentID && !singleResponse &&
+        session.metadata?.staticWorkflow === undefined && session.metadata?.dynamicWorkflow === undefined
+      const skipSkills = interactive && lastUser?.type === "user" &&
+        (lastUser.tools?.skill === false || SkillGuidance.optedOut(lastUser.text))
+      const toolOverrides = lastUser?.type === "user"
+        ? skipSkills ? { ...lastUser.tools, skill: false } : lastUser.tools
+        : undefined
       const cachedTools = singleResponse ? undefined : cacheSafeParams.toolUseContext.toolMaterialization
       // A parent can launch a Static Workflow mid-turn. Its progress observer
       // must follow current ownership, including when provider parameters are reused.
@@ -1746,7 +1754,7 @@ const layer = Layer.effect(
             Tool.definition(StructuredOutput.NAME, structuredTool),
           ]
         : baseToolMaterialization?.definitions
-      const toolMaterialization: ToolRegistry.Materialization | undefined = structuredTool
+      const sessionTools: ToolRegistry.Materialization | undefined = structuredTool
         ? {
             definitions: definitions ?? [],
             settle: (input) => {
@@ -1784,6 +1792,10 @@ const layer = Layer.effect(
             },
           }
         : baseToolMaterialization
+      const reads = interactive && !subtask && lastUser?.type === "user" && sessionTools
+        ? WorkspaceReads.prepare(lastUser, historyMessages.slice(lastUserIndex + 1), sessionTools.definitions)
+        : undefined
+      const toolMaterialization = reads && sessionTools ? { ...sessionTools, definitions: reads.definitions } : sessionTools
       const previousStructuredCalls = entries
         .slice(lastUserIndex + 1)
         .flatMap((entry) =>
@@ -1900,8 +1912,9 @@ const layer = Layer.effect(
       ]
       const deferred = DeferredTools.prepare({
         model,
+        localSearch: interactive && !structuredFormat && !subtask,
         tools: toolMaterialization?.definitions ?? [],
-        messages: messagesWithPlanMode,
+        messages: skipSkills ? SkillGuidance.withoutSkills(messagesWithPlanMode) : messagesWithPlanMode,
       })
       const agentListing = AgentListing.prepare({
         agents: yield* agents.all(),
@@ -2046,7 +2059,7 @@ const layer = Layer.effect(
         ? ToolGuidance.placeChecklist(messagesWithMCPInstructions, historyMessages, checklist)
         : { messages: messagesWithMCPInstructions, placement: undefined }
       const workflowGeneration = Workbench.workflowSampling(session.metadata?.dynamicWorkflow)
-      const request = yield* sessionPlugin.transformRequest({
+      const transformed = yield* sessionPlugin.transformRequest({
         sessionID: session.id,
         agent: agent.id,
         variant: session.model?.variant ?? agent.info?.model?.variant,
@@ -2081,7 +2094,10 @@ const layer = Layer.effect(
             ...(rosterPrompt && !cacheSafeParams.systemPrompt.some((part) => part.text === rosterPrompt)
               ? [SystemPart.make(rosterPrompt)] : []),
             ...(turnSystem ? [SystemPart.make(turnSystem)] : []),
-            ...Object.values(cacheSafeParams.systemContext)
+            ...Object.entries(cacheSafeParams.systemContext)
+              .map(([key, part]) => !skipSkills ? part : key === "baseline"
+                ? SkillGuidance.withoutCatalog(part)
+                : key === "core/claude-add-dir-skills" ? "" : part)
               .filter((part) => part.length > 0)
               .map(SystemPart.make),
             ...(structuredFormat ? [SystemPart.make(StructuredOutput.SYSTEM_PROMPT)] : []),
@@ -2093,7 +2109,7 @@ const layer = Layer.effect(
           ],
           messages: checklistInput.messages,
           tools: deferred.tools,
-          toolChoice: singleResponse ? "none" : structuredFormat ? "required" : undefined,
+          toolChoice: singleResponse || (reads?.guidance && !deferred.tools.length) ? "none" : structuredFormat ? "required" : undefined,
         }),
       }).pipe(Effect.map((request) => {
         const messages = ComputerScreenshots.retain(request.messages)
@@ -2105,8 +2121,22 @@ const layer = Layer.effect(
           toolChoice: "none",
           system: [...request.system, SystemPart.make(responseGuidance)],
         })
+        if (reads?.guidance && (!reads.complete || request.tools.length)) return LLM.updateRequest(request, {
+          messages,
+          system: [...request.system, SystemPart.make(reads.guidance)],
+        })
         return messages === request.messages ? request : { ...request, messages }
       }))
+      // Keep the no-tools boundary after the last result. Some providers otherwise
+      // imitate a previous call in plain text even with tool_choice set to none.
+      const request = reads?.complete && reads.guidance && !transformed.tools.length
+        ? LLM.updateRequest(transformed, {
+            toolChoice: "none",
+            messages: [...transformed.messages, Message.system(
+              reads.guidance + " This is the final answer. No tools are available. Return only the answer in the user's requested format, without commands, tool calls or DSML/XML tool markup.",
+            )],
+          })
+        : transformed
       PromptCacheBreak.record({ request, querySource, trackingID: session.id })
       const restoreFile = toolMaterialization
         ? (filename: string, range?: SessionCompaction.FileReadRange) =>
@@ -2224,7 +2254,7 @@ const layer = Layer.effect(
       latestCacheSafeParams.set(session.id, {
         // A notification's single-response restrictions belong to that turn,
         // not to the maintenance forks that update memory after it finishes.
-        systemPrompt: request.system.filter(part => part.text !== responseGuidance),
+        systemPrompt: request.system.filter(part => part.text !== responseGuidance && part.text !== reads?.guidance),
         userContext: cacheSafeParams.userContext,
         systemContext: {},
         additionalDirectoryContext: cacheSafeParams.additionalDirectoryContext,
@@ -2234,7 +2264,7 @@ const layer = Layer.effect(
           model,
           toolMaterialization: singleResponse ? cacheSafeParams.toolUseContext.toolMaterialization : baseToolMaterialization,
         },
-        forkContextMessages: request.messages,
+        forkContextMessages: transformed.messages,
       })
       if (manualCompact) {
         const compacted = yield* compaction.compactNow({
@@ -2301,7 +2331,9 @@ const layer = Layer.effect(
         PromptCacheBreak.notifyCompaction(querySource, session.id)
         return yield* Effect.die(continueAfterCompaction(currentStep, taskBudgetAfterCompaction(entries, taskBudget)))
       }
+      const snapshotStart = performance.now()
       const startSnapshot = yield* snapshots.capture()
+      const snapshotMs = Math.round(performance.now() - snapshotStart)
       const publisher = createLLMEventPublisher(events, {
         sessionID: session.id,
         agent: cacheSafeParams.toolUseContext.agent,
@@ -2387,10 +2419,32 @@ const layer = Layer.effect(
       let receivedFinish = false
       let overflowFailure: ProviderErrorEvent | undefined
       let fallbackFailure: ProviderErrorEvent | undefined
+      const handoff = interactive && steering && !structuredFormat && !pendingSubtask
+        ? yield* Deferred.make<void>()
+        : undefined
+      const turn = { sealed: false, yielded: false }
+      if (handoff) steering?.listen(cutoff, () => {
+        if (turn.sealed || turn.yielded) return
+        turn.yielded = true
+        Deferred.doneUnsafe(handoff, Effect.void)
+      })
+      const continued = () => ({
+        // The outer loop checks pending steers before declaring the session idle.
+        // Do not charge a partial answer against the previous agent step limit.
+        needsContinuation: false,
+        finish: undefined,
+        promoted: promoted > 0,
+        step: currentStep,
+        maxTurns: agent.info?.steps,
+        taskBudget,
+        inputIDs: promotedInputs.map((input) => input.id),
+        assistantMessageID: publisher.messageID(),
+      })
+      if (turn.yielded) return continued()
       // A slash command can explicitly dispatch a subagent. Feed its durable
       // call through the same tool settlement path before the next provider turn.
       latency.provider = performance.now()
-      if (!pendingSubtask) yield* Effect.logInfo("session latency", { sessionID, stage: "provider-start", step, prepareMs: Math.round(latency.provider - latency.started) })
+      if (!pendingSubtask) yield* Effect.logInfo("session latency", { sessionID, stage: "provider-start", step, prepareMs: Math.round(latency.provider - latency.started), snapshotMs })
       const turnStream = pendingSubtask ? Stream.make(
         LLMEvent.stepStart({ index: 0 }),
         LLMEvent.toolCall({ id: commandCallID!, name: "Task", input: {
@@ -2421,6 +2475,11 @@ const layer = Layer.effect(
       const providerStream = turnStream.pipe(
         Stream.runForEach((event) =>
           Effect.gen(function* () {
+              // Decide before the first yield. Once any tool input has started,
+              // preserve its entire call, local execution and provider settlement.
+              if (turn.yielded) return
+              if (event.type !== "step-start" && !event.type.startsWith("text-") && !event.type.startsWith("reasoning-"))
+                turn.sealed = true
               if (!pendingSubtask && !latency.firstEvent) {
                 latency.firstEvent = true
                 yield* Effect.logInfo("session latency", { sessionID, stage: "first-provider-event", step, event: event.type, elapsedMs: Math.round(performance.now() - latency.provider) })
@@ -2443,7 +2502,8 @@ const layer = Layer.effect(
               }
               // A provider may close a valid tool turn with finish alone.
               if (event.type === "finish") receivedFinish = true
-              yield* publish(event)
+              // A handoff can interrupt the stream, never a partially published delta.
+              yield* (handoff && !turn.sealed ? Effect.uninterruptible(publish(event)) : publish(event))
               // Invalid local arguments need a correction turn. Hosted tool errors are already handled by the provider.
               if (event.type === "tool-error" && toolMaterialization && !singleResponse && !publisher.isProviderExecuted(event.id))
                 needsContinuation = true
@@ -2555,6 +2615,18 @@ const layer = Layer.effect(
                 )
                 return
               }
+              const settledInput = permission?.behavior === "allow" ? permission.updatedInput : preToolInput
+              if (event.name === "workspace_read" && reads) {
+                const skipped = reads.skip(settledInput)
+                if (skipped) {
+                  yield* publish(LLMEvent.toolResult({
+                    id: event.id,
+                    name: event.name,
+                    result: { type: "json", value: skipped },
+                  }))
+                  return
+                }
+              }
                     if (preTool.permissionDecision === "allow" || preTool.permissionDecision === "ask")
                       yield* callPermission.setToolHookDecision?.({
                   sessionID: session.id,
@@ -2589,7 +2661,6 @@ const layer = Layer.effect(
                     return decision ? { ...decision, source: "classifier" as const } : undefined
                         }),
                     }) ?? Effect.void
-              const settledInput = permission?.behavior === "allow" ? permission.updatedInput : preToolInput
                     yield* worktrees.check({ sessionID: session.id, name: event.name, args: settledInput })
                     yield* Effect.uninterruptibleMask((restore) =>
                       restore(
@@ -2754,12 +2825,31 @@ const layer = Layer.effect(
       )
       return yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
+          if (turn.yielded) return continued()
           // Keep the provider owned through race cancellation and wait for its cleanup.
           const provider = yield* restore(providerStream).pipe(Effect.forkScoped)
-          const stream = yield* restore(Effect.raceFirst(Fiber.join(provider), Deferred.await(toolHookStop))).pipe(
+          const completed = Effect.raceFirst(Fiber.join(provider), Deferred.await(toolHookStop))
+          const stream = yield* restore(handoff ? Effect.raceFirst(completed, Deferred.await(handoff)) : completed).pipe(
             Effect.exit,
             Effect.ensuring(Fiber.interrupt(provider)),
           )
+          turn.sealed = true
+          // The provider's finalizer flushed all open fragments. No tools have
+          // started, and the outer query and its cancellation signal stay alive.
+          if (stream._tag === "Success" && turn.yielded) {
+            const assistantMessageID = publisher.messageID()
+            if (assistantMessageID) yield* withPublication(events.publish(SessionEvent.Step.Ended, {
+              sessionID: session.id,
+              timestamp: yield* DateTime.now,
+              assistantMessageID,
+              finish: "steered",
+              usageKnown: false,
+              costKnown: false,
+              cost: 0,
+              tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            }))
+            return continued()
+          }
           const failure =
             stream._tag === "Failure" ? Option.getOrUndefined(Cause.findErrorOption(stream.cause)) : undefined
           const llmFailure = failure instanceof LLMError ? failure : undefined
@@ -3263,7 +3353,8 @@ const layer = Layer.effect(
         : hasQueue
           ? yield* SessionInput.nextPending(db, input.sessionID, "queue")
           : undefined
-      if (pending && titleEligibleSessions.has(input.sessionID) && isSessionTitlePrompt(pending.prompt.text)) {
+      const scheduleTitle = Effect.gen(function* () {
+        if (!pending || !titleEligibleSessions.has(input.sessionID) || !isSessionTitlePrompt(pending.prompt.text)) return
         titlePendingPrompts.set(input.sessionID, pending.prompt.text)
         if (!titleGenerationSessions.has(input.sessionID)) {
           titleGenerationSessions.add(input.sessionID)
@@ -3294,7 +3385,7 @@ const layer = Layer.effect(
             forkMaintenance(input.sessionID),
           )
         }
-      }
+      })
       const validateFallbackModel = Effect.fn("SessionRunner.validateFallbackModel")(function* (
         fallbackModel: ModelV2.Ref | undefined,
       ) {
@@ -3663,6 +3754,9 @@ const layer = Layer.effect(
         const queued = yield* SessionInput.nextPending(db, input.sessionID, "queue")
         if (!queued) {
           yield* refreshCacheSafeParams(input.sessionID, forkPrefix)
+          // A title can use the same account. Give tool continuations, Stop
+          // feedback and queued user input the first chance to finish.
+          if (completedNormally && input.querySource === "repl_main_thread") yield* scheduleTitle
           return yield* outcome()
         }
         const execution = queued.prompt.execution

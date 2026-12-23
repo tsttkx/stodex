@@ -75,14 +75,18 @@ export function todoReminder(todos: ReadonlyArray<SessionTodo.Info>, deferred = 
 /** Claude's getUsingYourToolsSection, adapted to the effective Stodex tool catalog. */
 export function render(tools: ReadonlyArray<{ readonly name: string }>, deferred = false) {
   const names = new Set(tools.map((tool) => tool.name))
+  const patch = names.has("apply_patch")
   const items = [
     names.has("read") ? "To read files, use read." : undefined,
     names.has("glob") ? "To search for files, use glob." : undefined,
     names.has("grep") ? "To search file contents, use grep." : undefined,
-    names.has("edit") ? "To replace specific text in a file, use edit." : undefined,
-    names.has("write") ? "To create files, use write." : undefined,
-    names.has("edit") || names.has("write") || names.has("apply_patch")
-      ? "For large or multi-file deliverables, persist work in small coherent batches that can be independently resumed and verified. Complete each write, edit, or patch call before starting the next batch; do not place the entire deliverable in one oversized tool call. Verify each completed batch before continuing so a stream interruption cannot discard all progress."
+    names.has("edit") ? `To replace specific text in a file, use edit${patch ? " or apply_patch" : ""}.` : undefined,
+    names.has("write") ? `To create files, use write${patch ? " or apply_patch" : ""}.` : undefined,
+    names.has("write") || patch
+      ? "For a self-contained file that comfortably fits in one call, save a complete working first version."
+      : undefined,
+    names.has("edit") || names.has("write") || patch
+      ? "For large or multi-file deliverables, persist work in small coherent batches that can be independently resumed and verified. Complete each call before starting the next batch; do not place the entire deliverable in one oversized tool call. Verify each completed batch before continuing so a stream interruption cannot discard all progress."
       : undefined,
     names.has("bash")
       ? "Prefer the dedicated tools above for their supported operations. Reserve bash for system commands and terminal operations that require shell execution."

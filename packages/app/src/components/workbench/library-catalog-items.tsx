@@ -4,6 +4,7 @@ import { useLanguage } from "@/context/language"
 import { getRelativeTime } from "@/utils/time"
 import { useWorkbenchText } from "./copy"
 import { libraryFileIcon, WorkbenchIcon } from "./icon"
+import { libraryExcerpt } from "./library-excerpt"
 import "./library-catalog-items.css"
 
 export type LibraryCatalogEntry = {
@@ -30,6 +31,7 @@ export default function LibraryCatalogItems<Entry extends LibraryCatalogEntry>(p
   items: readonly Entry[]
   view: "grid" | "list"
   columns?: "activity" | "slides"
+  query?: string
   label?: string
   onOpen: (item: Entry) => void
 }) {
@@ -68,6 +70,19 @@ export default function LibraryCatalogItems<Entry extends LibraryCatalogEntry>(p
   const favorite = (item: Entry) => <Show when={item.favorite}>
     <span class="wb-catalog-favorite" aria-label={t("favorites")} title={t("favorites")} role="img"><WorkbenchIcon name="star" size={13} /></span>
   </Show>
+  const excerpt = (item: Entry) => {
+    const text = item.searchMatch?.field === "content" ? item.searchMatch.snippet : undefined
+    if (!text?.trim()) {
+      if (props.view === "grid" && item.description) return <span class="wb-catalog-match">{item.description}</span>
+      return
+    }
+    const part = libraryExcerpt(text, props.query)
+    return (
+      <span class="wb-catalog-match" title={text}>
+        {part.before}<Show when={part.hit}><mark>{part.hit}</mark></Show>{part.after}
+      </span>
+    )
+  }
   return (
     <div class="wb-items wb-catalog-items" data-kind="library" data-view={props.view} data-columns={slides() ? "slides" : "activity"}>
       <Show when={props.view === "list"} fallback={
@@ -77,7 +92,7 @@ export default function LibraryCatalogItems<Entry extends LibraryCatalogEntry>(p
             <span class="wb-catalog-card-icon" data-icon={icon(item)} data-page={item.kind === "page" || undefined}><WorkbenchIcon name={icon(item)} size={25} /></span>
             <span class="wb-catalog-card-body">
               <span class="wb-catalog-name"><span class="wb-catalog-title">{item.title}</span>{favorite(item)}</span>
-              <Show when={item.searchMatch?.snippet || item.description}>{snippet => <span class="wb-catalog-metadata wb-catalog-match">{snippet()}</span>}</Show>
+              {excerpt(item)}
               <span class="wb-catalog-card-meta">
                 {time(item)}
                 <Show when={slides() && item.size !== undefined}><span>{size(item.size)}</span></Show>
@@ -104,10 +119,14 @@ export default function LibraryCatalogItems<Entry extends LibraryCatalogEntry>(p
                     <span class="wb-catalog-file-badge" data-icon={icon(item)} data-page={item.kind === "page" || undefined}>
                       <WorkbenchIcon name={icon(item)} size={17} />
                     </span>
-                    <span class="wb-catalog-title">{item.title}</span>
-                    {favorite(item)}
+                    <span class="wb-catalog-copy">
+                      <span class="wb-catalog-heading">
+                        <span class="wb-catalog-title">{item.title}</span>
+                        {favorite(item)}
+                      </span>
+                      {excerpt(item)}
+                    </span>
                   </button>
-                  <Show when={item.searchMatch?.field === "content"}><span class="wb-catalog-match">{item.searchMatch?.snippet}</span></Show>
                 </td>
                 <Show when={slides()} fallback={
                   <>

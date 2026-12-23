@@ -1112,6 +1112,8 @@ export function createServerSession(
       }
       case "todo.updated": {
         const props = event.properties as { sessionID: string; todos: Todo[] }
+        // A pushed snapshot supersedes any read started before it.
+        inflightTodo.delete(props.sessionID)
         setData("todo", props.sessionID, reconcile(props.todos, { key: "id" }))
         return
       }
@@ -1672,13 +1674,14 @@ export function createServerSession(
     todo(sessionID: string, options?: { force?: boolean }) {
       touch(sessionID)
       if (data.todo[sessionID] !== undefined && !options?.force) return Promise.resolve()
-      return runInflight(inflightTodo, sessionID, () => {
+      const pending: Promise<void> = runInflight(inflightTodo, sessionID, () => {
         const active = generation(sessionID)
         return retry(() => client.session.todo({ sessionID })).then((result) => {
-          if (generations.get(sessionID) !== active) return
+          if (generations.get(sessionID) !== active || inflightTodo.get(sessionID) !== pending) return
           setData("todo", sessionID, reconcile(result.data ?? [], { key: "id" }))
         })
       })
+      return pending
     },
     history: {
       partialTurn: (sessionID: string) => !!meta.tailContext[sessionID],

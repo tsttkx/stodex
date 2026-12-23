@@ -7800,6 +7800,18 @@ export class Workbench extends HeyApiClient {
       workspace?: string
       cursor?: WorkbenchId
       kind?: WorkbenchKind
+      parentID?: WorkbenchId
+      fileType?:
+        | "markdown"
+        | "word"
+        | "pdf"
+        | "images"
+        | "video"
+        | "sheets"
+        | "slides"
+        | "audio"
+        | "subtitles"
+        | "other"
       trash?: "true"
       query?: string
     },
@@ -7814,6 +7826,8 @@ export class Workbench extends HeyApiClient {
             { in: "query", key: "workspace" },
             { in: "query", key: "cursor" },
             { in: "query", key: "kind" },
+            { in: "query", key: "parentID" },
+            { in: "query", key: "fileType" },
             { in: "query", key: "trash" },
             { in: "query", key: "query" },
           ],
@@ -9918,6 +9932,7 @@ export class Session4 extends HeyApiClient {
       sessionID: string
       limit?: number
       after?: number
+      inputIDs?: Array<string> | string
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -9929,6 +9944,7 @@ export class Session4 extends HeyApiClient {
             { in: "path", key: "sessionID" },
             { in: "query", key: "limit" },
             { in: "query", key: "after" },
+            { in: "query", key: "inputIDs" },
           ],
         },
       ],

@@ -604,6 +604,20 @@ const layer = Layer.effect(
       return TreeID.make((yield* repositoryOperation("write_tree", repository, ["write-tree"])).text.trim())
     })
 
+    // Adjacent provider steps often inspect the same private index. Keep at
+    // most one small index, and compare its bytes, not its timestamp. A
+    // checkout, another session or an external Git process can replace it.
+    let lastCapture: { directory: AbsolutePath; index: Buffer; exclude: Exclude; tree: TreeID } | undefined
+    const privateIndex = Effect.fnUntraced(function* (directory: AbsolutePath) {
+      const filename = path.join(directory, "index")
+      const info = yield* fs.stat(filename).pipe(Effect.catch(() => Effect.succeed(undefined)))
+      if (info?.type !== "File" || Number(info.size) > 8 * 1024 * 1024) return
+      return yield* fs.readFile(filename).pipe(
+        Effect.map(bytes => Buffer.from(bytes)),
+        Effect.catch(() => Effect.succeed(undefined)),
+      )
+    })
+
     const captureTree = Effect.fn("Git.tree.capture")(
       (input: {
         repository: Repository
@@ -616,6 +630,10 @@ const layer = Layer.effect(
           input.repository,
           Effect.gen(function* () {
             const first = input.scopes[0]
+            const directory = input.repository.gitDirectory
+            const reusable = input.scopes.length === 1 && input.ignores &&
+              input.ignores.gitDirectory !== directory && !process.env.GIT_INDEX_FILE && input.exclude
+            const previous = lastCapture
             const prepared = input.exclude && first
               ? yield* Effect.all([
                   purge(input.repository, input.exclude, "refresh"),
@@ -627,8 +645,22 @@ const layer = Layer.effect(
             // Removing a gitlink can expose children to ls-files. Re-read after any
             // index mutation, and never reuse lists across later scope refreshes.
             const listed = prepared && !prepared[0] ? yield* prepared[1] : undefined
+            // Check the private index after the tracked and untracked scans.
+            // A different process may have staged changes outside this scope.
+            if (
+              reusable && previous?.directory === directory && previous.exclude === reusable &&
+              listed?.every(files => files.every(file => reusable.matches(file))) &&
+              (yield* privateIndex(directory))?.equals(previous.index) &&
+              (yield* fs.existsSafe(path.join(directory, "objects", previous.tree.slice(0, 2), previous.tree.slice(2))))
+            ) return previous.tree
             yield* Effect.forEach(input.scopes, (scope, index) => refresh({ ...input, scope }, index === 0 ? listed : undefined), { discard: true })
-            return yield* writeTree(input.repository)
+            const before = reusable ? yield* privateIndex(directory) : undefined
+            const tree = yield* writeTree(input.repository)
+            // write-tree itself can refresh Git's cache-tree extension. Only
+            // associate a result with bytes that were stable across the call.
+            if (reusable && before && (yield* privateIndex(directory))?.equals(before))
+              lastCapture = { directory, index: before, exclude: reusable, tree }
+            return tree
           }),
         ),
     )

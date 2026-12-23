@@ -383,6 +383,7 @@ export function MessageTimeline(props: {
   shouldAnchorBottom: () => boolean
   centered: boolean
   userMessages: UserMessage[]
+  steers?: readonly { message: UserMessage; parts: PartType[]; sent: boolean }[]
   promptLabel: (id: string, parts?: PartType[]) => string
   remotePromptIndex?: WebPromptIndex | null
   promptIndexUpdated?: number
@@ -500,6 +501,7 @@ export function MessageTimeline(props: {
   const projection = createTimelineProjection({
     messages: sessionMessages,
     userMessages: () => props.userMessages,
+    steers: () => props.steers ?? [],
     parts: getMsgParts,
     status: sessionStatus,
     showReasoningSummaries: settings.general.showReasoningSummaries,
@@ -760,7 +762,12 @@ export function MessageTimeline(props: {
         const movement = options.adjustments === undefined ? 0 : root.scrollTop - observedOffset
         const extent = `${instance.getTotalSize()}px`
         if (virtualContent.style.height !== extent) virtualContent.style.height = extent
-        elementScroll(offset + movement, options, instance)
+          // scrollToEnd reconciles against two integer DOM heights after the
+          // composer resizes. Keep its final write on the same physical pixel
+          // as the row resize, without changing reading or measurement offsets.
+          const end = options.adjustments === undefined && !draggingThumb && untrack(props.shouldAnchorBottom) &&
+            offset === root.scrollHeight - root.clientHeight
+          elementScroll(end ? root.scrollHeight : offset + movement, options, instance)
         if (options.behavior !== "smooth") {
           const top = root.scrollTop
           correctionOffset = top
@@ -856,7 +863,8 @@ export function MessageTimeline(props: {
   createEffect(
     on(
       () => {
-        const message = livePrompts().at(-1)
+        const pending = projection.lastSteer()
+        const message = pending ? projection.steers().get(pending)?.message : livePrompts().at(-1)
         return (
           message && {
             id: message.id,
@@ -890,7 +898,7 @@ export function MessageTimeline(props: {
   createEffect(() => {
     const id = replySpace.messageID
     // A message may only be hidden optimistically until its rewind finishes.
-    if (!id || props.reverting || messageByID().has(id)) return
+    if (!id || props.reverting || messageByID().has(id) || projection.steers().has(id)) return
     // Undo/removal retires this turn. Redo restores history, not a new admission.
     pendingReply = undefined
     setReplySpace({ messageID: undefined, size: 0, height: undefined })
@@ -911,11 +919,14 @@ export function MessageTimeline(props: {
     const height = virtualizer.scrollRect?.height
     if (!virtualContent || !root?.isConnected || !height || (initialReading && !restoredReading)) return
     const total = virtualizer.getTotalSize()
-    const end = Math.max(0, total + virtualizer.options.scrollMargin - height)
+    const bottom = total + virtualizer.options.scrollMargin
+    const end = Math.max(0, bottom - height)
     if (Math.abs(end - observedOffset) < 1) return
     const extent = `${total}px`
     if (virtualContent.style.height !== extent) virtualContent.style.height = extent
-    root.scrollTop = end
+    // The virtual viewport height is rounded. While following the tail, let
+    // the browser clamp to its actual bottom at fractional display scales.
+    root.scrollTop = bottom
     const top = root.scrollTop
     correctionOffset = top
     if (observedOffset !== top) publishOffset?.(top, virtualizer.isScrolling)
@@ -1196,8 +1207,12 @@ export function MessageTimeline(props: {
     })
     if (!delta || event.ctrlKey || event.defaultPrevented || !markListGesture(root, delta, event.target)) return
     const height = virtualizer.scrollRect?.height
-    if (!webLayout() || !height || !event.cancelable || event.shiftKey ||
-      Math.abs(event.deltaX) > 0 || Math.abs(delta) < height * (delta < 0 ? historyLead : 0.7)) return
+    if (!webLayout() || !height || !event.cancelable || event.shiftKey || event.deltaX !== 0) return
+    // markListGesture already established that neither the tool output nor
+    // the process list can scroll in this direction. Chromium can still
+    // consume the wheel at a fractional inner edge instead of chaining it.
+    const handoff = event.target instanceof Element && !!event.target.closest(".assistant-process-steps")
+    if (!handoff && Math.abs(delta) < height * (delta < 0 ? historyLead : 0.7)) return
     // The last row may have grown while unmounted. A wheel jump to the end
     // must keep following as that row is measured, not stop at its old estimate.
     const next = root.scrollTop + delta
@@ -1208,7 +1223,7 @@ export function MessageTimeline(props: {
     }
     // The middle row can be mounted while the leading edge is still a spacer.
     // For disjoint viewports commit the offset and new rows in the same turn.
-    if (Math.abs(delta) < height) {
+    if (!handoff && Math.abs(delta) < height) {
       const edge = virtualizer.getVirtualItemForOffset(delta < 0 ? Math.max(0, next) : next + height - 1)
       if (edge && virtualizer.elementsCache.get(edge.key)?.isConnected) return
     }
@@ -1926,7 +1941,8 @@ export function MessageTimeline(props: {
       case "CommentStrip": {
         const commentStripRow = row as Accessor<TimelineRowByTag<"CommentStrip">>
         const comments = createMemo(() =>
-          getMsgParts(commentStripRow().userMessageID).flatMap((part) => MessageComment.fromPart(part) ?? []),
+          (projection.steers().get(commentStripRow().userMessageID)?.parts ?? getMsgParts(commentStripRow().userMessageID))
+            .flatMap((part) => MessageComment.fromPart(part) ?? []),
         )
         return (
           <TimelineRowFrame row={commentStripRow}>
@@ -1969,15 +1985,16 @@ export function MessageTimeline(props: {
       }
       case "UserMessage": {
         const userMessageRow = row as Accessor<TimelineRowByTag<"UserMessage">>
+        const steer = createMemo(() => projection.steers().get(userMessageRow().userMessageID))
         const message = createMemo(() => {
-          const m = messageByID().get(userMessageRow().userMessageID)
+          const m = messageByID().get(userMessageRow().userMessageID) ?? steer()?.message
           if (m?.role === "user") return m
         })
         const notification = createMemo(() => {
           const current = message()
           return webLayout() && current ? webTaskNotification(current, getMsgParts(current.id)) : undefined
         })
-        const parts = createMemo(() => getMsgParts(userMessageRow().userMessageID))
+        const parts = createMemo(() => steer()?.parts ?? getMsgParts(userMessageRow().userMessageID))
         const images = createMemo(() => (webLayout() ? parts().filter(isSentImage) : []))
         const timing = createMemo(() => {
           const turn = userMessageRow().userMessageID
@@ -2009,7 +2026,8 @@ export function MessageTimeline(props: {
           <TimelineRowFrame row={userMessageRow}>
             <Show when={message()}>
               {(message) => (
-                <div data-slot="session-turn-message-container" class="w-full px-4 md:px-5">
+                <div data-slot="session-turn-message-container" class="w-full px-4 md:px-5"
+                  data-steer={steer() ? (steer()!.sent ? "sent" : "sending") : undefined}>
                   <div data-slot="session-turn-message-content" aria-live="off">
                     <Show
                       when={notification()}
@@ -2017,7 +2035,7 @@ export function MessageTimeline(props: {
                         <Message
                           message={message()}
                           parts={images().length ? parts().filter((part) => !isSentImage(part)) : parts()}
-                          actions={props.actions}
+                          actions={steer() ? undefined : props.actions}
                           renderUserActions={webLayout() ? actions => <WebUserMessageActions {...actions} /> : undefined}
                           useV2Actions={settings.general.newLayoutDesigns()}
                         />

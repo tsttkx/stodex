@@ -10,6 +10,7 @@ import { ServerConnection, useServer } from "./server"
 import { createRefCountMap } from "@/utils/refcount"
 import { useGlobal } from "./global"
 import { ServerScope } from "@/utils/server-scope"
+import { observeWebSessionInput } from "@/utils/web-session-runtime"
 import { createStore } from "solid-js/store"
 
 const isAbortError = (error: unknown) =>
@@ -213,7 +214,11 @@ function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerS
             setConnection("status", "connected")
             resetHeartbeat()
             streamErrorLogged = false
-            if (event.payload.type !== "sync") {
+            if (event.payload.type === "sync") {
+              const sync = event.payload.syncEvent
+              if (sync.type === "session.next.prompt.admitted.1" && sync.aggregateID === sync.data.sessionID)
+                observeWebSessionInput(scope, sync.data.sessionID, sync.data.messageID, false, sync.seq)
+            } else {
               const directory = event.directory ?? "global"
               const payload = event.payload as Event
               if (enqueueServerEvent(queue, { directory, payload })) schedule()

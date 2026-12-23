@@ -158,11 +158,17 @@ export const AssistantTool = Schema.Struct({
   }),
 }).annotate({ identifier: "Session.Message.Assistant.Tool" })
 
+export const AssistantTextPhase = Schema.Literals(["commentary", "final_answer"]).annotate({
+  identifier: "Session.Message.Assistant.Text.Phase",
+})
+export type AssistantTextPhase = Schema.Schema.Type<typeof AssistantTextPhase>
+
 export interface AssistantText extends Schema.Schema.Type<typeof AssistantText> {}
 export const AssistantText = Schema.Struct({
   type: Schema.Literal("text"),
   id: Schema.String,
   text: Schema.String,
+  phase: AssistantTextPhase.pipe(optional),
 }).annotate({ identifier: "Session.Message.Assistant.Text" })
 
 export interface AssistantReasoning extends Schema.Schema.Type<typeof AssistantReasoning> {}

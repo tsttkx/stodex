@@ -1,4 +1,5 @@
-import { app, ipcMain } from "electron"
+import { app } from "electron"
+import { handleRenderer } from "../ipc"
 import type { IpcMainInvokeEvent } from "electron"
 import type { WslServersController } from "./servers"
 import { requireWslIpcString, requireWslIpcStrings } from "./policy"
@@ -23,7 +24,7 @@ export function registerWslIpcHandlers(controller: WslServersController) {
     subscriptions.clear()
   })
 
-  ipcMain.handle("wsl-servers-subscribe", (event) => {
+  handleRenderer("wsl-servers-subscribe", (event) => {
     const id = event.sender.id
     if (subscriptions.has(id)) return
     subscriptions.set(
@@ -38,30 +39,30 @@ export function registerWslIpcHandlers(controller: WslServersController) {
     )
     event.sender.once("destroyed", () => unsubscribe(id))
   })
-  ipcMain.handle("wsl-servers-unsubscribe", (event) => unsubscribe(event.sender.id))
-  ipcMain.handle("wsl-servers-get-state", () => controller.getState())
-  ipcMain.handle("wsl-servers-probe-runtime", () => controller.probeRuntime())
-  ipcMain.handle("wsl-servers-refresh-distros", () => controller.refreshDistros())
-  ipcMain.handle("wsl-servers-install-wsl", () => controller.installWsl())
-  ipcMain.handle("wsl-servers-install-distro", (_event: IpcMainInvokeEvent, name: string) =>
+  handleRenderer("wsl-servers-unsubscribe", (event) => unsubscribe(event.sender.id))
+  handleRenderer("wsl-servers-get-state", () => controller.getState())
+  handleRenderer("wsl-servers-probe-runtime", () => controller.probeRuntime())
+  handleRenderer("wsl-servers-refresh-distros", () => controller.refreshDistros())
+  handleRenderer("wsl-servers-install-wsl", () => controller.installWsl())
+  handleRenderer("wsl-servers-install-distro", (_event: IpcMainInvokeEvent, name: string) =>
     controller.installDistro(requireWslIpcString("distro", name)),
   )
-  ipcMain.handle("wsl-servers-probe-addable", (_event: IpcMainInvokeEvent, distros: string[]) =>
+  handleRenderer("wsl-servers-probe-addable", (_event: IpcMainInvokeEvent, distros: string[]) =>
     controller.probeAddable(requireWslIpcStrings("distro", distros)),
   )
-  ipcMain.handle("wsl-servers-install-stodex", (_event: IpcMainInvokeEvent, name: string) =>
+  handleRenderer("wsl-servers-install-stodex", (_event: IpcMainInvokeEvent, name: string) =>
     controller.installStodex(requireWslIpcString("distro", name)),
   )
-  ipcMain.handle("wsl-servers-open-terminal", (_event: IpcMainInvokeEvent, name: string) =>
+  handleRenderer("wsl-servers-open-terminal", (_event: IpcMainInvokeEvent, name: string) =>
     controller.openTerminal(requireWslIpcString("distro", name)),
   )
-  ipcMain.handle("wsl-servers-add", (_event: IpcMainInvokeEvent, distro: string) =>
+  handleRenderer("wsl-servers-add", (_event: IpcMainInvokeEvent, distro: string) =>
     controller.addServer(requireWslIpcString("distro", distro)),
   )
-  ipcMain.handle("wsl-servers-remove", (_event: IpcMainInvokeEvent, id: string) =>
+  handleRenderer("wsl-servers-remove", (_event: IpcMainInvokeEvent, id: string) =>
     controller.removeServer(requireWslIpcString("server id", id)),
   )
-  ipcMain.handle("wsl-servers-start", (_event: IpcMainInvokeEvent, id: string) =>
+  handleRenderer("wsl-servers-start", (_event: IpcMainInvokeEvent, id: string) =>
     controller.startServer(requireWslIpcString("server id", id)),
   )
 }
@@ -85,19 +86,19 @@ function registerUnavailableWslIpcHandlers() {
     job: null,
   })
 
-  ipcMain.handle("wsl-servers-subscribe", (event) => {
+  handleRenderer("wsl-servers-subscribe", (event) => {
     event.sender.send("wsl-servers-event", { type: "state", state: state() })
   })
-  ipcMain.handle("wsl-servers-unsubscribe", () => undefined)
-  ipcMain.handle("wsl-servers-get-state", () => state())
-  ipcMain.handle("wsl-servers-probe-runtime", unavailable)
-  ipcMain.handle("wsl-servers-refresh-distros", unavailable)
-  ipcMain.handle("wsl-servers-install-wsl", unavailable)
-  ipcMain.handle("wsl-servers-install-distro", unavailable)
-  ipcMain.handle("wsl-servers-probe-addable", unavailable)
-  ipcMain.handle("wsl-servers-install-stodex", unavailable)
-  ipcMain.handle("wsl-servers-open-terminal", unavailable)
-  ipcMain.handle("wsl-servers-add", unavailable)
-  ipcMain.handle("wsl-servers-remove", unavailable)
-  ipcMain.handle("wsl-servers-start", unavailable)
+  handleRenderer("wsl-servers-unsubscribe", () => undefined)
+  handleRenderer("wsl-servers-get-state", () => state())
+  handleRenderer("wsl-servers-probe-runtime", unavailable)
+  handleRenderer("wsl-servers-refresh-distros", unavailable)
+  handleRenderer("wsl-servers-install-wsl", unavailable)
+  handleRenderer("wsl-servers-install-distro", unavailable)
+  handleRenderer("wsl-servers-probe-addable", unavailable)
+  handleRenderer("wsl-servers-install-stodex", unavailable)
+  handleRenderer("wsl-servers-open-terminal", unavailable)
+  handleRenderer("wsl-servers-add", unavailable)
+  handleRenderer("wsl-servers-remove", unavailable)
+  handleRenderer("wsl-servers-start", unavailable)
 }

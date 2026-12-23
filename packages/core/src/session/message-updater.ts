@@ -271,7 +271,9 @@ export function update(adapter: Adapter, event: SessionEvent.Event) {
       "session.next.text.ended": (event) => {
         return updateOwnedAssistant(event.data.assistantMessageID, (draft) => {
           const match = latestText(draft, event.data.textID)
-          if (match) match.text = event.data.text
+          if (!match) return
+          match.text = event.data.text
+          if (event.data.phase) match.phase = event.data.phase
         })
       },
       "session.next.tool.input.started": (event) => {

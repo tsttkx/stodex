@@ -163,13 +163,18 @@ const ephemeralAnnouncement = (tools: ReadonlyArray<ToolDefinition>) => {
 const clearDeferLoading = (tool: ToolDefinition) =>
   tool.deferLoading === true ? new ToolDefinition({ ...tool, deferLoading: undefined }) : tool
 
-const stripToolReferences = (messages: ReadonlyArray<Message>) =>
+const stripToolReferences = (messages: ReadonlyArray<Message>, available?: ReadonlySet<string>) =>
   messages.map((message) => {
     if (message.role !== "tool") return message
     const content = message.content.map((part) => {
       if (part.type !== "tool-result" || part.result.type !== "content") return part
-      const filtered = part.result.value.filter((item: ToolContent) => item.type !== "tool-reference")
-      if (filtered.length === part.result.value.length) return part
+      const values = references(part)
+      if (!values.some((item) => item.type === "tool-reference")) return part
+      const filtered = values.flatMap<ToolContent>((item) => {
+        if (item.type !== "tool-reference") return [item]
+        if (!available) return []
+        return [{ type: "text", text: available.has(item.name) ? `Loaded tool: ${item.name}` : `Tool no longer available: ${item.name}` }]
+      })
       return {
         ...part,
         result: {
@@ -178,19 +183,27 @@ const stripToolReferences = (messages: ReadonlyArray<Message>) =>
         },
       }
     })
-    return content.every((part, index) => part === message.content[index])
-      ? message
-      : Message.make({ ...message, content })
+    if (content.every((part, index) => part === message.content[index])) return message
+    // Compaction reads this projected request, where Responses tool references
+    // have already become plain text. Preserve discovery without parsing text.
+    if (!available) return Message.make({ ...message, content })
+    const discovered = [...extractDiscoveredToolNames([message])].filter(name => available.has(name))
+    return Message.make({ ...message, content, metadata: { ...message.metadata, deferredTools: { discovered } } })
   })
 
 export const prepare = (input: {
   readonly model: Model
   readonly tools: ReadonlyArray<ToolDefinition>
   readonly messages: ReadonlyArray<Message>
+  readonly localSearch?: boolean
 }) => {
   const messages = input.messages.filter((message) => message.metadata?.deferredToolsAnnouncement !== true)
-  const useToolSearch = enabled(input.model, input.tools)
   const deferred = input.tools.filter((tool) => tool.deferLoading === true)
+  // Responses has no Anthropic tool references. Discover large optional catalogs
+  // locally, and put only real, currently permitted functions on the wire.
+  const local = input.localSearch && input.model.route.protocol === "openai-responses" &&
+    input.tools.some(tool => tool.name === TOOL_SEARCH_TOOL_NAME) && largeCatalog(input.model, deferred)
+  const useToolSearch = local || enabled(input.model, input.tools)
   if (!useToolSearch || deferred.length === 0)
     return {
       enabled: false,
@@ -202,6 +215,21 @@ export const prepare = (input: {
   const tools = input.tools.filter(
     (tool) => tool.deferLoading !== true || tool.name === TOOL_SEARCH_TOOL_NAME || discovered.has(tool.name),
   )
+  if (local) {
+    const available = new Set(tools.map(tool => tool.name))
+    const history = stripToolReferences(messages, available)
+    const announcement = ephemeralAnnouncement(deferred)
+    return {
+      enabled: true,
+      tools: tools.map(tool => tool.name === TOOL_SEARCH_TOOL_NAME
+        ? new ToolDefinition({
+            ...tool,
+            description: "Load tools listed in <available-deferred-tools> by keyword or select:name1,name2. Matching tools become callable on the next turn.",
+          })
+        : clearDeferLoading(tool)),
+      messages: announcement ? [announcement, ...history] : history,
+    }
+  }
   if (process.env.USER_TYPE === "ant") return { enabled: true, tools, messages, delta: delta(input.tools, messages) }
   const announcement = ephemeralAnnouncement(input.tools)
   return {
@@ -209,6 +237,14 @@ export const prepare = (input: {
     tools,
     messages: announcement ? [announcement, ...messages] : messages,
   }
+}
+
+function largeCatalog(model: Model, deferred: ReadonlyArray<ToolDefinition>) {
+  const selected = mode()
+  if (selected === "standard") return false
+  const context = model.defaults?.limits?.context ?? model.route.defaults.limits?.context
+  const threshold = selected === "tst-auto" && context ? context * thresholdPercentage() / 100 : 4096
+  return deferredTokens(deferred) >= threshold
 }
 
 export const betaHeader = (model: Model, additions: ReadonlyArray<string> = [TOOL_SEARCH_BETA_HEADER]) => {

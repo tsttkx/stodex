@@ -182,6 +182,23 @@ export function isHiddenWorkflowInput(message: SessionMessage) {
 
 // Keep the CLI transcript semantics at the Web data boundary.
 export function adaptSessionMessages(messages: SessionMessage[], session: Session | undefined): MessageBundle[] {
+  // Old selections omitted the type. Recover it once per batch from completed
+  // reads of the same ID, never by matching titles or parsing assistant prose.
+  let experiences: Set<string> | undefined
+  const historicalExperiences = () => {
+    if (experiences) return experiences
+    experiences = new Set<string>()
+    for (const message of messages) {
+      if (message.type !== "assistant") continue
+      for (const part of message.content) {
+        if (part.type !== "tool" || part.provider?.executed || part.name !== "workspace_read" || part.state.status !== "completed") continue
+        const item = part.state.structured
+        if (typeof item.id !== "string" || item.id !== part.state.input.id) continue
+        if (isRecord(item.data) && item.data.kind === "experience") experiences.add(item.id)
+      }
+    }
+    return experiences
+  }
   const fallbackModel = session?.model
     ? { providerID: session.model.providerID, modelID: session.model.id, variant: session.model.variant }
     : { providerID: "unknown", modelID: "unknown" }
@@ -226,7 +243,7 @@ export function adaptSessionMessages(messages: SessionMessage[], session: Sessio
             message.metadata?.taskNotification !== true,
           metadata: message.metadata,
         },
-        ...libraryMessageFiles(message.type === "user" ? message.system : undefined).map((file, index) => ({
+        ...libraryMessageFiles(message.type === "user" ? message.system : undefined, historicalExperiences).map((file, index) => ({
           ...file, id: `${message.id}:library:${index}`, sessionID: info.sessionID, messageID: info.id,
         })),
         ...files.filter(file => file.origin !== "at-mention" || !file.name ||

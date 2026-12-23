@@ -272,10 +272,9 @@ export const ErrorPage: Component<ErrorPageProps> = (props) => {
       })
   }
 
-  const updateVersion = () => {
+  const updateTarget = () => {
     const state = platform.updater?.state()
-    if (state?.status !== "ready") return
-    return state.version
+    if (state?.status === "ready" || state?.status === "available") return state
   }
 
   async function exportDebugLogs() {
@@ -338,12 +337,12 @@ export const ErrorPage: Component<ErrorPageProps> = (props) => {
           </Show>
           <Show when={platform.updater}>
             <Show
-              when={updateVersion()}
+              when={updateTarget()}
               fallback={
                 <ButtonV2
                   variant="ghost"
                   onClick={checkForUpdates}
-                  disabled={["checking", "downloading", "installing"].includes(platform.updater?.state().status ?? "")}
+                  disabled={["disabled", "checking", "downloading", "installing"].includes(platform.updater?.state().status ?? "")}
                 >
                   {platform.updater?.state().status === "checking"
                     ? language.t("error.page.action.checking")
@@ -351,9 +350,15 @@ export const ErrorPage: Component<ErrorPageProps> = (props) => {
                 </ButtonV2>
               }
             >
-              {(version) => (
-                <ButtonV2 onClick={installUpdate}>
-                  {language.t("error.page.action.updateTo", { version: version() })}
+              {(target) => (
+                <ButtonV2 onClick={() => {
+                  const update = target()
+                  if (update.status === "available") return platform.openLink(update.url)
+                  void installUpdate()
+                }}>
+                  {target().status === "available"
+                    ? language.t("settings.updates.action.viewRelease")
+                    : language.t("error.page.action.updateTo", { version: target().version })}
                 </ButtonV2>
               )}
             </Show>

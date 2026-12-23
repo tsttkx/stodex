@@ -866,7 +866,7 @@ export function make(options: ClientOptions) {
           {
             method: "GET",
             path: `/api/session/${encodeURIComponent(input.sessionID)}/history`,
-            query: { limit: input["limit"], after: input["after"] },
+            query: { limit: input["limit"], after: input["after"], inputIDs: input["inputIDs"] },
             successStatus: 200,
             declaredStatuses: [404, 400, 401],
             empty: false,

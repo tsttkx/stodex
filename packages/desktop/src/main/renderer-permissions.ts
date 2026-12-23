@@ -32,3 +32,10 @@ export function registerRendererPermissions(
     return trustedUrl(details.requestingUrl ?? origin)
   })
 }
+export function isMainDocument(input: string | undefined, main: string) {
+  if (!input || !URL.canParse(input)) return false
+  const target = new URL(input)
+  target.search = ""
+  target.hash = ""
+  return target.href === main
+}

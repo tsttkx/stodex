@@ -32,6 +32,7 @@ export type SessionFileBrowserState = {
 
 export function SessionFileBrowserTab(props: {
   tab: string
+  tabID: string
   placeholder: boolean
   active?: string
   kinds: ReadonlyMap<string, Kind>
@@ -102,7 +103,12 @@ export function SessionFileBrowserTab(props: {
   }
 
   return (
-    <Tabs.Content value={props.tab} class="h-full min-h-0 overflow-hidden">
+    <Tabs.Content
+      value={props.tab}
+      id={`panel-${props.tabID}`}
+      aria-labelledby={props.tabID}
+      class="h-full min-h-0 overflow-hidden"
+    >
       <SessionFilePanelV2
         toolbar={browser()}
         toolbarStart={

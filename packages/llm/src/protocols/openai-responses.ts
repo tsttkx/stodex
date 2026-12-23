@@ -53,6 +53,10 @@ const OpenAIResponsesOutputText = Schema.Struct({
   text: Schema.String,
 })
 
+const MessagePhase = Schema.Literals(["commentary", "final_answer"])
+type MessagePhase = Schema.Schema.Type<typeof MessagePhase>
+const isMessagePhase = Schema.is(MessagePhase)
+
 const OpenAIResponsesReasoningSummaryText = Schema.Struct({
   type: Schema.tag("summary_text"),
   text: Schema.String,
@@ -84,7 +88,11 @@ const OpenAIResponsesFunctionCallOutput = Schema.Union([
 const OpenAIResponsesInputItem = Schema.Union([
   Schema.Struct({ role: Schema.tag("system"), content: Schema.String }),
   Schema.Struct({ role: Schema.tag("user"), content: Schema.Array(OpenAIResponsesInputContent) }),
-  Schema.Struct({ role: Schema.tag("assistant"), content: Schema.Array(OpenAIResponsesOutputText) }),
+  Schema.Struct({
+    role: Schema.tag("assistant"),
+    content: Schema.Array(OpenAIResponsesOutputText),
+    phase: Schema.optionalKey(MessagePhase),
+  }),
   OpenAIResponsesReasoningItem,
   OpenAIResponsesItemReference,
   Schema.Struct({
@@ -183,6 +191,8 @@ type OpenAIResponsesUsage = Schema.Schema.Type<typeof OpenAIResponsesUsage>
 const OpenAIResponsesStreamItem = Schema.Struct({
   type: Schema.String,
   id: Schema.optional(Schema.String),
+  role: Schema.optional(Schema.Unknown),
+  phase: Schema.optional(Schema.Unknown),
   call_id: Schema.optional(Schema.String),
   name: Schema.optional(Schema.String),
   arguments: Schema.optional(Schema.String),
@@ -215,6 +225,7 @@ const OpenAIResponsesEvent = Schema.Struct({
   type: Schema.String,
   delta: Schema.optional(Schema.String),
   item_id: Schema.optional(Schema.String),
+  output_index: Schema.optional(Schema.Number),
   summary_index: Schema.optional(Schema.Number),
   item: Schema.optional(OpenAIResponsesStreamItem),
   response: Schema.optional(
@@ -243,6 +254,7 @@ interface ParserState {
   readonly tools: ToolStream.State<string>
   readonly hasFunctionCall: boolean
   readonly lifecycle: Lifecycle.State
+  readonly messagePhases: ReadonlyMap<string, MessagePhase>
   readonly reasoningItems: Readonly<Record<string, ReasoningStreamItem>>
   readonly store: boolean | undefined
 }
@@ -401,6 +413,14 @@ const lowerMessages = Effect.fn("OpenAIResponses.lowerMessages")(function* (requ
       }
       for (const part of message.content) {
         if (part.type === "text") {
+          const openai = part.providerMetadata?.openai
+          if (!plainReasoning && ProviderShared.isRecord(openai) && isMessagePhase(openai.phase)) {
+            // A phase belongs to an entire assistant message, never to adjacent text or tool calls.
+            flushText()
+            if (!hasLocalCalls || /\S/.test(part.text))
+              input.push({ role: "assistant", phase: openai.phase, content: [{ type: "output_text", text: part.text }] })
+            continue
+          }
           content.push(part)
           continue
         }
@@ -685,11 +705,21 @@ const NO_EVENTS: StepResult["1"] = []
 // the protocol's `terminal` predicate stay in sync.
 const TERMINAL_TYPES = new Set(["response.completed", "response.incomplete", "response.failed", "error"])
 
+const messagePhase = (item: unknown) =>
+  ProviderShared.isRecord(item) &&
+  item.type === "message" &&
+  (item.role === undefined || item.role === "assistant") &&
+  isMessagePhase(item.phase)
+    ? item.phase
+    : undefined
+
+const messageID = (event: OpenAIResponsesEvent) => event.item?.id ?? event.item_id ?? `text-${event.output_index ?? 0}`
+
 const onOutputTextDelta = (state: ParserState, event: OpenAIResponsesEvent): StepResult => {
   if (!event.delta) return [state, NO_EVENTS]
   const events: LLMEvent[] = []
   return [
-    { ...state, lifecycle: Lifecycle.textDelta(state.lifecycle, events, event.item_id ?? "text-0", event.delta) },
+    { ...state, lifecycle: Lifecycle.textDelta(state.lifecycle, events, messageID(event), event.delta) },
     events,
   ]
 }
@@ -730,6 +760,9 @@ const reasoningMetadata = (item: OpenAIResponsesStreamItem & { id: string }) =>
 // best-effort, not guaranteed.
 const onOutputItemAdded = (state: ParserState, event: OpenAIResponsesEvent): StepResult => {
   const item = event.item
+  const phase = messagePhase(item)
+  if (phase)
+    return [{ ...state, messagePhases: new Map(state.messagePhases).set(messageID(event), phase) }, NO_EVENTS]
   if (item && isReasoningItem(item)) {
     const events: LLMEvent[] = []
     return [
@@ -889,6 +922,17 @@ const onOutputItemDone = Effect.fn("OpenAIResponses.onOutputItemDone")(function*
   const item = event.item
   if (!item) return [state, NO_EVENTS] satisfies StepResult
 
+  if (item.type === "message") {
+    const id = messageID(event)
+    const phase = messagePhase(item) ?? state.messagePhases.get(id)
+    if (!phase) return [state, NO_EVENTS] satisfies StepResult
+    const events: LLMEvent[] = []
+    const messagePhases = new Map(state.messagePhases)
+    messagePhases.delete(id)
+    const lifecycle = Lifecycle.textEnd(state.lifecycle, events, id, openaiMetadata({ phase }))
+    return [{ ...state, lifecycle, messagePhases }, events] satisfies StepResult
+  }
+
   if (item.type === "function_call") {
     if (!item.id || !item.call_id || !item.name) return [state, NO_EVENTS] satisfies StepResult
     const tools = Object.hasOwn(state.tools, item.id)
@@ -973,9 +1017,27 @@ const onOutputItemDone = Effect.fn("OpenAIResponses.onOutputItemDone")(function*
   return [state, NO_EVENTS] satisfies StepResult
 })
 
+// Some gateways omit output_item.done or provide the phase only in response.output.
+// Close only matching, still-open blocks so a terminal snapshot cannot duplicate a text end.
+const closePhasedMessages = (state: ParserState, events: LLMEvent[], output?: unknown) => {
+  if (!state.lifecycle.text.size) return state.lifecycle
+  const phases = new Map(state.messagePhases)
+  if (Array.isArray(output)) {
+    for (const [index, item] of output.entries()) {
+      const phase = messagePhase(item)
+      if (phase) phases.set(typeof item.id === "string" ? item.id : `text-${index}`, phase)
+    }
+  }
+  return [...state.lifecycle.text].reduce((lifecycle, id) => {
+    const phase = phases.get(id)
+    return phase ? Lifecycle.textEnd(lifecycle, events, id, openaiMetadata({ phase })) : lifecycle
+  }, state.lifecycle)
+}
+
 const onResponseFinish = (state: ParserState, event: OpenAIResponsesEvent): StepResult => {
   const events: LLMEvent[] = []
-  const lifecycle = Lifecycle.finish(state.lifecycle, events, {
+  const closed = closePhasedMessages(state, events, event.response?.output)
+  const lifecycle = Lifecycle.finish(closed, events, {
     reason: mapFinishReason(event, state.hasFunctionCall),
     usage: mapUsage(event.response?.usage),
     providerMetadata:
@@ -1006,15 +1068,12 @@ const providerError = (event: OpenAIResponsesEvent, fallback: string) =>
     fallback,
   )
 
-const onResponseFailed = (state: ParserState, event: OpenAIResponsesEvent): StepResult => [
-  { ...state, terminal: true },
-  [providerError(event, "OpenAI Responses response failed")],
-]
-
-const onError = (state: ParserState, event: OpenAIResponsesEvent): StepResult => [
-  { ...state, terminal: true },
-  [providerError(event, "OpenAI Responses stream error")],
-]
+const onResponseFailed = (state: ParserState, event: OpenAIResponsesEvent): StepResult => {
+  const events: LLMEvent[] = []
+  const lifecycle = closePhasedMessages(state, events, event.response?.output)
+  events.push(providerError(event, event.type === "error" ? "OpenAI Responses stream error" : "OpenAI Responses response failed"))
+  return [{ ...state, lifecycle, terminal: true }, events]
+}
 
 const step = (state: ParserState, event: OpenAIResponsesEvent) => {
   if (event.type === "response.output_text.delta") return Effect.succeed(onOutputTextDelta(state, event))
@@ -1039,8 +1098,7 @@ const step = (state: ParserState, event: OpenAIResponsesEvent) => {
   if (event.type === "response.output_item.done") return onOutputItemDone(state, event)
   if (event.type === "response.completed" || event.type === "response.incomplete")
     return Effect.succeed(onResponseFinish(state, event))
-  if (event.type === "response.failed") return Effect.succeed(onResponseFailed(state, event))
-  if (event.type === "error") return Effect.succeed(onError(state, event))
+  if (event.type === "response.failed" || event.type === "error") return Effect.succeed(onResponseFailed(state, event))
   return Effect.succeed<StepResult>([state, NO_EVENTS])
 }
 
@@ -1065,20 +1123,24 @@ export const protocol = Protocol.make({
       hasFunctionCall: false,
       tools: ToolStream.empty<string>(),
       lifecycle: Lifecycle.initial(),
+      messagePhases: new Map<string, MessagePhase>(),
       reasoningItems: {},
       store: OpenAIOptions.store(request),
     }),
     step,
     terminal: (event) => TERMINAL_TYPES.has(event.type),
-    onHalt: (state) =>
-      state.terminal
-        ? NO_EVENTS
-        : [
-            LLMEvent.providerError({
-              message: "OpenAI Responses stream ended before a completion event was received.",
-              retryable: true,
-            }),
-          ],
+    onHalt: (state) => {
+      if (state.terminal) return NO_EVENTS
+      const events: LLMEvent[] = []
+      closePhasedMessages(state, events)
+      events.push(
+        LLMEvent.providerError({
+          message: "OpenAI Responses stream ended before a completion event was received.",
+          retryable: true,
+        }),
+      )
+      return events
+    },
   },
 })
 

@@ -1,7 +1,7 @@
 export * as NestedMemory from "./nested-memory"
 
 import { Effect } from "effect"
-import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path"
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { ClaudeInstructions } from "../../claude-instructions"
 import { Config } from "../../config"
 import { FSUtil } from "../../fs-util"
@@ -70,30 +70,33 @@ export const prepare = Effect.fn("NestedMemory.prepare")(function* (input: {
     }
   }
 
-  const pending = triggers.filter((trigger, index) => {
+  const pending = triggers.filter((trigger) => {
     if (processed.has(trigger.id)) return false
-    return triggers.findIndex((candidate) => candidate.id === trigger.id) === index
+    processed.add(trigger.id)
+    return true
   })
   if (pending.length === 0) return undefined
 
   const root = yield* input.fs.resolve(input.root)
-  const recentReadPaths = readPaths
-    .toReversed()
-    .filter((filename, index, paths) => {
-      const normalized = normalize(resolve(root, filename))
-      return paths.findIndex((candidate) => normalize(resolve(root, candidate)) === normalized) === index
-    })
-    .slice(0, READ_FILE_STATE_CACHE_SIZE)
+  const recentReadPaths = new Set<string>()
+  for (let i = readPaths.length - 1; i >= 0 && recentReadPaths.size < READ_FILE_STATE_CACHE_SIZE; i--)
+    recentReadPaths.add(resolve(root, readPaths[i]!))
   const loaded = new Set(
     yield* Effect.forEach([...nestedPaths, ...recentReadPaths], (filename) => input.fs.resolve(resolve(root, filename)), {
       concurrency: "unbounded",
     }),
   )
   const attachments: Attachment[] = []
+  const targets = new Set<string>()
+  const checked = new Set<string>()
+  // Keep negative lookups local to one preparation. A later turn may have added instructions.
+  const emptyRules = new Set<string>()
+  const missingFiles = new Set<string>()
 
   for (const trigger of pending) {
     const target = yield* input.fs.resolve(resolve(root, trigger.path))
-    if (!contains(root, target)) continue
+    if (!contains(root, target) || targets.has(target)) continue
+    targets.add(target)
     if (!Flag.STODEX_DISABLE_PROJECT_CONFIG) {
       const directories: string[] = []
       let current = dirname(target)
@@ -104,8 +107,12 @@ export const prepare = Effect.fn("NestedMemory.prepare")(function* (input: {
 
       for (const directory of directories.reverse()) {
         for (const filename of instructionFiles) {
-          const candidate = yield* input.fs.resolve(join(directory, filename))
-          if (candidate === target || loaded.has(candidate)) continue
+          const path = join(directory, filename)
+          if (checked.has(path)) continue
+          const candidate = yield* input.fs.resolve(path)
+          if (candidate === target) continue
+          checked.add(path)
+          if (loaded.has(candidate)) continue
           const content = yield* input.fs
             .readFileStringSafe(candidate)
             .pipe(Effect.catch(() => Effect.succeed(undefined)))
@@ -122,7 +129,9 @@ export const prepare = Effect.fn("NestedMemory.prepare")(function* (input: {
       global: input.global,
       location: input.location,
       target,
-      loaded,
+      resolvedLoaded: loaded,
+      emptyRules,
+      missingFiles,
     })
     if (!Array.isArray(discovered)) continue
     for (const file of discovered as ReadonlyArray<ClaudeInstructions.File>) {

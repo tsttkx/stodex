@@ -105,6 +105,9 @@ export const BackgroundShell = Schema.Struct({
 export const SessionHistoryQuery = Schema.Struct({
   limit: Schema.NumberFromString.pipe(Schema.decodeTo(SessionHistoryLimit), Schema.optional),
   after: Schema.NumberFromString.pipe(Schema.decodeTo(NonNegativeInt), Schema.optional),
+  inputIDs: Schema.Array(SessionMessage.ID).check(Schema.isMaxLength(32)).pipe(optional).annotate({
+    description: "Only return admission, promotion and cancellation events for these input IDs in this session.",
+  }),
 })
 
 const SessionsQueryCursor = SessionsCursor.annotate({

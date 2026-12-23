@@ -37,6 +37,15 @@
     outline: 2px solid var(--border-focus);
     outline-offset: 2px;
   }
+  .wb-space-description:focus,
+  .wb-library-rename input:focus,
+  .wb-page-proposal textarea:focus,
+  .wb-use-form :is(textarea, select):focus,
+  .wb-experience-editor :is(input, textarea, select):focus {
+    border-color: var(--editor-focus-line);
+    outline: var(--editor-focus-outline);
+    outline-offset: -1px;
+  }
   button {
     border: 0;
     background: transparent;
@@ -1212,19 +1221,6 @@
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 18px;
 }
-.wb-items[data-kind="workflows"] {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-}
-.wb-workflow-card { display: grid; min-width: 0; position: relative; }
-.wb-workflow-card:has(.wb-workflow-activity) > .wb-item { border-end-start-radius: 0; border-end-end-radius: 0; }
-.wb-workflow-draft-update { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--wb-muted); font-size: 11px; }
-.wb-workflow-activity {
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px;
-  min-width: 0; padding: 8px 16px; border: 1px solid var(--wb-line); border-top: 0;
-  border-radius: 0 0 14px 14px; background: var(--background-base);
-}
-.wb-workflow-activity button { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 6px; font-size: 11px; color: var(--wb-muted); }
 .wb-workflow-activity button:is(:hover, :focus-visible) { background: var(--wb-tint); color: var(--text-strong); }
 .wb-workflow-state-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
 .wb-workflow-activity [data-run-status="running"] { color: var(--text-interactive-base); }
@@ -1239,9 +1235,9 @@
 .wb-orphan-run-title { display: block; margin: 0 16px 8px; color: var(--text-weak); font-size: 12px; overflow-wrap: anywhere; }
 .wb-run-unread { display: inline-block; vertical-align: middle; margin-inline-start: 6px; flex: none; }
 .wb-workflow-card .wb-workflow-remove {
-  position: absolute;
-  inset-block-start: 16px;
-  inset-inline-end: 16px;
+  grid-column: 3;
+  grid-row: 1;
+  margin-inline-end: 12px;
   display: grid;
   place-items: center;
   width: 30px;
@@ -1260,7 +1256,7 @@
   flex-direction: column;
   gap: 14px;
 }
-.wb-items .wb-item {
+:where(.wb-items:not([data-kind="workflows"])) .wb-item {
   padding: 0;
   text-align: left;
   border: 1px solid var(--wb-line);
@@ -1272,13 +1268,13 @@
     box-shadow 180ms ease,
     transform 180ms ease;
 }
-.wb-items .wb-item:hover {
+:where(.wb-items:not([data-kind="workflows"])) .wb-item:hover {
   background: var(--background-base);
   border-color: var(--border-weak-base);
   box-shadow: 0 6px 18px #1118270b;
   transform: translateY(-2px);
 }
-.wb-items .wb-item:active {
+:where(.wb-items:not([data-kind="workflows"])) .wb-item:active {
   transform: translateY(0);
 }
 .wb-thumbnail {
@@ -1360,9 +1356,6 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.wb-items[data-kind="workflows"] .wb-item-copy {
-  padding: 22px;
-}
 .wb-items[data-kind="experience"] .wb-item-copy {
   display: grid;
   grid-template-columns: 30px minmax(0, 1fr);
@@ -1373,12 +1366,8 @@
 .wb-items[data-kind="experience"] .wb-item-copy > :not(.wb-item-icon) { grid-column: 2; }
 .wb-items[data-kind="experience"] .wb-item-copy p { margin: 0; }
 .wb-items[data-kind="experience"] .wb-item-copy footer { margin-top: 6px; }
-.wb-items[data-kind="workflows"] h3,
 .wb-items[data-kind="experience"] h3 {
   font-size: 15px;
-}
-.wb-items[data-kind="workflows"] footer {
-  margin-top: 22px;
 }
 .wb-item-icon {
   width: 36px;
@@ -1604,44 +1593,6 @@
   animation: none;
   z-index: 4;
 }
-.wb-picker-tabs {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex: none;
-  padding: 7px 8px 4px;
-}
-.wb-picker-tabs > button {
-  padding: 2px 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  line-height: 20px;
-  color: var(--text-weak);
-}
-.wb-picker-tabs > button:hover,
-.wb-picker-tabs > button[aria-selected="true"] {
-  color: var(--text-strong);
-  background: var(--surface-base-hover);
-}
-.wb-picker-results { overscroll-behavior: contain; }
-.wb-picker-status { padding: 8px 11px; color: var(--text-weak); font-size: 13px; }
-.wb-picker-dialog { display: flex; flex-direction: column; gap: 6px; padding: 1px 8px 9px; }
-.wb-picker-dialog .wb-picker-results { max-height: min(360px, 49dvh); }
-:is(.wb-picker-dialog, .wb-page-mention) .prompt-mention-parent {
-  color: color-mix(in srgb, var(--text-base) 70%, var(--text-strong));
-}
-.wb-picker-search { display: flex; flex-direction: column; padding-block: 6px; flex: none; }
-:is(.wb-picker-dialog, .wb-picker-search) input {
-  margin-inline: 6px;
-  min-width: 0;
-  padding: 6px 12px;
-  border: 1px solid var(--border-weaker-base);
-  border-radius: 999px;
-  outline: none;
-  background: transparent;
-  font-size: 13px;
-}
-:is(.wb-picker-dialog, .wb-picker-search) input:focus { border-color: var(--border-focus); }
 .wb-page-content :is([data-page-reference], [data-page-chat], [data-page-prompt]) {
   color: var(--text-interactive-base);
   text-decoration: none;
@@ -1987,6 +1938,13 @@
 }
 .wb-page .wb-document-inline input.wb-document-description {
   color: var(--wb-muted);
+}
+/* Inline titles have no border or padding. Keep the text aligned with the document. */
+.wb-page .wb-document-inline :is(.wb-inline-title, input.wb-document-description):focus {
+  border-radius: 6px;
+  outline: 1px solid var(--editor-focus-line);
+  outline-offset: 2px;
+  @media (forced-colors: active) { outline-color: Highlight; }
 }
 .wb-page-content {
   min-height: 260px;
@@ -2942,9 +2900,6 @@
     margin-top: 7px;
   }
   .wb-filter-tools { flex: 1 0 100%; }
-  .wb-items[data-kind="workflows"] {
-    grid-template-columns: 1fr;
-  }
   .wb-detail-toolbar {
     padding: 10px 14px;
     gap: 8px;
@@ -3089,7 +3044,7 @@
     animation: none !important;
     transition: none !important;
   }
-  .wb-items .wb-item:hover {
+  :where(.wb-items:not([data-kind="workflows"])) .wb-item:hover {
     transform: none;
   }
 }

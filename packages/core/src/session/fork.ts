@@ -154,6 +154,20 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
     teamMember && permissionState.mode === "plan"
       ? TeamPlan.permissions(permissionState.permissions, true)
       : permissionState.permissions
+  const selected = ordinaryAgent && contextMode !== undefined
+    ? AgentV2.subagentModel({
+        parent: input.parent.model ?? SessionRunnerModel.reference(input.cacheSafeParams.toolUseContext.model),
+        explicit: input.model,
+        definition: agent,
+        fork: contextMode === "fork",
+        available: catalog ? yield* catalog.model.available() : undefined,
+      })
+    : input.model ?? (fresh && !canvas ? agent?.model : undefined) ?? input.parent.model
+  // A fork must retain the catalog identity and the choice of default settings
+  // even when the parent only resolved a provider alias at request time.
+  const model = selected && selected.variant === undefined && (canvas || (ordinaryAgent && !teamMember && contextMode))
+    ? { ...selected, variant: ModelV2.VariantID.make("default") }
+    : selected
   const info = SessionV1.SessionInfo.make({
     id: childID,
     slug: Slug.create(),
@@ -165,16 +179,7 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
     parentID: input.parent.id,
     title: input.forkLabel,
     agent: input.agent ?? input.parent.agent,
-    model:
-      ordinaryAgent && contextMode !== undefined
-        ? AgentV2.subagentModel({
-            parent: input.parent.model ?? SessionRunnerModel.reference(input.cacheSafeParams.toolUseContext.model),
-            explicit: input.model,
-            definition: agent,
-            fork: contextMode === "fork",
-            available: catalog ? yield* catalog.model.available() : undefined,
-          })
-        : input.model ?? (fresh && !canvas ? agent?.model : undefined) ?? input.parent.model,
+    model,
     cost: 0,
     tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
     permission: permissions.map((rule) => ({

@@ -1,3 +1,18 @@
+type Bounds = { width: number; height: number; x: number; y: number }
+
+// Electron stores device-independent pixels. A previous monitor or scale
+// can leave a restored window larger than the usable area of this display.
+export function restoredWindowBounds(saved: Bounds, area: Bounds) {
+  const minWidth = Math.min(800, area.width)
+  const width = Math.min(area.width, Math.max(minWidth, saved.width))
+  const height = Math.min(area.height, saved.height)
+  return {
+    minWidth, width, height,
+    x: Number.isFinite(saved.x) ? Math.max(area.x, Math.min(saved.x, area.x + area.width - width)) : undefined,
+    y: Number.isFinite(saved.y) ? Math.max(area.y, Math.min(saved.y, area.y + area.height - height)) : undefined,
+  }
+}
+
 // Tracks open windows and the persisted window id list used to restore
 // windows (and their per-window persisted state) across app launches.
 export function createWindowRegistry<W>(persistence: {

@@ -29,6 +29,7 @@ const modelOperations = {
 } as const
 
 const videoOperations = {
+  transcribe: "web.activity.operation.transcription",
   probe_media: "web.activity.operation.probeMedia",
   extract_frames: "web.activity.operation.extractFrames",
   edit_clip: "web.activity.operation.editClip",

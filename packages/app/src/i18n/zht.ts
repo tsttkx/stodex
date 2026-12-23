@@ -138,7 +138,7 @@ export const dict = {
   "web.activity.operation.video": "生成影片",
   "web.activity.operation.videoStatus": "查詢影片生成進度",
   "web.activity.operation.speech": "合成語音",
-  "web.activity.operation.transcription": "轉寫音訊",
+  "web.activity.operation.transcription": "錄音轉寫",
   "web.activity.operation.probeMedia": "讀取媒體資訊",
   "web.activity.operation.extractFrames": "擷取影片畫格",
   "web.activity.operation.editClip": "剪輯片段",
@@ -216,8 +216,6 @@ export const dict = {
   "web.activity.loadFailed": "暫時無法載入背景任務",
   "web.activity.errorDetails": "檢視詳細資訊",
   "web.activity.stopping": "正在停止…",
-  "session.followupDock.sent": "已傳送",
-  "session.followupDock.waiting": "已傳送。待目前步驟完成後，任務會繼續執行。",
   "settings.computer.title": "電腦操控",
   "settings.computer.macPermissions":
     "在 macOS 上，請前往「系統設定 → 隱私權與安全性」，為執行 Stodex 的應用程式啟用「輔助使用」和「自動化」。擷取視窗還需要「螢幕錄製」權限。",
@@ -434,8 +432,8 @@ export const dict = {
   "web.review.mode.selectedTurn": "所選回合",
 
   // English fallback for new Web labels; translation is pending.
-  "web.activity.imageSent": "已傳送 1 張圖像",
-  "web.activity.imagesSent": "已傳送 {{count}} 張圖像",
+  "web.activity.imageSent": "1 張圖像",
+  "web.activity.imagesSent": "{{count}} 張圖像",
   "web.activity.imageViewed": "已查看 1 張圖像",
   "web.activity.imagesViewed": "已查看 {{count}} 張圖像",
   "web.activity.commandRan": "已執行 {{detail}}",
@@ -1691,6 +1689,8 @@ export const dict = {
   "settings.updates.row.startup.description": "在 Stodex 啟動時自動檢查更新",
   "settings.updates.row.check.title": "檢查更新",
   "settings.updates.row.check.description": "手動檢查更新並在有更新時安裝",
+  "settings.updates.review": "Stodex {{version}} 已發布。此驗收版僅提醒更新，請前往發布頁查看。",
+  "settings.updates.action.viewRelease": "查看新版",
   "settings.updates.action.checkNow": "立即檢查",
   "settings.updates.action.checking": "檢查中...",
   "settings.updates.action.downloading": "下載中...",

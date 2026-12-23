@@ -316,13 +316,25 @@ jobs:
         env:
           STODEX_VERSION: ${{ needs.version.outputs.version }}
           STODEX_CHANNEL: ${{ (github.ref_name == 'beta' && 'beta') || 'prod' }}
-          STODEX_CLI_ARTIFACT: ${{ (runner.os == 'Windows' && 'stodex-cli-windows') || 'stodex-cli' }}
           RUST_TARGET: ${{ matrix.settings.target }}
           GH_TOKEN: ${{ github.token }}
           GITHUB_RUN_ID: ${{ github.run_id }}
 
+      # Prepare already built the desktop-specific backend for the target architecture.
+      - name: Sign Windows desktop backend
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = 'packages/desktop/resources/stodex-cli.exe'
+          & ./script/sign-windows.ps1 $exe
+          $signature = Get-AuthenticodeSignature $exe
+          if ($signature.Status -ne 'Valid') { throw "Backend signature is $($signature.Status)" }
+          $publisher = $signature.SignerCertificate.GetNameInfo('SimpleName', $false)
+          if ([string]::IsNullOrWhiteSpace($publisher)) { throw 'Missing publisher' }
+          "STODEX_WINDOWS_PUBLISHER=$publisher" >> $env:GITHUB_ENV
+
       - name: Build
-        run: bun run build
+        run: bunx --no-install electron-vite build
         working-directory: packages/desktop
         env:
           NODE_OPTIONS: --max-old-space-size=4096
@@ -382,15 +394,14 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $files = @()
-          $files += Get-ChildItem "${{ github.workspace }}\packages\desktop\dist\*.exe" | Select-Object -ExpandProperty FullName
-          $files += Get-ChildItem "${{ github.workspace }}\packages\desktop\dist\*unpacked\*.exe" | Select-Object -ExpandProperty FullName
-          $files += Get-ChildItem "${{ github.workspace }}\packages\desktop\dist\*unpacked\resources\stodex-cli.exe" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
-
-          foreach ($file in $files | Select-Object -Unique) {
-            $sig = Get-AuthenticodeSignature $file
-            if ($sig.Status -ne "Valid") {
-              throw "Invalid signature for ${file}: $($sig.Status)"
+          foreach ($pattern in '*.exe', '*unpacked/*.exe', '*unpacked/resources/stodex-cli.exe') {
+            $files = @(Get-ChildItem "packages/desktop/dist/$pattern" -File -ErrorAction Stop)
+            if (!$files.Count) { throw "Missing required Windows artifact $pattern" }
+            foreach ($file in $files) {
+              $sig = Get-AuthenticodeSignature -LiteralPath $file.FullName
+              if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.GetNameInfo('SimpleName', $false) -ne $env:STODEX_WINDOWS_PUBLISHER) {
+                throw "Invalid signature or publisher for ${file}: $($sig.Status)"
+              }
             }
           }
 

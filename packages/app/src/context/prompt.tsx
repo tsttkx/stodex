@@ -1,4 +1,5 @@
 import { createSimpleContext } from "@stodex-ai/ui/context"
+import type { Workbench } from "@stodex-ai/schema/workbench"
 import { base64Encode, checksum } from "@stodex-ai/core/util/encode"
 import { useParams, useSearchParams } from "@solidjs/router"
 import { batch, createMemo, createRoot, getOwner, onCleanup, type Accessor } from "solid-js"
@@ -65,6 +66,7 @@ export type WorkspaceContextItem = {
   type: "workspace"
   id: string
   title: string
+  kind?: Workbench.Kind
   needsReview?: boolean
 }
 

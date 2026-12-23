@@ -25,6 +25,7 @@ import Plug from "lucide-solid/icons/plug"
 import Unplug from "lucide-solid/icons/unplug"
 import Check from "lucide-solid/icons/check"
 import X from "lucide-solid/icons/x"
+import { legacyFormat, localID, modelConnections, modelPatch } from "./model-patch"
 import { ModelEditor } from "./model-editor"
 import { ModelDiscoveryDialog } from "./model-discovery-dialog"
 import { MediaGeneration } from "@stodex-ai/schema/media-generation"
@@ -38,12 +39,6 @@ const formats = {
   "@ai-sdk/openai": "OpenAI Responses (/v1/responses)",
   "@ai-sdk/anthropic": "Anthropic Messages (/v1/messages)",
 }
-const legacyFormat = {
-  openai_chat: "@ai-sdk/openai-compatible",
-  openai_responses: "@ai-sdk/openai",
-  anthropic_messages: "@ai-sdk/anthropic",
-}
-const localID = (name: string) => name.trim().toLocaleLowerCase("en-US")
 type Definition = NonNullable<ProviderConfig["models"]>[string]
 type Legacy = NonNullable<Config["models"]>[number]
 
@@ -122,15 +117,21 @@ export function SettingsModelsV2(props: { newProvider?: boolean }) {
   const id = () => selected() || snapshot()?.connected[0] || group(true)[0] || group(false)[0] || ""
   const adding = () => id() === ":new"
   const legacy = () => apis().get(id()) ?? []
+  const connections = createMemo(() => modelConnections(legacy(), configs()[id()]))
+  const conflict = () => l(
+    "无法确定使用哪个连接。请检查同名供应商的服务地址、API 格式和密钥。",
+    "Cannot determine a unique connection. Check the Base URL, API format and key for providers with this name.",
+  )
   const provider = () => providers().get(id())
   const name = (key: string) =>
     configs()[key]?.name ?? apis().get(key)?.[0]?.providerName ?? providers().get(key)?.name ?? key
   const firstModel = () => Object.values(provider()?.models ?? {})[0]
   const url = () =>
-    legacy()[0]?.baseUrl ?? configs()[id()]?.options?.baseURL ?? configs()[id()]?.api ?? firstModel()?.api?.url ?? ""
+    connections()[0]?.baseUrl ?? configs()[id()]?.options?.baseURL ?? configs()[id()]?.api ??
+      (legacy().length ? "" : firstModel()?.api?.url ?? "")
   const format = () =>
-    legacy()[0]
-      ? legacyFormat[legacy()[0].apiFormat]
+    connections()[0]
+      ? legacyFormat[connections()[0].apiFormat]
       : (configs()[id()]?.npm ?? firstModel()?.api?.npm ?? "@ai-sdk/openai-compatible")
   const cfgDisabled = () => config()?.disabled_providers ?? []
   const enabled = (key: string) =>
@@ -155,6 +156,8 @@ export function SettingsModelsV2(props: { newProvider?: boolean }) {
           ],
     ),
   ])
+  const exists = (key: string) => entries().includes(key) ||
+    legacy().some((item) => item.model.trim().toLowerCase() === key.toLowerCase())
   const filtered = createMemo(() =>
     entries().filter((k) =>
       (k + " " + (stored(k)?.name ?? provider()?.models[k]?.name ?? ""))
@@ -221,6 +224,7 @@ export function SettingsModelsV2(props: { newProvider?: boolean }) {
   }
   const toggle = (key: string) =>
     action(async () => {
+      select(key)
       const turnOn = !enabled(key)
       await update({
         disabled_providers: turnOn ? cfgDisabled().filter((p) => p !== key) : [...new Set([...cfgDisabled(), key])],
@@ -294,7 +298,8 @@ export function SettingsModelsV2(props: { newProvider?: boolean }) {
       const npm = draft.npm || (isNew ? "@ai-sdk/openai-compatible" : format())
       const changedUrl = isNew || addr !== url()
       const changedFormat = isNew || npm !== format()
-      const matching = isNew ? [] : legacy()
+      const matching = isNew ? [] : connections()
+      if (!isNew && legacy().length && !matching.length) throw new Error(conflict())
       const protocol = (Object.keys(legacyFormat) as Legacy["apiFormat"][]).find((k) => legacyFormat[k] === npm)
       const rewriteLegacy = matching.length > 0 && (changedUrl || changedFormat || !!draft.key.trim())
       const headers: unknown = isNew && draft.headers.trim() ? JSON.parse(draft.headers) : undefined
@@ -326,7 +331,7 @@ export function SettingsModelsV2(props: { newProvider?: boolean }) {
         },
         ...(rewriteLegacy && {
           models: config()!.models!.map((m) =>
-            localID(m.providerName) !== key
+            !matching.includes(m)
               ? m
               : {
                   ...m,
@@ -350,36 +355,31 @@ export function SettingsModelsV2(props: { newProvider?: boolean }) {
     }
     const providerID = id()
     const existingModel = entries().includes(key)
-    const entry = legacy().find((m) => m.model === key)
-    await update({
-      provider: { [providerID]: { models: { [key]: definition } } },
-      ...(entry &&
-        definition.limit &&
-        entry.contextWindow !== definition.limit.context && {
-          models: config()!.models!.map((m) =>
-            localID(m.providerName) === providerID && m.model === key
-              ? { ...m, contextWindow: definition.limit!.context }
-              : m,
-          ),
-        }),
-    })
+    await update(modelPatch(config()!, providerID, { [key]: definition }, conflict()))
     if (!existingModel) models.setVisibility({ providerID, modelID: key }, true)
   }
   const fetchModels = async (signal: AbortSignal) => {
+    const connection = connections()[0]
+    if (!adding() && legacy().length && !connection) throw new Error(conflict())
     const edited = adding() || draft.changed && (draft.url !== url() || !!draft.key || draft.npm !== format())
+    const independent = connection && connection !== legacy()[0]
+    if (independent && !connection.apiKey.trim()) throw new Error(conflict())
+    if (connection && edited) throw new Error(l("请先保存供应商修改。", "Save provider changes first."))
     const params = edited ? {
       ...(!adding() && { providerID: id() }),
       baseURL: draft.url.trim(),
       apiFormat: (Object.keys(legacyFormat) as Legacy["apiFormat"][]).find(key => legacyFormat[key] === draft.npm) ?? "openai_chat",
       ...(draft.key.trim() && { apiKey: draft.key.trim() }),
       ...(adding() && draft.headers.trim() ? { headers: JSON.parse(draft.headers) as Record<string,string> } : {}),
+    } : independent ? {
+      providerID: id(), baseURL: connection.baseUrl, apiFormat: connection.apiFormat, apiKey: connection.apiKey,
     } : { providerID: id() }
     const result = await server().client.provider.discover(params, { signal, throwOnError: true })
     return result.data
   }
   const addDiscovered = async (items: ProviderDiscoverResponse) => {
     const knownInputs = ["text","image","audio","video"] as const
-    const definitions = Object.fromEntries(items.filter(row => !entries().includes(row.id)).map(row => {
+    const definitions = Object.fromEntries(items.filter(row => !exists(row.id)).map(row => {
       const nativeTask = MediaGeneration.miniMaxTask(row.id)
       const task = nativeTask ?? (row.outputModalities?.includes("video") ? "video" : row.outputModalities?.includes("image") ? "image" : undefined)
       const inputs = knownInputs.filter(kind => kind === "text" || (row.inputModalities?.includes(kind) ??
@@ -396,7 +396,7 @@ export function SettingsModelsV2(props: { newProvider?: boolean }) {
     if (!Object.keys(definitions).length) return
     if (adding()) { setDraft("pending", current => ({...current, ...definitions})); return }
     const key = id()
-    await update({ provider: { [key]: { models: definitions } } })
+    await update(modelPatch(config()!, key, definitions, conflict()))
     batch(() => Object.keys(definitions).forEach(modelID => models.setVisibility({ providerID: key, modelID }, true)))
   }
   const face = (key: string) =>
@@ -802,14 +802,14 @@ export function SettingsModelsV2(props: { newProvider?: boolean }) {
       </Show>
       <Show when={discovering()}>
         <ModelDiscoveryDialog fetch={fetchModels} miniMax={["api.minimax.cn","api.minimax.io","api.minimaxi.com","api.minimax.chat"].includes(URL.parse(adding() || draft.changed ? draft.url : url())?.hostname ?? "")}
-          exists={key => entries().includes(key)} add={addDiscovered} close={() => setDiscovering(false)} />
+          exists={exists} add={addDiscovered} close={() => setDiscovering(false)} />
       </Show>
       <Show when={editor()} keyed>
         {(item) => (
           <ModelEditor
             id={item.id}
             stored={item.id ? stored(item.id) : undefined}
-            exists={(key) => entries().includes(key)}
+            exists={exists}
             lookup={lookup}
             save={saveModel}
             close={() => setEditor(undefined)}

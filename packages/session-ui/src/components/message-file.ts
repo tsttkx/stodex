@@ -1,7 +1,7 @@
 import type { FilePart } from "@stodex-ai/sdk/v2"
 
 export function libraryItemID(url: string) {
-  return /^stodex:\/\/open-library\?item=(wsi_[a-f0-9]{12}_[a-f0-9-]{36})$/.exec(url)?.[1]
+  return /^stodex:\/\/open-(?:library|experience)\?item=(wsi_[a-f0-9]{12}_[a-f0-9-]{36})$/.exec(url)?.[1]
 }
 
 export function attached(part: FilePart) {

@@ -1,5 +1,5 @@
 import { ToolOutput, type LLMEvent, type ProviderMetadata, type ToolResultValue, type Usage } from "@stodex-ai/llm"
-import { DateTime, Effect } from "effect"
+import { DateTime, Effect, Schema } from "effect"
 import { EventV2 } from "../../event"
 import { ModelV2 } from "../../model"
 import { SessionEvent } from "../event"
@@ -151,14 +151,16 @@ export const createLLMEventPublisher = (events: EventV2.Interface, input: Input)
     return { start, append, end, flush, current: (id: string) => byPart.get(id)?.join("") }
   }
 
-  const text = fragments("text", messagePartIDs, (textID, value) =>
+  const text = fragments("text", messagePartIDs, (textID, value, providerMetadata) =>
     Effect.gen(function* () {
+      const phase = providerMetadata?.openai?.phase
       yield* events.publish(SessionEvent.Text.Ended, {
         sessionID: input.sessionID,
         assistantMessageID: yield* currentAssistantMessageID(),
         timestamp: yield* timestamp,
         textID,
         text: value,
+        ...(Schema.is(SessionMessage.AssistantTextPhase)(phase) ? { phase } : {}),
       })
     }),
   )
@@ -299,7 +301,7 @@ export const createLLMEventPublisher = (events: EventV2.Interface, input: Input)
         return
       }
       case "text-end":
-        yield* text.end(event.id)
+        yield* text.end(event.id, event.providerMetadata)
         return
       case "reasoning-start": {
         const reasoningID = yield* reasoning.start(event.id)

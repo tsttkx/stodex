@@ -159,7 +159,7 @@ export const layer = Layer.effectDiscard(
               if (sharedKind(input.kind)) yield* catalog
               const target = yield* attempt(() => WorkbenchTools.readTarget(global.data, location.directory, input))
               return yield* allowed("read", context, WorkbenchTools.itemResource(target.directory, input.id),
-                () => WorkbenchTools.read(target, input), undefined, WorkbenchTools.itemDirectory(target.directory))
+                () => WorkbenchTools.read(target, input, global.cache), undefined, WorkbenchTools.itemDirectory(target.directory))
             }),
           }),
           "read",

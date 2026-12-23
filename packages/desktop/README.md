@@ -48,6 +48,48 @@ For a production-name review build, set `STODEX_CHANNEL=prod` and
 and ad-hoc-signed macOS builds are review artifacts. Public distribution requires
 the appropriate Windows signing and Apple Developer ID/notarization credentials.
 
+### Local Windows x64 acceptance
+
+Use the same process environment for compiling the CLI, building the Electron
+bundle and packaging it. Use a fresh output path and a new evidence directory
+on each run. The example assumes a previous packaged version exists locally.
+
+```powershell
+$env:STODEX_CHANNEL = "prod"
+$env:STODEX_VERSION = "1.17.18"
+$env:STODEX_DESKTOP_UNSIGNED = "1"
+$env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
+$output = "dist/release-" + $env:STODEX_VERSION
+$evidence = Join-Path $env:TEMP ("stodex-acceptance-" + [guid]::NewGuid())
+bun run build
+bun run package:win --x64 --publish never "--config.directories.output=$output"
+bun run review:windows $output $evidence
+$env:STODEX_ELECTRON_EXECUTABLE = Join-Path $evidence "extracted/Stodex.exe"
+$env:STODEX_PREVIOUS_EXECUTABLE = (Resolve-Path "dist/ship-1213/win-unpacked/Stodex.exe").Path
+$env:STODEX_TEST_UPDATE_CHECK = "1"
+bun run test:e2e release-updates.pw.ts
+Remove-Item Env:STODEX_TEST_UPDATE_CHECK
+bun run test:e2e release-upgrade.pw.ts release-data.pw.ts logging-pipe.pw.ts
+```
+
+Stop on a nonzero exit. The verifier checks version resources, the update
+manifest, code-signing status, packaged JavaScript, CLI and every extracted file.
+It exercises the Electron downloader against a loopback Releases fixture including
+interrupted and corrupt downloads. The UI test intercepts only the test process's
+updater requests and external link, including the timed startup check. Neither
+test runs the installer. Check installation, in-place upgrade and uninstall in
+a disposable Windows profile or VM before public distribution.
+
+The production feed is `tsttkx/tech` on GitHub Releases. Clients need anonymous
+access to the release and its assets. Never ship a GitHub token. An unsigned
+review build can show the official release page but cannot download or install
+an update. The first signed build must be installed manually. Signed Windows
+builds use the repository's Azure signing setup and `STODEX_WINDOWS_PUBLISHER`
+(the signing certificate's subject common name). Keep both the signing settings
+and the channel identical throughout the public build. Publish the signed NSIS
+installer, its blockmap and matching `latest.yml` together under the corresponding
+stable `vX.Y.Z` tag only after validating the signed upgrade.
+
 ## Verification
 
 ```bash

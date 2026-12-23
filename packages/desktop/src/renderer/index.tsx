@@ -30,6 +30,8 @@ import { Splash } from "@stodex-ai/ui/logo"
 import { useTheme } from "@stodex-ai/ui/theme/context"
 import { DesktopTitlebar } from "./titlebar"
 
+// electron-builder can override the version after Vite has bundled package.json.
+const version = window.api.appVersion || pkg.version
 const root = document.getElementById("root")
 if (import.meta.env.DEV && !(root instanceof HTMLElement)) {
   throw new Error(t("error.dev.rootNotFound"))
@@ -39,7 +41,7 @@ if (import.meta.env.VITE_SENTRY_DSN) {
   Sentry.init({
     dsn: import.meta.env.VITE_SENTRY_DSN,
     environment: import.meta.env.VITE_SENTRY_ENVIRONMENT ?? import.meta.env.MODE,
-    release: import.meta.env.VITE_SENTRY_RELEASE ?? `desktop@${pkg.version}`,
+    release: import.meta.env.VITE_SENTRY_RELEASE ?? `desktop@${version}`,
     initialScope: {
       tags: {
         platform: "desktop",
@@ -175,7 +177,7 @@ const createPlatform = (windowState: DesktopWindowState): Platform => {
     platform: "desktop",
     interface: "web",
     os,
-    version: pkg.version,
+    version,
     windowID: windowState.id,
     materialsStorage: window.api.materialsStorage,
     storageManagement: window.api.storageManagement,
@@ -250,7 +252,6 @@ const createPlatform = (windowState: DesktopWindowState): Platform => {
     recordFatalRendererError: (error) => window.api.recordFatalRendererError(error),
 
     restart: async () => {
-      await window.api.killSidecar().catch(() => undefined)
       window.api.relaunch()
     },
 

@@ -218,7 +218,17 @@ const assistant = (message: SessionMessage.Assistant, model?: Model) => {
     return [foreignToolHistory(message)]
   const reuseProviderMetadata = sameModel && message.error === undefined
   const content = message.content.flatMap((item): ContentPart[] => {
-    if (item.type === "text") return [{ type: "text", text: item.text }]
+    // Keep all rendered fragments in the transcript, but only replay completed
+    // commentary from a text stream that yielded before it finished.
+    if (message.finish === "steered" && (item.type !== "text" || item.phase !== "commentary")) return []
+    if (item.type === "text")
+      return [
+        {
+          type: "text",
+          text: item.text,
+          ...(reuseProviderMetadata && item.phase ? { providerMetadata: { openai: { phase: item.phase } } } : {}),
+        },
+      ]
     if (item.type === "reasoning")
       return sameModel || (model !== undefined && usesReasoningText(model))
         ? [

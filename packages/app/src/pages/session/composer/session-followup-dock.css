@@ -72,15 +72,6 @@
     color: var(--text-strong);
   }
   .queue-action:disabled { opacity: .55; cursor: default; }
-  .queue-sent {
-    display: inline-flex;
-    align-items: center;
-    flex: none;
-    gap: 4px;
-    padding-inline: 4px;
-    color: var(--text-weak);
-    font-size: 12px;
-  }
   button:focus-visible { outline: 2px solid var(--text-base); outline-offset: -2px; }
   .queue-summary { width: 100%; cursor: pointer; }
   @media (pointer: coarse) {

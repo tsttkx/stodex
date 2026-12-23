@@ -529,7 +529,7 @@
   font-size: 12px;
   font-weight: 500;
 }
-.wb-studio .wb-inspector :is(input, select, textarea):not([type="checkbox"], [type="radio"], [type="range"], [type="file"], .wb-node-note, .wb-code-input) {
+.wb-studio .wb-inspector :is(input, select, textarea):not([type="checkbox"], [type="radio"], [type="range"], [type="file"], .wb-code-input) {
   min-height: 34px;
   padding: 6px 10px;
   border: 1px solid var(--studio-line);
@@ -540,7 +540,7 @@
   line-height: 1.45;
   transition: border-color 120ms ease, background-color 120ms ease;
 }
-.wb-studio .wb-inspector :is(input, select, textarea):not([type="checkbox"], [type="radio"], [type="range"], [type="file"], .wb-node-note, .wb-code-input):focus-visible {
+.wb-studio .wb-inspector :is(input, select, textarea):not([type="checkbox"], [type="radio"], [type="range"], [type="file"], .wb-code-input):focus-visible {
   border-color: var(--studio-focus);
   outline: none;
 }
@@ -604,7 +604,17 @@
 .wb-predecessors-list { display: grid; gap: 4px; }
 .wb-inspector .wb-error-choice { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 56%); align-items: center; gap: 10px; padding-block: 4px; }
 .wb-studio .wb-inspector textarea { min-height: 84px; resize: vertical; }
-.wb-studio .wb-inspector textarea.wb-node-note { min-height: 26px; padding: 2px 0 8px; border: 0; border-radius: 0; border-bottom: 1px solid var(--studio-line); resize: none; field-sizing: content; max-height: 78px; line-height: 1.5; color: var(--studio-label); background: transparent; font-size: 12px; }
+.wb-studio .wb-inspector textarea.wb-node-note {
+  field-sizing: content;
+  max-height: 78px;
+  resize: none;
+}
+.wb-studio .wb-studio-identity input:focus,
+.wb-studio .wb-inspector textarea.wb-node-note:focus {
+  border-color: var(--studio-focus);
+  outline: var(--editor-focus-outline);
+  outline-offset: -1px;
+}
 .wb-choice-field, .wb-source-select { display: grid; gap: 6px; min-width: 0; }
 .wb-choice-field > span, .wb-choice-field > small { font-size: 12px; color: var(--studio-label); font-weight: 500; }
 .wb-choice-field > small { font-weight: 400; }

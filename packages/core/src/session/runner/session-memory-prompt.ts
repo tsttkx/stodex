@@ -44,9 +44,7 @@ const defaultUpdatePrompt = () => `IMPORTANT: This message and these instruction
 Based on the user conversation above (EXCLUDING this note-taking instruction message as well as system prompt, claude.md entries, or any past session summaries), update the session notes file.
 
 The file {{notesPath}} has already been read for you. Here are its current contents:
-<current_notes_content>
-{{currentNotes}}
-</current_notes_content>
+<current_notes_content>{{currentNotes}}</current_notes_content>
 
 Your ONLY task is to use the Edit tool to update the notes file, then stop. You can make multiple edits (update every section as needed) - make all Edit tool calls in parallel in a single message. Do not call any other tools.
 
@@ -58,7 +56,7 @@ CRITICAL RULES FOR EDITING:
 -- ONLY update the actual content that appears BELOW the italic _section descriptions_ within each existing section
 -- Do NOT add any new sections, summaries, or information outside the existing structure
 - Do NOT reference this note-taking process or instructions anywhere in the notes
-- It's OK to skip updating a section if there are no substantial new insights to add. Do not add filler content like "No info yet", just leave sections blank/unedited if appropriate.
+- Skip unchanged sections. Never issue an Edit that only rewrites a heading, a template description or blank lines.
 - Write DETAILED, INFO-DENSE content for each section - include specifics like file paths, function names, error messages, exact commands, technical details, etc.
 - For "Key results", include the complete, exact output the user requested (e.g., full table, full answer, etc.)
 - Do not include information that's already in the CLAUDE.md files included in the context
@@ -94,6 +92,54 @@ async function updateTemplate(configDirectory: string) {
 
 export async function empty(content: string, configDirectory: string) {
   return content.trim() === (await template(configDirectory)).trim()
+}
+
+// Only a fresh built-in template has known, empty sections. Never fuzzy-match
+// note bodies, previously published summaries or custom templates.
+export function draftEdits(seed: string) {
+  const restore = new Map<string, string>()
+  return {
+    prepare(value: unknown) {
+      if (
+        seed !== DEFAULT_TEMPLATE ||
+        value === null ||
+        typeof value !== "object" ||
+        !("oldString" in value) ||
+        typeof value.oldString !== "string" ||
+        !("newString" in value) ||
+        typeof value.newString !== "string" ||
+        ("replaceAll" in value && value.replaceAll !== false)
+      )
+        return value
+      const before = value.oldString.replaceAll("\r\n", "\n")
+      const after = value.newString.replaceAll("\r\n", "\n")
+      const prefix = before.split("\n", 2).join("\n")
+      if (before !== prefix + "\n\n") return value
+      const replacement = after.split("\n", 2).join("\n")
+      const section = DEFAULT_TEMPLATE.trim().split("\n\n").find((section) => matches(section, prefix))
+      if (!section || !matches(section, replacement)) return value
+      const oldString = section + (seed.endsWith(section + "\n") ? "\n" : "\n\n")
+      // An otherwise empty edit can contain only a miscopied description.
+      // Restore it in the private draft before deciding if any real notes exist.
+      if (replacement !== section) restore.set(replacement, section)
+      return { ...value, oldString }
+    },
+    finish(draft: string) {
+      let result = draft
+      for (const [copy, section] of restore) {
+        const heading = section.split("\n")[0]
+        const anchor = "\n" + copy + "\n"
+        if (!result.includes(anchor) || result.split("\n").filter((line) => line === heading).length !== 1) return
+        result = result.replace(anchor, () => "\n" + section + "\n")
+      }
+      return result
+    },
+  }
+}
+
+function matches(section: string, copy: string) {
+  const text = copy.replace(/\n_\u200b+/, "\n_")
+  return text === section || text === section.replace(/\?_$/, "._")
 }
 
 export async function build(input: { readonly currentNotes: string; readonly notesPath: string; readonly configDirectory: string }) {

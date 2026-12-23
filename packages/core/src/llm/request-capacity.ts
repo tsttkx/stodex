@@ -11,7 +11,10 @@ import { makeGlobalNode } from "../effect/app-node"
 const MAX_AUTO = 256
 const CACHE_MS = 24 * 60 * 60 * 1000
 const DEAD_GRACE_MS = 15_000
-const background = new Set([
+// Static workflow workers also use "background", but unlike housekeeping
+// they perform user-requested work and must retain the pool's parallelism.
+const MAINTENANCE = 2
+const maintenance = new Set([
   "session_memory",
   "extract_memories",
   "auto_dream",
@@ -45,6 +48,15 @@ type Ticket = {
   max_limit: number | null
   epoch: number
   overlap: number
+}
+
+function capacity(current: Pool, tickets: Ticket[]) {
+  const limits = tickets.flatMap((item) => (item.max_limit === null ? [] : [item.max_limit]))
+  const total = Math.min(current.effective, limits.length ? Math.min(...limits) : MAX_AUTO)
+  // Only user work can probe a newly increased limit. Explicit parallelism
+  // is usable immediately until the provider has rejected it.
+  const shared = current.configured !== null && !current.failures ? total : Math.min(total, current.verified)
+  return { total, shared }
 }
 
 /** Cross-model/cross-alias identity from the resolved transport credentials. No secrets are stored. */
@@ -218,9 +230,11 @@ export function make(filename: string, options: { readonly now?: () => number } 
       const priority =
         input.priority === "foreground"
           ? 0
-          : input.priority === "background" || background.has(input.querySource ?? "")
-            ? 1
-            : 0
+          : maintenance.has(input.querySource ?? "")
+            ? MAINTENANCE
+            : input.priority === "background"
+              ? 1
+              : 0
       db.run(
         "INSERT INTO ticket VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, 0, 0)",
         id,
@@ -256,9 +270,11 @@ export function make(filename: string, options: { readonly now?: () => number } 
       )
       if (waiting[0]?.id !== ticket.id || current.cooldown > time) return false
       const running = db.all<Ticket>("SELECT * FROM ticket WHERE key=? AND status<>0", ticket.key)
-      const limits = [...waiting, ...running].flatMap((item) => (item.max_limit === null ? [] : [item.max_limit]))
-      const maximum = limits.length ? Math.min(...limits) : MAX_AUTO
-      if (running.length >= Math.min(maximum, current.effective)) return false
+      const pending = waiting[0].priority === MAINTENANCE
+      const active = running.some((item) => item.priority === MAINTENANCE)
+      if (pending && active) return false
+      const slots = capacity(current, [...waiting, ...running])
+      if (running.length >= (pending || active ? slots.shared : slots.total)) return false
       db.run(
         "UPDATE ticket SET status=1, epoch=?, overlap=? WHERE id=? AND owner=?",
         current.epoch,
@@ -279,18 +295,18 @@ export function make(filename: string, options: { readonly now?: () => number } 
   const shouldPreempt = (ticket: { id: string; key: string }) => {
     const tickets = db.all<Ticket>("SELECT * FROM ticket WHERE key=? ORDER BY created, rowid", ticket.key)
     const held = tickets.find((item) => item.id === ticket.id)
-    if (!held || held.status !== 1 || held.priority !== 1) return false
-    const foreground = tickets.filter((item) => item.status === 0 && item.priority === 0)
-    if (!foreground.length) return false
+    if (!held || held.status !== 1 || held.priority === 0) return false
+    const waiting = tickets.filter((item) => item.status === 0 && item.priority < held.priority)
+    if (!waiting.length) return false
     const running = tickets.filter((item) => item.status !== 0)
-    const limits = tickets.flatMap((item) => (item.max_limit === null ? [] : [item.max_limit]))
-    const capacity = Math.min(pool(ticket.key).effective, ...limits)
-    // Only the newest maintenance requests needed to make room yield. Spare
-    // capacity and requests belonging to another credential never trigger it.
+    const slots = capacity(pool(ticket.key), tickets)
+    if (held.priority === MAINTENANCE) return running.length + waiting.length > slots.shared
+    // Yield maintenance first, then only as many background workers as needed.
     return running
-      .filter((item) => item.status === 1 && item.priority === 1)
+      .filter((item) => item.status === 1 && item.priority > 0)
+      .sort((a, b) => a.priority - b.priority)
       .reverse()
-      .slice(0, Math.max(0, foreground.length - Math.max(0, capacity - running.length)))
+      .slice(0, Math.max(0, waiting.length - Math.max(0, slots.total - running.length)))
       .some((item) => item.id === ticket.id)
   }
   const finish = (ticket: { id: string; key: string }, outcome: RequestAdmission.Outcome) =>
@@ -311,9 +327,14 @@ export function make(filename: string, options: { readonly now?: () => number } 
         current.failures++
         current.probe_at = time + Math.min(30 * 60_000, 60_000 * 2 ** Math.min(5, current.failures - 1))
       }
-      const queued = db.get<{ n: number }>("SELECT COUNT(*) n FROM ticket WHERE key=? AND status=0", ticket.key)!.n
+      const queued = db.get<{ n: number }>(
+        "SELECT COUNT(*) n FROM ticket WHERE key=? AND status=0 AND priority<>?",
+        ticket.key,
+        MAINTENANCE,
+      )!.n
       if (
         outcome.type === "success" &&
+        held.priority !== MAINTENANCE &&
         held.epoch === current.epoch &&
         queued > 0 &&
         held.overlap >= current.effective
@@ -360,7 +381,7 @@ export function make(filename: string, options: { readonly now?: () => number } 
         const held = yield* operation(() => db.get<Ticket>("SELECT * FROM ticket WHERE id=?", ticket.id)!)
         return {
           finish: (outcome) => Effect.sync(() => finish(ticket, outcome)),
-          ...(held.priority === 1
+          ...(held.priority !== 0
             ? {
                 preempt: Effect.gen(function* () {
                   while (!(yield* operation(() => shouldPreempt(ticket)))) yield* Effect.sleep(50)

@@ -26,39 +26,26 @@ type LatestYml = {
 }
 
 function parse(content: string): LatestYml {
-  const lines = content.split("\n")
-  let version = ""
-  let releaseDate = ""
-  const files: FileEntry[] = []
-  let current: Partial<FileEntry> | undefined
-
-  const flush = () => {
-    if (current?.url && current.sha512 && current.size) files.push(current as FileEntry)
-    current = undefined
-  }
-
-  for (const line of lines) {
-    const indented = line.startsWith("    ") || line.startsWith("  -")
-    if (line.startsWith("version:")) version = line.slice("version:".length).trim()
-    else if (line.startsWith("releaseDate:"))
-      releaseDate = line.slice("releaseDate:".length).trim().replace(/^'|'$/g, "")
-    else if (line.trim().startsWith("- url:")) {
-      flush()
-      current = { url: line.trim().slice("- url:".length).trim() }
-    } else if (indented && current && line.trim().startsWith("sha512:"))
-      current.sha512 = line.trim().slice("sha512:".length).trim()
-    else if (indented && current && line.trim().startsWith("size:"))
-      current.size = Number(line.trim().slice("size:".length).trim())
-    else if (indented && current && line.trim().startsWith("blockMapSize:"))
-      current.blockMapSize = Number(line.trim().slice("blockMapSize:".length).trim())
-    else if (!indented && current) flush()
-  }
-  flush()
-
-  return { version, files, releaseDate }
+  const value: unknown = Bun.YAML.parse(content)
+  if (!value || typeof value !== "object" || !("version" in value) || typeof value.version !== "string" ||
+      !("releaseDate" in value) || typeof value.releaseDate !== "string" || !Number.isFinite(Date.parse(value.releaseDate)) ||
+      !("files" in value) || !Array.isArray(value.files) || !value.files.length) throw new Error("Invalid updater manifest")
+  const files = value.files.map((file: unknown): FileEntry => {
+    if (!file || typeof file !== "object" || !("url" in file) || typeof file.url !== "string" ||
+        !/^[a-zA-Z0-9][\w.+-]*$/.test(file.url) ||
+        !("sha512" in file) || typeof file.sha512 !== "string" || !/^[A-Za-z0-9+/]{86}==$/.test(file.sha512) ||
+        !("size" in file) || typeof file.size !== "number" || !Number.isSafeInteger(file.size) || file.size <= 0)
+      throw new Error("Invalid updater asset")
+    const blockMapSize = "blockMapSize" in file ? file.blockMapSize : undefined
+    if (blockMapSize !== undefined && (typeof blockMapSize !== "number" || !Number.isSafeInteger(blockMapSize) || blockMapSize <= 0))
+      throw new Error("Invalid block map size")
+    return { url: file.url, size: file.size, sha512: file.sha512, blockMapSize }
+  })
+  return { version: value.version, releaseDate: new Date(value.releaseDate).toISOString(), files }
 }
 
 function serialize(data: LatestYml) {
+  if (new Set(data.files.map(item => item.url)).size !== data.files.length) throw new Error("Duplicate updater asset")
   const lines = [`version: ${data.version}`, "files:"]
   for (const file of data.files) {
     lines.push(`  - url: ${file.url}`)
@@ -76,6 +63,11 @@ async function read(subdir: string, filename: string): Promise<LatestYml | undef
   const manifest = parse(await file.text())
   if (manifest.version !== version) {
     throw new Error(`latest.yml version mismatch: expected ${version}, got ${manifest.version}`)
+  }
+  if (filename === "latest.yml") {
+    const arch = subdir.startsWith("latest-yml-aarch64") ? "arm64" : "x64"
+    if (manifest.files.length !== 1 || manifest.files[0].url !== "stodex-desktop-win-" + arch + ".exe")
+      throw new Error("Unexpected Windows installer in " + subdir)
   }
   return manifest
 }

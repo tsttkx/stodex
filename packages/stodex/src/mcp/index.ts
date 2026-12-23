@@ -809,16 +809,22 @@ const layer = Layer.effect(
       const baseDir = yield* InstanceState.directory
       const cwd = mcp.cwd ? path.resolve(baseDir, mcp.cwd) : baseDir
       const { StdioClientTransport } = yield* Effect.promise(() => import("@modelcontextprotocol/sdk/client/stdio.js"))
+      const env: Record<string, string> = { ...process.env, ...(cmd === "stodex" ? { BUN_BE_BUN: "1" } : {}), ...mcp.environment }
+      if (process.platform === "win32" && mcp.environment?.STODEX_MEDIA_MODELS) {
+        yield* Effect.promise(async () => {
+          const { MediaModels } = await import("@/config/media-models")
+          const paths = Global.make()
+          if (mcp.environment?.STODEX_MEDIA_MODELS !== MediaModels.file(paths.data)) return
+          const speech = await MediaModels.localTranscription(paths, args.at(-1) ?? "").catch(() => undefined)
+          if (speech) MediaModels.configureTranscription(env, speech)
+        })
+      }
       const transport = new StdioClientTransport({
         stderr: "pipe",
         command: cmd,
         args,
         cwd,
-        env: {
-          ...process.env,
-          ...(cmd === "stodex" ? { BUN_BE_BUN: "1" } : {}),
-          ...mcp.environment,
-        },
+        env,
       })
 
       const connectTimeout = mcp.timeout ?? McpRuntime.numberSetting("MCP_TIMEOUT", DEFAULT_TIMEOUT)

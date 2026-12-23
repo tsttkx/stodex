@@ -1,94 +1,49 @@
-import { readdir, readFile, rm, stat } from "node:fs/promises"
-import { readFileSync, rmSync, statSync } from "node:fs"
+import { lstat, readdir, readFile, unlink } from "node:fs/promises"
+import { lstatSync, readFileSync, unlinkSync } from "node:fs"
 import { join } from "node:path"
 import { isStoreName } from "./store-keys"
 
-const EMPTY_STORE_MAX_BYTES = 128
-const DRAFT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
-const DRAFT_KEEP_RECENT = 100
+// electron-store writes an empty object as two bytes. Read only candidates
+// that could be that representation, allowing a BOM and line ending.
+const EMPTY_STORE_MAX_BYTES = 8
 
-type StoreKind = "draft" | "workspace"
-type StoreCandidate = {
-  name: string
-  path: string
-  kind: StoreKind
-  modified: number
-  empty: boolean
-}
-
-export async function cleanupStoreFiles(userDataPath: string, now = Date.now()) {
-  const entries = await readdir(userDataPath, { withFileTypes: true }).catch(() => [])
-  const candidates = (
-    await Promise.all(
-      entries
-        .filter((entry) => entry.isFile())
-        .map(async (entry) => {
-          const kind = storeKind(entry.name)
-          if (!kind) return
-
-          const file = join(userDataPath, entry.name)
-          const stats = await stat(file).catch(() => undefined)
-          if (!stats?.isFile()) return
-
-          return {
-            name: entry.name,
-            path: file,
-            kind,
-            modified: stats.mtimeMs,
-            empty: await isEmptyStore(file, stats.size),
-          }
-        }),
-    )
-  ).filter((candidate) => !!candidate)
-
-  const stale = new Set<StoreCandidate>()
-  for (const candidate of candidates) {
-    if (candidate.empty) stale.add(candidate)
-    if (candidate.kind === "draft" && now - candidate.modified > DRAFT_RETENTION_MS) stale.add(candidate)
+// Runs under the single instance lock, before any window can start writing.
+// Old and infrequently opened drafts may still be the only copy of unsent work.
+export async function cleanupStoreFiles(userDataPath: string) {
+  const entries = (await readdir(userDataPath, { withFileTypes: true })).filter(
+    (entry) => entry.isFile() && isScopedStore(entry.name),
+  )
+  const deleted: string[] = []
+  const clean = async (entry: (typeof entries)[number]) => {
+    const file = join(userDataPath, entry.name)
+    const info = await lstat(file).catch(() => undefined)
+    if (!info?.isFile() || info.nlink !== 1 || info.size > EMPTY_STORE_MAX_BYTES) return
+    const raw = await readFile(file, "utf8").catch(() => undefined)
+    if (raw === undefined || !emptyContent(raw)) return
+    const current = await lstat(file).catch(() => undefined)
+    if (!current?.isFile() || current.nlink !== 1 || current.ino !== info.ino ||
+      current.size !== info.size || current.mtimeMs !== info.mtimeMs || current.ctimeMs !== info.ctimeMs) return
+    await unlink(file).then(() => deleted.push(entry.name), () => undefined)
   }
 
-  candidates
-    .filter((candidate) => candidate.kind === "draft" && !candidate.empty)
-    .sort((a, b) => b.modified - a.modified)
-    .slice(DRAFT_KEEP_RECENT)
-    .forEach((candidate) => stale.add(candidate))
-
-  const deleted = await Promise.all(
-    [...stale].map(async (candidate) => {
-      await rm(candidate.path, { force: true })
-      return candidate.name
-    }),
-  )
-
-  return { scanned: candidates.length, deleted }
+  for (let i = 0; i < entries.length; i += 16) await Promise.all(entries.slice(i, i + 16).map(clean))
+  return { scanned: entries.length, deleted }
 }
 
 export function deleteStoreFileIfEmpty(userDataPath: string, name: string) {
-  if (!storeKind(name)) return false
+  if (!isScopedStore(name)) return false
 
   const file = join(userDataPath, name)
-  // Runtime store writes are synchronous. Keep the small-file check and removal
-  // in the same event turn so a queued IPC write cannot be deleted afterward.
-  const stats = statSync(file, { throwIfNoEntry: false })
-  if (!stats?.isFile()) return false
-  if (stats.size > EMPTY_STORE_MAX_BYTES || !emptyContent(readFileSync(file, "utf8"))) return false
-
-  rmSync(file, { force: true })
+  // Keep the check and removal in the same event turn as the synchronous store write.
+  const stats = lstatSync(file, { throwIfNoEntry: false })
+  if (!stats?.isFile() || stats.nlink !== 1 || stats.size > EMPTY_STORE_MAX_BYTES) return false
+  if (!emptyContent(readFileSync(file, "utf8"))) return false
+  unlinkSync(file)
   return true
 }
 
-function storeKind(name: string): StoreKind | undefined {
-  if (!isStoreName(name)) return
-  if (/^stodex\.draft\..+\.dat$/.test(name)) return "draft"
-  if (/^stodex\.workspace\..+\.dat$/.test(name)) return "workspace"
-}
-
-async function isEmptyStore(file: string, size: number) {
-  if (size > EMPTY_STORE_MAX_BYTES) return false
-
-  const raw = await readFile(file, "utf8").catch(() => undefined)
-  if (raw === undefined) return false
-  return emptyContent(raw)
+function isScopedStore(name: string) {
+  return isStoreName(name) && /^stodex\.(?:draft|workspace)\..+\.dat$/.test(name)
 }
 
 function emptyContent(raw: string) {

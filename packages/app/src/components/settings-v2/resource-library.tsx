@@ -195,6 +195,9 @@ export function ResourceLibrary(props: {
     if (pending()) return
     const api = client()
     const signal = lifecycle().signal
+    const sessionCurrent = props.capabilityScope?.current
+    const current = () => !signal.aborted && sessionCurrent?.() !== false
+    if (!current()) return
     const owner = scope() === "project" && props.capabilityScope?.scope !== "global" && props.capabilityScope
       ? props.capabilityScope.sync : sync()
     const commandDirectory = scope() === "global" ? undefined : directory()
@@ -206,20 +209,22 @@ export function ResourceLibrary(props: {
           { name: row.id, mode: action as SkillMode, scope: scope(), location: { directory: directory() } },
           { signal, throwOnError: true },
         )
-        if (!signal.aborted) await owner.refreshCommands({ directory: commandDirectory, signal })
+        if (current()) await owner.refreshCommands({ directory: commandDirectory, signal })
       } else {
         const request = { target: row.name, action } as WebMcpAction
-        const result = await runWebMcpAction(api, request, { signal, current: () => !signal.aborted })
-        if (signal.aborted) return
+        const result = await runWebMcpAction(api, request, { signal, current })
+        if (!current()) return
         if (result.project.pending.length || result.project.errors.length) {
           const { DialogSelectMcp } = await import("@/components/dialog-select-mcp")
-          if (!signal.aborted)
+          // Approval replaces Settings. Keep the originating session guard across the dialog change.
+          if (current())
             dialogs.show(() => (
               <DialogSelectMcp
                 client={api}
+                current={sessionCurrent}
                 action={request}
                 onChanged={() => {
-                  void query.refetch()
+                  if (current()) void query.refetch()
                 }}
               />
             ))
@@ -227,9 +232,9 @@ export function ResourceLibrary(props: {
         if (result.error) throw new Error(result.error)
       }
     } catch (e) {
-      if (!signal.aborted) setFailure(error(e))
+      if (current()) setFailure(error(e))
     } finally {
-      if (!signal.aborted) {
+      if (current()) {
         setPending("")
         void query.refetch()
       }

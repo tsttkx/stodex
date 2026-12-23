@@ -397,6 +397,7 @@ export namespace Text {
       assistantMessageID: SessionMessage.ID,
       textID: Schema.String,
       text: Schema.String,
+      phase: SessionMessage.AssistantTextPhase.pipe(optional),
     },
   })
   export type Ended = typeof Ended.Type

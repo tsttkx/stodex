@@ -45,6 +45,7 @@ export function FileVisual(props: { path: string; active?: boolean; temporary?: 
 
 export function SortableTab(props: {
   tab: string
+  tabID: string
   temporary?: boolean
   onTabClose: (tab: string) => void
   onTabDoubleClick?: (tab: string) => void
@@ -64,6 +65,8 @@ export function SortableTab(props: {
       <div class="relative">
         <Tabs.Trigger
           value={props.tab}
+          id={props.tabID}
+          aria-controls={`panel-${props.tabID}`}
           closeButton={
             <TooltipKeybind
               title={language.t("common.closeTab")}

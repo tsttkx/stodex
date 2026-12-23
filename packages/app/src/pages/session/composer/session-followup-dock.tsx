@@ -28,30 +28,26 @@ export function SessionFollowupDock(props: SessionComposerFollowupDock) {
       }>
         <ul ref={list} class="queue-list" aria-label={label()}>
           <For each={props.items}>{(item) => (
-            <li class="queue-row" aria-busy={props.sending === item.id}>
+            <li class="queue-row" aria-busy={!!props.sending?.includes(item.id)}>
               <InterfaceIcon name="list-end" class="queue-glyph" />
               <Show when={item.thumbnail}>{(src) => <img class="queue-thumbnail" src={src()} alt="" />}</Show>
               <span class="queue-text" title={item.text}>{item.text}</span>
-              <Show when={item.sent} fallback={<button type="button" class="queue-action queue-steer" disabled={!!props.sending}
+              <button type="button" class="queue-action queue-steer" disabled={props.sending?.includes(item.id)}
                 title={language.t("web.settings.busySend.steer")} onClick={() => props.onSend(item.id)}>
                 <InterfaceIcon name="corner-down-right" />
                 {steer()}
-              </button>}>
-                <span class="queue-sent" role="status" title={language.t("session.followupDock.waiting")}>
-                  <Icon name="check" size="small" />{language.t("session.followupDock.sent")}
-                </span>
-              </Show>
-              <button type="button" class="queue-action" disabled={!!props.sending || item.sent} aria-label={language.t("common.delete")}
+              </button>
+              <button type="button" class="queue-action" disabled={props.sending?.includes(item.id)} aria-label={language.t("common.delete")}
                 title={language.t("common.delete")} onClick={() => props.onRemove(item.id)}>
                 <Icon name="trash" size="small" />
               </button>
               <DropdownMenu placement="bottom-end" gutter={4} modal={false}>
-                <DropdownMenu.Trigger class="queue-action queue-more" disabled={!!props.sending} aria-label={language.t("common.moreOptions")}>
+                <DropdownMenu.Trigger class="queue-action queue-more" disabled={props.sending?.includes(item.id)} aria-label={language.t("common.moreOptions")}>
                   <InterfaceIcon name="ellipsis" />
                 </DropdownMenu.Trigger>
                 <DropdownMenu.Portal>
                   <DropdownMenu.Content class="queue-row-menu">
-                    <DropdownMenu.Item disabled={item.sent} onSelect={() => props.onEdit(item.id)}>
+                    <DropdownMenu.Item onSelect={() => props.onEdit(item.id)}>
                       <Icon name="edit" size="small" />{language.t("session.followupDock.edit")}
                     </DropdownMenu.Item>
                     <DropdownMenu.Item onSelect={() => {

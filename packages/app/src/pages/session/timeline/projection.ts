@@ -15,6 +15,7 @@ const emptyAssistantMessages: AssistantMessage[] = []
 export function createTimelineProjection(input: {
   messages: Accessor<Message[]>
   userMessages: Accessor<UserMessage[]>
+  steers?: Accessor<readonly { message: UserMessage; parts: Part[]; sent: boolean }[]>
   parts: (messageID: string) => Part[]
   status: Accessor<SessionStatus>
   showReasoningSummaries: Accessor<boolean>
@@ -25,6 +26,10 @@ export function createTimelineProjection(input: {
   canvasItems?: Accessor<readonly { id: string; at: number }[]>
 }) {
   const messageByID = createMemo(() => new Map(input.messages().map((message) => [message.id, message] as const)))
+  const steers = createMemo(() => new Map((input.steers?.() ?? [])
+    .filter(item => !messageByID().has(item.message.id))
+    .map(item => [item.message.id, item] as const)))
+  const lastSteer = createMemo(() => Array.from(steers().keys()).at(-1))
   const assistantMessagesByParent = createMemo(() => {
     const result = new Map<string, AssistantMessage[]>()
     input.messages().forEach((message) => {
@@ -71,6 +76,9 @@ export function createTimelineProjection(input: {
     if (input.status().type === "idle") return
     return input.messages().findLast((message) => message.role === "user")?.id
   })
+  // Lay out the change summary and waiting row at insertion, not when the
+  // server catches up. Running tools still belong to the actual active turn.
+  const activeRowID = createMemo(() => lastSteer() ?? activeMessageID())
   const messageRowMemos = createMemo(
     mapArray(input.userMessages, (userMessage, indexAccessor) => {
       // Prepending a history page changes every index, but only the former
@@ -81,7 +89,7 @@ export function createTimelineProjection(input: {
         undefined,
         { equals: same },
       )
-      const active = createMemo(() => activeMessageID() === userMessage.id)
+      const active = createMemo(() => activeRowID() === userMessage.id)
       return createMemo((previous: TimelineRow.TimelineRow[] | undefined) => {
         const rows = Timeline.constructMessageRows(
           userMessage,
@@ -113,7 +121,7 @@ export function createTimelineProjection(input: {
   const notifications = createMemo(() => new Set(input.groupProcess?.()
     ? input.userMessages().filter(user => webTaskNotification(user, input.parts(user.id))).map(user => user.id)
     : []))
-  const lastHumanID = createMemo(() => input.userMessages().findLast(user => !notifications().has(user.id))?.id)
+  const lastHumanID = createMemo(() => lastSteer() ?? input.userMessages().findLast(user => !notifications().has(user.id))?.id)
   const webTurnTail = createMemo(() => {
     const tails = new Map<string, string>()
     const users = input.userMessages()
@@ -152,9 +160,15 @@ export function createTimelineProjection(input: {
     const next = input.groupProcess?.()
       ? webTurnSummaryRows(chunks.map((rows, index) => ({
           id: users[index].id, notification: notifications().has(users[index].id), rows,
-        })), input.status().type === "idle" ? undefined : activeMessageID(), input.directory?.() ?? "")
+        })), input.status().type === "idle" ? undefined : activeRowID(), input.directory?.() ?? "")
       : chunks.flat()
     next.push(...(byTurn.get("") ?? []))
+    for (const item of steers().values()) {
+      const waiting = item.message.id === lastSteer() && input.status().type === "busy"
+      next.push(...Timeline.constructMessageRows(
+        item.message, () => item.parts, [], next.length > 0, false, waiting ? "busy" : "idle", waiting, input.groupProcess?.(),
+      ))
+    }
     return reuseTimelineRows(previous, next)
   })
   const rowByKey = createMemo(() => new Map(rows().map((row) => [TimelineRow.key(row), row] as const)))
@@ -199,6 +213,8 @@ export function createTimelineProjection(input: {
     lastAssistantGroupKey,
     lastProcessKey,
     messageByID,
+    steers,
+    lastSteer,
     messageRowIndex,
     messageLastRowIndex,
     rowByKey,

@@ -2628,7 +2628,12 @@ export type SessionsContextOutput = {
         readonly agent: string
         readonly model: { readonly id: string; readonly providerID: string; readonly variant?: string }
         readonly content: ReadonlyArray<
-          | { readonly type: "text"; readonly id: string; readonly text: string }
+          | {
+              readonly type: "text"
+              readonly id: string
+              readonly text: string
+              readonly phase?: "commentary" | "final_answer"
+            }
           | {
               readonly type: "reasoning"
               readonly id: string
@@ -2869,8 +2874,21 @@ export type SessionsContextRequestOutput = {
 
 export type SessionsHistoryInput = {
   readonly sessionID: { readonly sessionID: string }["sessionID"]
-  readonly limit?: { readonly limit?: number | undefined; readonly after?: number | undefined }["limit"]
-  readonly after?: { readonly limit?: number | undefined; readonly after?: number | undefined }["after"]
+  readonly limit?: {
+    readonly limit?: number | undefined
+    readonly after?: number | undefined
+    readonly inputIDs?: ReadonlyArray<string> | undefined
+  }["limit"]
+  readonly after?: {
+    readonly limit?: number | undefined
+    readonly after?: number | undefined
+    readonly inputIDs?: ReadonlyArray<string> | undefined
+  }["after"]
+  readonly inputIDs?: {
+    readonly limit?: number | undefined
+    readonly after?: number | undefined
+    readonly inputIDs?: ReadonlyArray<string> | undefined
+  }["inputIDs"]
 }
 
 export type SessionsHistoryOutput = {
@@ -3045,7 +3063,12 @@ export type SessionsHistoryOutput = {
                 readonly agent: string
                 readonly model: { readonly id: string; readonly providerID: string; readonly variant?: string }
                 readonly content: ReadonlyArray<
-                  | { readonly type: "text"; readonly id: string; readonly text: string }
+                  | {
+                      readonly type: "text"
+                      readonly id: string
+                      readonly text: string
+                      readonly phase?: "commentary" | "final_answer"
+                    }
                   | {
                       readonly type: "reasoning"
                       readonly id: string
@@ -3866,6 +3889,7 @@ export type SessionsHistoryOutput = {
           readonly assistantMessageID: string
           readonly textID: string
           readonly text: string
+          readonly phase?: "commentary" | "final_answer"
         }
       }
     | {
@@ -4312,7 +4336,12 @@ export type SessionsEventsOutput =
               readonly agent: string
               readonly model: { readonly id: string; readonly providerID: string; readonly variant?: string }
               readonly content: ReadonlyArray<
-                | { readonly type: "text"; readonly id: string; readonly text: string }
+                | {
+                    readonly type: "text"
+                    readonly id: string
+                    readonly text: string
+                    readonly phase?: "commentary" | "final_answer"
+                  }
                 | {
                     readonly type: "reasoning"
                     readonly id: string
@@ -5129,6 +5158,7 @@ export type SessionsEventsOutput =
         readonly assistantMessageID: string
         readonly textID: string
         readonly text: string
+        readonly phase?: "commentary" | "final_answer"
       }
     }
   | {
@@ -5516,7 +5546,12 @@ export type SessionsMessageOutput = {
         readonly agent: string
         readonly model: { readonly id: string; readonly providerID: string; readonly variant?: string }
         readonly content: ReadonlyArray<
-          | { readonly type: "text"; readonly id: string; readonly text: string }
+          | {
+              readonly type: "text"
+              readonly id: string
+              readonly text: string
+              readonly phase?: "commentary" | "final_answer"
+            }
           | {
               readonly type: "reasoning"
               readonly id: string
@@ -5774,7 +5809,12 @@ export type MessagesListOutput = {
         readonly agent: string
         readonly model: { readonly id: string; readonly providerID: string; readonly variant?: string }
         readonly content: ReadonlyArray<
-          | { readonly type: "text"; readonly id: string; readonly text: string }
+          | {
+              readonly type: "text"
+              readonly id: string
+              readonly text: string
+              readonly phase?: "commentary" | "final_answer"
+            }
           | {
               readonly type: "reasoning"
               readonly id: string
@@ -5992,7 +6032,12 @@ export type MessagesListOutput = {
             readonly agent: string
             readonly model: { readonly id: string; readonly providerID: string; readonly variant?: string }
             readonly content: ReadonlyArray<
-              | { readonly type: "text"; readonly id: string; readonly text: string }
+              | {
+                  readonly type: "text"
+                  readonly id: string
+                  readonly text: string
+                  readonly phase?: "commentary" | "final_answer"
+                }
               | {
                   readonly type: "reasoning"
                   readonly id: string

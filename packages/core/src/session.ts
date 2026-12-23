@@ -226,6 +226,7 @@ export interface Interface {
   readonly history: (input: {
     sessionID: SessionSchema.ID
     after?: number
+    inputIDs?: readonly SessionMessage.ID[]
     limit: number
   }) => Effect.Effect<{ events: ReadonlyArray<SessionEvent.DurableEvent>; hasMore: boolean }, NotFoundError>
   readonly switchAgent: (input: { sessionID: SessionSchema.ID; agent: string }) => Effect.Effect<void, NotFoundError>
@@ -714,7 +715,9 @@ ${input.question}`,
       history: Effect.fn("V2Session.history")(function* (input) {
         yield* result.get(input.sessionID)
         return yield* EventV2.readAggregate(db, {
-          ...input,
+          limit: input.limit,
+          after: input.after,
+          sequences: input.inputIDs && (yield* SessionInput.receiptSequences(db, input.sessionID, input.inputIDs)),
           aggregateID: input.sessionID,
           manifest: SessionDurable,
         })
@@ -760,8 +763,15 @@ ${input.question}`,
             )
             if (!SessionInput.equivalent(admitted, expected))
               return yield* new PromptConflictError({ sessionID: input.sessionID, messageID })
-            if (input.resume !== false && admitted.cancelledSeq === undefined)
+            if (input.resume !== false && admitted.cancelledSeq === undefined) {
+              // Only an explicit, interactive steer may yield a live text stream.
+              // Automated notifications also use the default steer delivery.
+              if (
+                input.delivery === "steer" && prompt.execution?.interactive === true &&
+                admitted.promotedSeq === undefined && !admitted.held && !admitted.agentTaskID
+              ) SessionLiveMessage.steer(admitted.sessionID, admitted.admittedSeq)
               yield* (execution.wakeUser ?? execution.wake)(admitted.sessionID)
+            }
             return admitted
           }),
         ),
