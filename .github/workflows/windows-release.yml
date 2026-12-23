@@ -1,0 +1,80 @@
+name: Signed Windows release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable Windows x64 version (X.Y.Z)
+        required: true
+        type: string
+      publish:
+        description: Publish the verified installer to the public binary repository
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: windows-release
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    if: github.repository == 'tsttkx/stodex' && github.ref == 'refs/heads/terminal-continuity'
+    runs-on: windows-2025
+    environment: windows-release
+    timeout-minutes: 60
+    env:
+      STODEX_VERSION: ${{ inputs.version }}
+      STODEX_CHANNEL: prod
+      STODEX_WINDOWS_PUBLISHER: ${{ vars.STODEX_WINDOWS_PUBLISHER }}
+      AZURE_TRUSTED_SIGNING_ACCOUNT_NAME: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
+      AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE: ${{ secrets.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE }}
+      AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: packages/desktop
+    steps:
+      - uses: actions/checkout@f43a0e5ff2bd294095638e18286ca9a3d1956744
+        with:
+          persist-credentials: false
+      - name: Validate release inputs
+        run: |
+          if ($env:STODEX_VERSION -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw 'Expected X.Y.Z' }
+          if ([string]::IsNullOrWhiteSpace($env:STODEX_WINDOWS_PUBLISHER)) { throw 'Set the verified publisher first' }
+      - uses: ./.github/actions/setup-bun
+      - run: bun typecheck
+      - run: bun ./scripts/prebuild.ts
+      - uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign the backend and check its identity
+        run: |
+          & ../../script/sign-windows.ps1 (Resolve-Path ./resources/stodex-cli.exe).Path
+          $signature = Get-AuthenticodeSignature -LiteralPath ./resources/stodex-cli.exe
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.GetNameInfo('SimpleName', $false) -cne $env:STODEX_WINDOWS_PUBLISHER) { throw 'Backend publisher mismatch' }
+      - run: bunx --no-install electron-vite build
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+      - run: bun run package:win --x64 --publish never
+      - run: bun run review:windows dist "$env:RUNNER_TEMP/windows-audit" --signed
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: signed-windows-x64
+          if-no-files-found: error
+          path: |
+            packages/desktop/dist/stodex-desktop-win-x64.exe
+            packages/desktop/dist/stodex-desktop-win-x64.exe.blockmap
+            packages/desktop/dist/latest.yml
+      - name: Publish only the verified Windows files
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ secrets.STODEX_RELEASES_TOKEN }}
+          STODEX_PUBLISH_WINDOWS: ${{ inputs.publish }}
+        run: bun ./scripts/publish-windows.ts dist "$env:RUNNER_TEMP/windows-audit/package-report.json"
