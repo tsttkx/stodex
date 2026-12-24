@@ -31,13 +31,29 @@ export function windowsUpdateFile(files: FileInfo[], arch = process.arch) {
   return { name, size: entry.size, sha512: entry.sha512 }
 }
 
-export async function verifyUpdateBytes(file: string, expected: ReturnType<typeof windowsUpdateFile>) {
+export async function verifyUpdateBytes(
+  file: string,
+  expected: ReturnType<typeof windowsUpdateFile>,
+  options?: { signal: AbortSignal; progress: (percent: number) => void },
+) {
   const info = await lstat(file)
   if (basename(file) !== expected.name || !info.isFile() || info.nlink !== 1 || info.size !== expected.size)
     throw new Error("更新文件不完整或已替换，请重新检查更新。")
   const hash = createHash("sha512")
-  for await (const chunk of createReadStream(file)) hash.update(chunk)
+  const stream = createReadStream(file, { signal: options?.signal })
+  let bytes = 0
+  let reported = 0
+  for await (const chunk of stream) {
+    hash.update(chunk)
+    if (!options) continue
+    bytes += chunk.byteLength
+    const percent = Math.floor(100 * bytes / expected.size)
+    if (percent <= reported || percent >= 100) continue
+    reported = percent
+    options.progress(percent)
+  }
   if (hash.digest("base64") !== expected.sha512) throw new Error("更新文件校验失败，请重新检查更新。")
+  options?.progress(100)
 }
 
 // The downloader can reuse a cached file. Recheck publisher, product and version

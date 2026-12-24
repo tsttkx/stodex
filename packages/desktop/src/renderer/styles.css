@@ -95,12 +95,12 @@
   text-align: end;
 }
 .desktop-update [data-component="update-progress"] > :last-child {
-  min-width: 4.6ch;
+  min-width: 5.7ch;
 }
 .desktop-update-track {
   overflow: hidden;
-  width: 6em;
-  height: 0.3em;
+  width: clamp(4em, 16cqi, 10em);
+  height: 0.4em;
   border-radius: 1em;
   background: light-dark(#dedee2, #414145);
 }
@@ -110,8 +110,18 @@
   border-radius: inherit;
   background: light-dark(#303035, #eeeef2);
 }
+.desktop-update [role="progressbar"]:not([aria-valuenow]) .desktop-update-track > span {
+  width: 35%;
+}
 @media (prefers-reduced-motion: no-preference) {
   .desktop-update-track > span { transition: width 180ms ease-out; }
+  .desktop-update [role="progressbar"]:not([aria-valuenow]) .desktop-update-track > span {
+    animation: desktop-update-pending 1s ease-in-out infinite alternate;
+  }
+}
+@keyframes desktop-update-pending {
+  from { transform: translateX(0); }
+  to { transform: translateX(185%); }
 }
 .desktop-update [data-action="update-cancel"] {
   display: inline-flex;
@@ -138,13 +148,16 @@
   outline-offset: 1px;
 }
 @container desktop-caption (max-width: 680px) {
-  .desktop-update-track { display: none; }
+  .desktop-update { gap: 0.5em; margin-inline-end: 0.25em; }
+  .desktop-update-track { width: 5em; }
 }
 @container desktop-caption (max-width: 480px) {
-  .desktop-update-label { max-width: 8em; overflow: hidden; text-overflow: ellipsis; }
+  .desktop-update-track { width: 4em; }
+  .desktop-update[data-status="downloading"] .desktop-update-label { display: none; }
 }
 @container desktop-caption (max-width: 400px) {
-  .desktop-update:has([role="progressbar"]) .desktop-update-label { display: none; }
+  .desktop-update [data-action="update-cancel"] { font-size: 0; width: calc(26px / var(--native-titlebar-zoom)); height: calc(26px / var(--native-titlebar-zoom)); justify-content: center; }
+  .desktop-update [data-action="update-cancel"] > span { font-size: calc(12px / var(--native-titlebar-zoom)); }
 }
 .desktop-toolbar {
   display: flex;

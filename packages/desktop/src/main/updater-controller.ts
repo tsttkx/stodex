@@ -6,8 +6,8 @@ export type UpdaterReadyRecord = { version: string }
 
 export type UpdaterBackend = {
   checkForUpdates(signal: AbortSignal): Promise<{ isUpdateAvailable?: boolean; updateInfo?: { version?: string } } | null | undefined>
-  downloadUpdate(signal: AbortSignal, progress: (value: number) => void): Promise<unknown>
-  verifyDownload(version: string): Promise<void>
+  downloadUpdate(signal: AbortSignal, progress: (value: number, total?: number) => void): Promise<unknown>
+  verifyDownload(version: string, options?: { signal: AbortSignal; progress: (percent: number) => void }): Promise<void>
   quitAndInstall(relaunch: boolean): void
 }
 
@@ -44,7 +44,7 @@ export function createUpdaterController(input: {
   const listeners = new Set<(state: UpdaterState) => void>()
 
   const transition = (next: UpdaterState) => {
-    input.log?.("updater state changed", { from: state.status, to: next.status })
+    if (state.status !== next.status) input.log?.("updater state changed", { from: state.status, to: next.status })
     const current = snapshot(next)
     state = current
     for (const listener of listeners) {
@@ -91,11 +91,24 @@ export function createUpdaterController(input: {
       }
       transition({ status: "downloading", version })
       signal.throwIfAborted()
-      await input.backend.downloadUpdate(signal, value => {
-        if (!signal.aborted) controller.progress(value)
+      let size: number | undefined
+      await input.backend.downloadUpdate(signal, (value, total) => {
+        if (signal.aborted || state.status !== "downloading" || !Number.isFinite(value)) return
+        // A differential download may fall back to the full installer, with a new denominator.
+        const changed = total !== undefined && size !== undefined && total !== size
+        size = total ?? size
+        controller.progress(value, changed)
       })
       signal.throwIfAborted()
-      await input.backend.verifyDownload(version)
+      transition({ status: "verifying", version })
+      signal.throwIfAborted()
+      await input.backend.verifyDownload(version, {
+        signal,
+        progress(percent) {
+          if (!signal.aborted && state.status === "verifying")
+            transition({ status: "verifying", version, percent })
+        },
+      })
       signal.throwIfAborted()
       await input.persistence.set({ version })
       signal.throwIfAborted()
@@ -162,10 +175,10 @@ export function createUpdaterController(input: {
       if (launched || (!pending && state.status !== "ready" && state.status !== "installing")) return state
       return stop("cancelled")
     },
-    progress(value: number) {
+    progress(value: number, restarted = false) {
       if (state.status !== "downloading" || !Number.isFinite(value)) return
-      const percent = Math.min(100, Math.max(0, Math.floor(value)))
-      if (percent <= (state.percent ?? -1)) return
+      const percent = Math.min(100, Math.max(0, Math.floor(value * 10) / 10))
+      if (!restarted && percent <= (state.percent ?? -1)) return
       transition({ status: "downloading", version: state.version, percent })
     },
     async install(exit?: { relaunch: boolean }) {

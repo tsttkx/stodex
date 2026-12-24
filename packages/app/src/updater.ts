@@ -5,6 +5,7 @@ type UpdateStatus =
   | { status: "idle" }
   | { status: "checking" }
   | { status: "downloading"; version: string; percent?: number }
+  | { status: "verifying"; version: string; percent?: number }
   | { status: "cancelled" }
   | { status: "available"; version: string; url: string }
   | { status: "ready"; version: string }

@@ -760,7 +760,7 @@ export const SettingsGeneral: Component = () => {
           <div class="flex flex-wrap items-center justify-end gap-2">
             <Show when={updater.canCancel()}>
               <Button size="small" variant="secondary" data-action="update-cancel" onClick={updater.cancel}>
-                {language.t("settings.updates.action.stop")}
+                {updater.cancelLabel()}
               </Button>
             </Show>
             <Button size="small" variant="secondary" disabled={!updater.action().run} onClick={updater.run}>

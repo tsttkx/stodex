@@ -748,7 +748,7 @@ export const SettingsGeneralV2: Component<{
           <div class="flex flex-wrap items-center justify-end gap-2">
             <Show when={updater.canCancel()}>
               <ButtonV2 size="normal" variant="neutral" data-action="update-cancel" onClick={updater.cancel}>
-                {language.t("settings.updates.action.stop")}
+                {updater.cancelLabel()}
               </ButtonV2>
             </Show>
             <ButtonV2 size="normal" variant="neutral" disabled={!updater.action().run} onClick={updater.run}>

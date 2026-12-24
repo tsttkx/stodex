@@ -55,10 +55,12 @@ export function DesktopUpdate() {
   const state = () => platform.updater?.state()
   const percent = () => {
     const current = state()
-    if (current?.status === "downloading") return current.percent
+    if (current?.status === "downloading" || current?.status === "verifying") return current.percent
   }
   const label = () => {
     const current = state()
+    if (current?.status === "verifying") return language.t("settings.updates.verifying")
+    if (current?.status === "downloading" && current.percent === undefined) return language.t("settings.updates.preparing")
     if (current?.status === "ready") {
       if (platform.os === "windows" && updater.automatic()) return language.t("settings.updates.ready", { version: current.version })
       return language.t("toast.update.description", { version: current.version })
@@ -66,23 +68,25 @@ export function DesktopUpdate() {
     return language.t("settings.updates.progress")
   }
   return (
-    <Show when={state()?.status === "downloading" || state()?.status === "ready"}>
-      <div class="desktop-update" title={updater.description()}>
+    <Show when={state()?.status === "downloading" || state()?.status === "verifying" || state()?.status === "ready"}>
+      <div class="desktop-update" data-status={state()?.status} title={updater.description()}>
         <span class="desktop-update-label" role="status">{label()}</span>
-        <Show when={state()?.status === "downloading"}>
+        <Show keyed when={state()?.status !== "ready" && state()?.status}>
           <div data-component="update-progress" role="progressbar" aria-label={updater.description()}
             aria-valuenow={percent()} aria-valuemin={0} aria-valuemax={100}>
             <span class="desktop-update-track">
-              <span style={{ width: `${percent() ?? 0}%` }} />
+              <span style={{ width: percent() === undefined ? undefined : `${percent()}%` }} />
             </span>
             <span>{percent() === undefined ? "…" : `${percent()}%`}</span>
           </div>
         </Show>
-        <button type="button" data-action="update-cancel" onClick={updater.cancel}
-          title={language.t("settings.updates.action.stop")} aria-label={language.t("settings.updates.action.stop")}>
-          <span aria-hidden="true" />
-          {language.t("settings.updates.action.stop")}
-        </button>
+        <Show when={state()?.status === "downloading" && (percent() ?? 0) < 100}>
+          <button type="button" data-action="update-cancel" onClick={updater.cancel}
+            title={language.t("settings.updates.action.stop")} aria-label={language.t("settings.updates.action.stop")}>
+            <span aria-hidden="true" />
+            {language.t("settings.updates.action.stop")}
+          </button>
+        </Show>
       </div>
     </Show>
   )

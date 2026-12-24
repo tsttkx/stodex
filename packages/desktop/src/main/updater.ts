@@ -82,7 +82,7 @@ export function setupAutoUpdater() {
         signal.throwIfAborted()
         const token = new pkg.CancellationToken()
         const stop = () => token.cancel()
-        const report = (info: { percent: number }) => progress(info.percent)
+        const report = (info: { percent: number; total: number }) => progress(info.percent, info.total)
         signal.addEventListener("abort", stop, { once: true })
         autoUpdater.on("download-progress", report)
         try {
@@ -95,10 +95,10 @@ export function setupAutoUpdater() {
           signal.removeEventListener("abort", stop)
         }
       },
-      async verifyDownload(version) {
+      async verifyDownload(version, options) {
         if (process.platform !== "win32") return
         if (!installer || !expected) throw new Error("找不到已下载的更新文件。")
-        await verifyUpdateBytes(installer, expected)
+        await verifyUpdateBytes(installer, expected, options)
         if (!SIGNED_UPDATES) await verifyWindowsInstaller(installer, WINDOWS_PUBLISHER, app.getName(), version)
       },
       quitAndInstall(relaunch) {

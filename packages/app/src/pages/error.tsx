@@ -342,7 +342,7 @@ export const ErrorPage: Component<ErrorPageProps> = (props) => {
                 <ButtonV2
                   variant="ghost"
                   onClick={checkForUpdates}
-                  disabled={["disabled", "checking", "downloading", "installing"].includes(platform.updater?.state().status ?? "")}
+                  disabled={["disabled", "checking", "downloading", "verifying", "installing"].includes(platform.updater?.state().status ?? "")}
                 >
                   {platform.updater?.state().status === "checking"
                     ? language.t("error.page.action.checking")
