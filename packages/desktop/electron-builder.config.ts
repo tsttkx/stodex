@@ -123,6 +123,7 @@ const getBase = (appId: string): Configuration => ({
     verifyUpdateCodeSignature: !unsigned,
   },
   nsis: {
+    include: "resources/update-staging.nsh",
     oneClick: false,
     allowToChangeInstallationDirectory: true,
     perMachine: false,
